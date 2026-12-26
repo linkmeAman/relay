@@ -1,6 +1,9 @@
 //! PostgreSQL repositories for auth sessions (ARC-021, ARC-022, BE-035, BE-036).
 
-use crate::modules::auth::ports::DeletionSessionRepository;
+use crate::modules::{
+    auth::ports::{DeletionSessionRepository, RemovalSessions},
+    uow::StorageError,
+};
 
 use relay_domain::{DeviceId, SessionId, UserId};
 use sqlx::PgPool;
@@ -273,5 +276,20 @@ impl DeletionSessionRepository<PgTx> for PgSessionRepository {
             session.0, user.0, now
         ).fetch_optional(&mut **tx).await.map_err(storage_err("session.lock_deletion"))?;
         Ok(row.is_some())
+    }
+}
+
+impl RemovalSessions<PgTx> for PgSessionRepository {
+    async fn lock_batch(&self, tx: &mut PgTx, user: UserId) -> Result<(), StorageError> {
+        sqlx::query!("SELECT s.id FROM sessions s JOIN devices d ON d.id = s.device_id WHERE d.user_id = $1 ORDER BY s.id LIMIT 256 FOR UPDATE OF s", user.0)
+            .fetch_all(&mut **tx).await.map_err(failure::storage_error("session.removal_lock"))?;
+        Ok(())
+    }
+    async fn remove_batch(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        sqlx::query!("DELETE FROM sessions WHERE id IN (SELECT s.id FROM sessions s JOIN devices d ON d.id = s.device_id WHERE d.user_id = $1 ORDER BY s.id LIMIT 256)", user.0)
+            .execute(&mut **tx).await.map_err(failure::storage_error("session.remove"))?;
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM sessions s JOIN devices d ON d.id = s.device_id WHERE d.user_id = $1) AS "exists!""#, user.0)
+            .fetch_one(&mut **tx).await.map_err(failure::storage_error("session.remaining"))?;
+        Ok(row.exists)
     }
 }

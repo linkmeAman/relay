@@ -2,7 +2,10 @@
 //!
 //! Mutations and locked reads serialize on the user row; snapshots do not lock.
 
-use crate::modules::auth::ports::DeletionCodeRepository;
+use crate::modules::{
+    auth::ports::{DeletionCodeRepository, RemainingCredentials},
+    uow::StorageError,
+};
 
 use std::future::Future;
 
@@ -261,5 +264,12 @@ impl DeletionCodeRepository<PgTx> for PgEmailCodeRepository {
             .await
             .map_err(storage_error("email_tokens.delete_user"))?;
         Ok(())
+    }
+}
+
+impl RemainingCredentials<PgTx> for PgEmailCodeRepository {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<(bool, bool), StorageError> {
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM sessions s JOIN devices d ON d.id = s.device_id WHERE d.user_id = $1) AS "sessions!", (EXISTS (SELECT 1 FROM email_codes WHERE user_id = $1) OR EXISTS (SELECT 1 FROM email_tokens WHERE user_id = $1)) AS "codes!""#, user.0).fetch_one(&mut **tx).await.map_err(storage_error("removal.remaining"))?;
+        Ok((row.sessions, row.codes))
     }
 }

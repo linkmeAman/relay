@@ -274,6 +274,29 @@ pub trait DeletionCodeRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
 }
 
+/// Bounded session removal after locking the user's devices.
+pub trait RemovalSessions<Tx: Send>: Send + Sync {
+    fn lock_batch(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), crate::modules::uow::StorageError>> + Send;
+    fn remove_batch(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}
+
+/// Account-removal verification for this owner's data.
+pub trait RemainingCredentials<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(bool, bool), crate::modules::uow::StorageError>> + Send;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

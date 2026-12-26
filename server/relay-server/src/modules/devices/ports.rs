@@ -141,3 +141,26 @@ pub trait DeviceDeletionRepository<Tx: Send>: Send + Sync {
         at: OffsetDateTime,
     ) -> impl Future<Output = Result<(), DevicesError>> + Send;
 }
+
+/// Device operations for account removal; the caller holds the user lock.
+pub trait RemovalDevices<Tx: Send>: Send + Sync {
+    fn lock_all(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), crate::modules::uow::StorageError>> + Send;
+    fn remove_all(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), crate::modules::uow::StorageError>> + Send;
+}
+
+/// Account-removal verification for this owner's data.
+pub trait RemainingDevices<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}

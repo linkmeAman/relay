@@ -493,7 +493,14 @@ async fn send_before_and_after_deletion_preserves_message_count() {
                 .await
         }
     });
-    wait_for_wait_event_count(&pool, "transactionid", 2).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+                .fetch_one(&pool).await.unwrap();
+            if count >= 2 { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
     tx.commit().await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(30), pending)
@@ -909,5 +916,528 @@ async fn opponents_that_write_first_serialize_with_deletion() {
             assert_eq!(events, 1);
         }
         assert_eq!(deadlock_count(&pool).await, deadlocks, "{opponent}");
+    }
+}
+
+#[tokio::test]
+async fn removal_serializes_with_refresh_and_deleted_users_ack() {
+    use relay_domain::EventSeq;
+    use relay_server::{
+        infrastructure::postgres::{
+            auth::PgSessionRepository, devices::PgDeviceRepository, messaging::PgMessageRepository,
+            ports::PgReceiptsPorts, push_attempts::PgRemovalPushAttempts, users::PgUserRepository,
+        },
+        modules::{deletion::remove_access_in, receipts::ReceiptsService},
+    };
+    use std::{sync::Arc, time::Duration};
+    let (_container, pool, auth, login) = setup().await;
+    common::delete_user(&pool, login.user_id).await.unwrap();
+    let deadlocks = deadlock_count(&pool).await;
+    let users = PgUserRepository::new(pool.clone());
+    let devices = PgDeviceRepository::new(pool.clone());
+    let sessions = PgSessionRepository::new(pool.clone());
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        !remove_access_in(
+            &mut tx,
+            login.user_id,
+            time::OffsetDateTime::now_utc(),
+            &users,
+            &devices,
+            &sessions,
+            &PgMessageRepository,
+            &PgRemovalPushAttempts
+        )
+        .await
+        .unwrap()
+    );
+    let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+    let user = login.user_id;
+    let device = login.device_id;
+    let ack = tokio::spawn(async move { receipts.ack_cursor(user, device, EventSeq(0)).await });
+    wait_for_wait_event_count(&pool, "transactionid", 1).await;
+    let auth = Arc::new(auth);
+    let token = login.refresh_token.clone();
+    let refresh = tokio::spawn(async move { auth.refresh(&token).await });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND datname=current_database()").fetch_one(&pool).await.unwrap();
+            if count >= 2 { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), ack)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), refresh)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(active_sessions(&pool, user).await, 0);
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        !relay_server::modules::deletion::remove_events_in(
+            &mut tx,
+            user,
+            100,
+            &users,
+            &postgres::sync::PgSyncRepository,
+            &postgres::outbox::PgOutboxWriter
+        )
+        .await
+        .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM user_event_counters WHERE user_id=$1)+(SELECT count(*) FROM user_events WHERE user_id=$1)+(SELECT count(*) FROM outbox_events WHERE user_id=$1)").bind(user.0).fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(deadlock_count(&pool).await, deadlocks);
+}
+
+#[tokio::test]
+async fn receipt_after_event_removal_does_not_recreate_deleted_users_counter() {
+    use relay_domain::{ClientMessageId, ConversationId, EventSeq};
+    use relay_server::{
+        infrastructure::postgres::{
+            outbox::PgOutboxWriter,
+            ports::{PgMessagingPorts, PgReceiptsPorts},
+            sync::PgSyncRepository,
+            users::PgUserRepository,
+        },
+        modules::{
+            deletion::remove_events_in,
+            messaging::{ContentType, MessageBody, MessagingService, SendCommand},
+            receipts::ReceiptsService,
+        },
+    };
+    for receipt_first in [true, false] {
+        let (_container, pool, _auth, login) = setup().await;
+        let peer = UserId(Uuid::now_v7());
+        let peer_device = DeviceId(Uuid::now_v7());
+        let chat = ConversationId(Uuid::now_v7());
+        sqlx::query("INSERT INTO users (id,handle,email,password_hash) VALUES ($1,'bobby','bob@example.com','hash')").bind(peer.0).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id,user_id,platform) VALUES ($1,$2,'ios')")
+            .bind(peer_device.0)
+            .bind(peer.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO conversations (id,kind,direct_key) VALUES ($1,'direct',$2)")
+            .bind(chat.0)
+            .bind(chat.0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO conversation_counters (conversation_id) VALUES ($1)")
+            .bind(chat.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO conversation_members (conversation_id,user_id) VALUES ($1,$2),($1,$3)",
+        )
+        .bind(chat.0)
+        .bind(login.user_id.0)
+        .bind(peer.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+        MessagingService::new(PgMessagingPorts::new(pool.clone()))
+            .send(
+                login.user_id,
+                login.device_id,
+                SendCommand {
+                    conversation_id: chat,
+                    client_message_id: ClientMessageId(Uuid::now_v7()),
+                    content_type: ContentType::TextPlain,
+                    body: MessageBody::new("hello".into()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        common::delete_user(&pool, login.user_id).await.unwrap();
+        let deadlocks = deadlock_count(&pool).await;
+        if receipt_first {
+            common::races::pause_after(
+                &pool,
+                "UPDATE",
+                "user_event_counters",
+                &format!("NEW.user_id = '{}'::uuid", login.user_id.0),
+            )
+            .await;
+            let blocker = common::races::hold_advisory(&pool).await;
+            let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+            let ack =
+                tokio::spawn(
+                    async move { receipts.ack_cursor(peer, peer_device, EventSeq(1)).await },
+                );
+            common::races::wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let removal_pool = pool.clone();
+            let user = login.user_id;
+            let removal = async {
+                let mut tx: postgres::PgTx = removal_pool.begin().await.unwrap();
+                let users = PgUserRepository::new(removal_pool.clone());
+                assert!(
+                    !remove_events_in(
+                        &mut tx,
+                        user,
+                        100,
+                        &users,
+                        &PgSyncRepository,
+                        &PgOutboxWriter
+                    )
+                    .await
+                    .unwrap()
+                );
+                tx.commit().await.unwrap();
+            };
+            let release = async {
+                wait_for_wait_event_count(&pool, "transactionid", 1).await;
+                blocker.commit().await.unwrap();
+            };
+            tokio::join!(removal, release);
+            ack.await.unwrap().unwrap();
+        } else {
+            let mut tx = pool.begin().await.unwrap();
+            assert!(
+                !remove_events_in(
+                    &mut tx,
+                    login.user_id,
+                    100,
+                    &PgUserRepository::new(pool.clone()),
+                    &PgSyncRepository,
+                    &PgOutboxWriter
+                )
+                .await
+                .unwrap()
+            );
+            let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+            let ack =
+                tokio::spawn(
+                    async move { receipts.ack_cursor(peer, peer_device, EventSeq(1)).await },
+                );
+            wait_for_wait_event_count(&pool, "transactionid", 1).await;
+            tx.commit().await.unwrap();
+            ack.await.unwrap().unwrap();
+        }
+        let remaining: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM user_events WHERE user_id=$1) + (SELECT count(*) FROM user_event_counters WHERE user_id=$1) + (SELECT count(*) FROM outbox_events WHERE user_id=$1)")
+        .bind(login.user_id.0).fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(deadlock_count(&pool).await, deadlocks);
+    }
+}
+
+#[tokio::test]
+async fn refresh_and_ack_already_waiting_on_device_finish_before_access_removal() {
+    use relay_domain::EventSeq;
+    use relay_server::{
+        infrastructure::postgres::{
+            auth::PgSessionRepository, devices::PgDeviceRepository, messaging::PgMessageRepository,
+            outbox::PgOutboxWriter, ports::PgReceiptsPorts, push_attempts::PgRemovalPushAttempts,
+            sync::PgSyncRepository, users::PgUserRepository,
+        },
+        modules::{
+            deletion::{remove_access_in, remove_events_in},
+            receipts::ReceiptsService,
+        },
+    };
+    use std::time::Duration;
+    for refresh_first in [true, false] {
+        let (_container, pool, auth, login) = setup().await;
+        common::delete_user(&pool, login.user_id).await.unwrap();
+        let deadlocks = deadlock_count(&pool).await;
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM devices WHERE id=$1 FOR UPDATE")
+            .bind(login.device_id.0)
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let user = login.user_id;
+        let device = login.device_id;
+        let token = login.refresh_token.clone();
+        let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+        let opponent = tokio::spawn(async move {
+            if refresh_first {
+                auth.refresh(&token).await.is_err()
+            } else {
+                receipts
+                    .ack_cursor(user, device, EventSeq(0))
+                    .await
+                    .is_err()
+            }
+        });
+        wait_for_wait_event_count(&pool, "transactionid", 1).await;
+        let removal_pool = pool.clone();
+        let removal = async {
+            let mut tx: postgres::PgTx = removal_pool.begin().await.unwrap();
+            let users = PgUserRepository::new(removal_pool.clone());
+            let devices = PgDeviceRepository::new(removal_pool.clone());
+            let sessions = PgSessionRepository::new(removal_pool.clone());
+            assert!(
+                !remove_access_in(
+                    &mut tx,
+                    user,
+                    time::OffsetDateTime::now_utc(),
+                    &users,
+                    &devices,
+                    &sessions,
+                    &PgMessageRepository,
+                    &PgRemovalPushAttempts
+                )
+                .await
+                .unwrap()
+            );
+            tx.commit().await.unwrap();
+        };
+        let release = async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND datname=current_database()").fetch_one(&pool).await.unwrap();
+                    if count >= 2 { break; }
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            held.commit().await.unwrap();
+        };
+        tokio::join!(removal, release);
+        assert!(opponent.await.unwrap());
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            !remove_events_in(
+                &mut tx,
+                user,
+                100,
+                &PgUserRepository::new(pool.clone()),
+                &PgSyncRepository,
+                &PgOutboxWriter
+            )
+            .await
+            .unwrap()
+        );
+        tx.commit().await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM user_event_counters WHERE user_id=$1)+(SELECT count(*) FROM user_events WHERE user_id=$1)+(SELECT count(*) FROM outbox_events WHERE user_id=$1)").bind(user.0).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(deadlock_count(&pool).await, deadlocks);
+    }
+}
+
+#[tokio::test]
+async fn read_receipt_and_event_removal_overlap_in_both_orders() {
+    use relay_domain::{ClientMessageId, ConversationId, SequenceNumber};
+    use relay_server::{
+        infrastructure::postgres::{
+            outbox::PgOutboxWriter,
+            ports::{PgMessagingPorts, PgReceiptsPorts},
+            sync::PgSyncRepository,
+            users::PgUserRepository,
+        },
+        modules::{
+            deletion::remove_events_in,
+            messaging::{ContentType, MessageBody, MessagingService, SendCommand},
+            receipts::ReceiptsService,
+        },
+    };
+    for receipt_first in [true, false] {
+        let (_container, pool, _auth, login) = setup().await;
+        let peer = UserId(Uuid::now_v7());
+        let peer_device = DeviceId(Uuid::now_v7());
+        let chat = ConversationId(Uuid::now_v7());
+        sqlx::query("INSERT INTO users (id,handle,email,password_hash) VALUES ($1,'bobby','bob@example.com','hash')").bind(peer.0).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO devices (id,user_id,platform) VALUES ($1,$2,'ios')")
+            .bind(peer_device.0)
+            .bind(peer.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO conversations (id,kind,direct_key) VALUES ($1,'direct',$2)")
+            .bind(chat.0)
+            .bind(chat.0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO conversation_counters (conversation_id) VALUES ($1)")
+            .bind(chat.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO conversation_members (conversation_id,user_id) VALUES ($1,$2),($1,$3)",
+        )
+        .bind(chat.0)
+        .bind(login.user_id.0)
+        .bind(peer.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+        MessagingService::new(PgMessagingPorts::new(pool.clone()))
+            .send(
+                login.user_id,
+                login.device_id,
+                SendCommand {
+                    conversation_id: chat,
+                    client_message_id: ClientMessageId(Uuid::now_v7()),
+                    content_type: ContentType::TextPlain,
+                    body: MessageBody::new("hello".into()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        common::delete_user(&pool, login.user_id).await.unwrap();
+        let deadlocks = deadlock_count(&pool).await;
+        if receipt_first {
+            common::races::pause_after(
+                &pool,
+                "UPDATE",
+                "user_event_counters",
+                &format!("NEW.user_id = '{}'::uuid", login.user_id.0),
+            )
+            .await;
+            let blocker = common::races::hold_advisory(&pool).await;
+            let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+            let ack = tokio::spawn(async move {
+                receipts
+                    .mark_read(peer, peer_device, chat, SequenceNumber(1))
+                    .await
+            });
+            common::races::wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let removal_pool = pool.clone();
+            let user = login.user_id;
+            let removal = async {
+                let mut tx: postgres::PgTx = removal_pool.begin().await.unwrap();
+                let users = PgUserRepository::new(removal_pool.clone());
+                assert!(
+                    !remove_events_in(
+                        &mut tx,
+                        user,
+                        100,
+                        &users,
+                        &PgSyncRepository,
+                        &PgOutboxWriter
+                    )
+                    .await
+                    .unwrap()
+                );
+                tx.commit().await.unwrap();
+            };
+            let release = async {
+                wait_for_wait_event_count(&pool, "transactionid", 1).await;
+                blocker.commit().await.unwrap();
+            };
+            tokio::join!(removal, release);
+            ack.await.unwrap().unwrap();
+        } else {
+            let mut tx = pool.begin().await.unwrap();
+            assert!(
+                !remove_events_in(
+                    &mut tx,
+                    login.user_id,
+                    100,
+                    &PgUserRepository::new(pool.clone()),
+                    &PgSyncRepository,
+                    &PgOutboxWriter
+                )
+                .await
+                .unwrap()
+            );
+            let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+            let ack = tokio::spawn(async move {
+                receipts
+                    .mark_read(peer, peer_device, chat, SequenceNumber(1))
+                    .await
+            });
+            wait_for_wait_event_count(&pool, "transactionid", 1).await;
+            tx.commit().await.unwrap();
+            ack.await.unwrap().unwrap();
+        }
+        let remaining: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM user_events WHERE user_id=$1) + (SELECT count(*) FROM user_event_counters WHERE user_id=$1) + (SELECT count(*) FROM outbox_events WHERE user_id=$1)")
+        .bind(login.user_id.0).fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 0);
+        let position: i64 = sqlx::query_scalar("SELECT last_read_sequence FROM conversation_members WHERE conversation_id=$1 AND user_id=$2")
+            .bind(chat.0).bind(peer.0).fetch_one(&pool).await.unwrap();
+        assert_eq!(position, 1);
+        assert_eq!(deadlock_count(&pool).await, deadlocks);
+    }
+}
+
+#[tokio::test]
+async fn access_removal_refuses_waiting_refresh_and_ack() {
+    use relay_domain::EventSeq;
+    use relay_server::{
+        infrastructure::postgres::{
+            auth::PgSessionRepository, devices::PgDeviceRepository, messaging::PgMessageRepository,
+            ports::PgReceiptsPorts, push_attempts::PgRemovalPushAttempts, users::PgUserRepository,
+        },
+        modules::{
+            deletion::remove_access_in,
+            devices::InactiveCause,
+            receipts::{ReceiptsError, ReceiptsService},
+        },
+    };
+    for refresh in [true, false] {
+        let (_container, pool, auth, login) = setup().await;
+        common::delete_user(&pool, login.user_id).await.unwrap();
+        let deadlocks = deadlock_count(&pool).await;
+        common::races::pause_after(
+            &pool,
+            "DELETE",
+            "sessions",
+            &format!("OLD.id = '{}'::uuid", login.session_id.0),
+        )
+        .await;
+        let blocker = common::races::hold_advisory(&pool).await;
+        let user = login.user_id;
+        let device = login.device_id;
+        let removal_pool = pool.clone();
+        let removal = async move {
+            let mut tx: postgres::PgTx = removal_pool.begin().await.unwrap();
+            assert!(
+                !remove_access_in(
+                    &mut tx,
+                    user,
+                    time::OffsetDateTime::now_utc(),
+                    &PgUserRepository::new(removal_pool.clone()),
+                    &PgDeviceRepository::new(removal_pool.clone()),
+                    &PgSessionRepository::new(removal_pool.clone()),
+                    &PgMessageRepository,
+                    &PgRemovalPushAttempts,
+                )
+                .await
+                .unwrap()
+            );
+            tx.commit().await.unwrap();
+        };
+        let opponent = async {
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let token = login.refresh_token.clone();
+            let receipts = ReceiptsService::new(PgReceiptsPorts::new(pool.clone()));
+            let opponent = tokio::spawn(async move {
+                if refresh {
+                    assert!(matches!(
+                        auth.refresh(&token).await,
+                        Err(AuthServiceError::Unauthorized)
+                    ));
+                } else {
+                    assert!(matches!(
+                        receipts.ack_cursor(user, device, EventSeq(0)).await,
+                        Err(ReceiptsError::Inactive(InactiveCause::UserDeleted))
+                    ));
+                }
+            });
+            wait_for_wait_event_count(&pool, "transactionid", 1).await;
+            blocker.commit().await.unwrap();
+            opponent.await.unwrap();
+        };
+        tokio::join!(removal, opponent);
+        let left: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM devices WHERE id=$1) + (SELECT count(*) FROM sessions WHERE id=$2)")
+            .bind(device.0).bind(login.session_id.0).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(deadlock_count(&pool).await, deadlocks);
     }
 }

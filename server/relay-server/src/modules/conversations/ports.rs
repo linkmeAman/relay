@@ -284,3 +284,12 @@ pub trait BlockedPeopleReader<Tx: Send>: Send + Sync {
         cursor: Option<super::BlockedPersonCursor>,
     ) -> impl Future<Output = Result<Vec<super::BlockedPerson>, StorageError>> + Send;
 }
+
+/// Account-removal verification for this owner's data.
+pub trait RemainingNotices<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}

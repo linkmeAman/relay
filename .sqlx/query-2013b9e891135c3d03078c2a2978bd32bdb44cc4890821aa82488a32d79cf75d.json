@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM conversation_members own JOIN conversation_members peer ON peer.conversation_id = own.conversation_id AND peer.user_id <> $1 JOIN users u ON u.id = peer.user_id WHERE own.user_id = $1 AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_events e WHERE e.user_id = peer.user_id AND e.conversation_id = own.conversation_id AND e.event_type = 'message.parked' AND e.actor_id = $1 AND e.message_id IS NULL)) AS \"present!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "present!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2013b9e891135c3d03078c2a2978bd32bdb44cc4890821aa82488a32d79cf75d"
+}

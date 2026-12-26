@@ -78,3 +78,22 @@ impl<T: WakeBus> WakeBus for Arc<T> {
         (**self).subscribe(user_id).await
     }
 }
+
+/// Bounded removal of work addressed to a deleted account.
+pub trait RemovalOutbox<Tx: Send>: Send + Sync {
+    fn remove_batch(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        limit: i64,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}
+
+/// Account-removal verification for addressed outbox rows.
+pub trait RemainingOutbox<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}
