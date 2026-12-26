@@ -76,6 +76,15 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
         self.repo.lock_active(tx, user_id).await
     }
 
+    /// Acquires a `FOR SHARE` lock on an active (non-deleted) user row (`ADR-063`).
+    pub async fn lock_active_share(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> Result<bool, UsersError> {
+        self.repo.lock_active_share(tx, user_id).await
+    }
+
     /// Atomically claims `handle`, replaces `password_hash`, and marks email verified at `verified_at`.
     pub async fn claim_and_verify(
         &self,

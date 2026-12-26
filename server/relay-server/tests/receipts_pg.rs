@@ -1303,7 +1303,12 @@ async fn three_way_ack_send_and_password_reset_no_deadlock() {
     let ack_task = tokio::spawn(async move { rcpt_clone.ack_cursor(r, dev_r, EventSeq(1)).await });
     wait_for_wait_event_count(&pool, "advisory", 1).await;
 
-    // 2. reset(R) locks users(R) FOR NO KEY UPDATE, verifies code, then waits on devices(R) (transactionid).
+    // 2. send(S -> R) locks users(S, R) FOR SHARE (`ADR-063`) and user_event_counters(S), then pauses at 822.
+    let m_clone = Arc::clone(&msg_svc);
+    let send_task = tokio::spawn(async move { m_clone.send(s, dev_s, send_cmd(conv)).await });
+    wait_for_wait_event_count(&pool, "advisory", 2).await;
+
+    // 3. reset(R) waits on users(R) FOR NO KEY UPDATE (held FOR SHARE by send) (transactionid).
     let auth_clone = Arc::clone(&auth);
     let reset_task = tokio::spawn(async move {
         auth_clone
@@ -1316,16 +1321,11 @@ async fn three_way_ack_send_and_password_reset_no_deadlock() {
     });
     wait_for_wait_event_count(&pool, "transactionid", 1).await;
 
-    // 3. send(S -> R) locks user_event_counters(S) and pauses at 822.
-    let m_clone = Arc::clone(&msg_svc);
-    let send_task = tokio::spawn(async move { m_clone.send(s, dev_s, send_cmd(conv)).await });
-    wait_for_wait_event_count(&pool, "advisory", 2).await;
-
     // Release ack(R) -> ack(R) now holds devices(R) and blocks on user_event_counters(S) (2 transactionid waits).
     b_ack.commit().await.unwrap();
     wait_for_wait_event_count(&pool, "transactionid", 2).await;
 
-    // Release send(S -> R) -> send inserts user_events(R) (KEY SHARE on users(R) while reset holds FOR NO KEY UPDATE!).
+    // Release send(S -> R) -> send inserts user_events(R) (KEY SHARE on users(R)) and commits, unblocking ack(R) and reset(R).
     b_send.commit().await.unwrap();
 
     let (ack_res, reset_res, send_res) = tokio::time::timeout(Duration::from_secs(60), async {
@@ -2086,15 +2086,16 @@ async fn read_covers_own_and_parked_messages_and_a_deleted_peer() {
     .unwrap();
     assert_eq!(parked, 2);
 
-    // A deleted peer is a member like any other, exactly as `send` treats one.
+    // Create sequence 3 before Alice is deleted (`ADR-063` refuses `send` to a deleted peer,
+    // while `mark_read` still treats a deleted peer as a member).
+    let outbox_before = max_outbox_id(&pool).await;
+    send_n(&pool, bob, dev_b, conv, 1).await;
+    assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
     sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
         .bind(alice.0)
         .execute(&pool)
         .await
         .unwrap();
-    let outbox_before = max_outbox_id(&pool).await;
-    send_n(&pool, bob, dev_b, conv, 1).await;
-    assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
     let outbox_before = max_outbox_id(&pool).await;
     assert_eq!(
         svc.mark_read(bob, dev_b, conv, SequenceNumber(3)).await,

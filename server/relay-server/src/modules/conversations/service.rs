@@ -734,6 +734,9 @@ mod http_service_tests {
                 email_verified: true,
             }))
         }
+        async fn lock_active_share(&self, _: &mut Tx, _: UserId) -> Result<bool, UsersError> {
+            Err(StorageError.into())
+        }
         async fn claim_and_verify(
             &self,
             _: &mut Tx,

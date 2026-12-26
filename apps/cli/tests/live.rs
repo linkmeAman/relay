@@ -128,7 +128,8 @@ fn send_error_frame_forbidden_exits_nonzero_with_friendly_message() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("You are not in that chat."));
+    assert!(stderr.contains("Not sent."));
+    assert!(!stderr.contains("secret-server-message"));
     thread.join().unwrap();
 }
 
