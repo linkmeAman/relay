@@ -104,15 +104,22 @@ void main() {
       TasteRoutes.deckName,
     ]) {
       await tester.pumpWidget(const SizedBox());
-      final area = FakeTasteRepository(tasteMember(), cards: 1)
-        ..kept['card-1'] = const TasteCardAnswer(
-          cardId: 'card-1',
-          answer: TasteAnswer.skip,
-        )
-        ..introductionState = (
-          introduction: tasteIntroduction(conversationId: 'c-9'),
-          reason: null,
-        );
+      final area =
+          FakeTasteRepository(
+              tasteMember(),
+              cards: name == TasteRoutes.hubName ? 21 : 1,
+            )
+            ..answerCards(name == TasteRoutes.hubName ? 20 : 0)
+            ..kept[name == TasteRoutes.hubName
+                ? 'card-21'
+                : 'card-1'] = TasteCardAnswer(
+              cardId: name == TasteRoutes.hubName ? 'card-21' : 'card-1',
+              answer: TasteAnswer.skip,
+            )
+            ..introductionState = (
+              introduction: tasteIntroduction(conversationId: 'c-9'),
+              reason: null,
+            );
       await TasteApp(
         area,
       ).pump(tester, name: name, textScale: textScale, brightness: brightness);

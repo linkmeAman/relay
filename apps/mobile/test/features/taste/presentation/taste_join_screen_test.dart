@@ -51,6 +51,36 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// The page never points at the last birth date that is old enough, in any
+  /// format: not in words, not as a selection. As one day of an open month it
+  /// is there like every other day.
+  void expectNoLimit(WidgetTester tester, {required int inTheMonth}) {
+    final limit = DateTime(2008, 12, 26);
+    final formats = MaterialLocalizations.of(
+      tester.element(find.byType(DatePickerDialog)),
+    );
+    final written = [
+      formats.formatFullDate(limit),
+      formats.formatMediumDate(limit),
+      formats.formatShortDate(limit),
+      formats.formatCompactDate(limit),
+      formats.formatShortMonthDay(limit),
+      '26/12/2008',
+      '26 12 2008',
+    ];
+    for (final date in written) {
+      expect(find.textContaining(date), findsNothing);
+    }
+    final spoken = find.semantics
+        .byPredicate((node) => written.any(node.label.contains))
+        .evaluate();
+    expect(spoken, hasLength(inTheMonth));
+    for (final node in spoken) {
+      expect(node.label, '26, ${formats.formatFullDate(limit)}');
+      expect(node, isNot(isSemantics(isSelected: true)));
+    }
+  }
+
   test('the consent text is the one the owner approved, in this order', () {
     final texts = jsonDecode(
       File('lib/core/l10n/app_en.arb').readAsStringSync(),
@@ -332,5 +362,61 @@ You can sort memes without this, and change it at any time.''',
     expect(next.called('join'), isEmpty);
     expect(area.called('join'), isEmpty);
     expect(find.text('Before you start'), findsOneWidget);
+  });
+  testWidgets(
+    'calendar starts with years, cancel keeps typing, and a choice fills the field',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await open(tester);
+      await agree(tester);
+      await typeInto(tester, 'birth-date', '24 03 1990');
+      final calendar = find.byTooltip('Choose in the calendar');
+      expect(tester.getSize(calendar).shortestSide, greaterThanOrEqualTo(48));
+      await tester.tap(calendar);
+      await tester.pumpAndSettle();
+      expect(find.byType(YearPicker), findsOneWidget);
+      expectNoLimit(tester, inTheMonth: 0);
+      // Not even in the year in which somebody turns 18.
+      await tester.scrollUntilVisible(
+        find.text('2008'),
+        -50,
+        scrollable: find.descendant(
+          of: find.byType(YearPicker),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tapText(tester, '2008');
+      expect(find.text('December 2008'), findsOneWidget);
+      expectNoLimit(tester, inTheMonth: 1);
+      await tapText(tester, 'Cancel');
+      expect(find.text('24 03 1990'), findsOneWidget);
+      await tester.tap(calendar);
+      await tester.pumpAndSettle();
+      await tapText(tester, '2026');
+      await tapText(tester, '1');
+      await tapText(tester, 'OK');
+      expect(find.text('01 12 2026'), findsOneWidget);
+      semantics.dispose();
+    },
+  );
+
+  testWidgets('introductions off is explained and remains optional', (
+    tester,
+  ) async {
+    await open(tester);
+    await enterAge(tester, '24 03 1990');
+    expect(
+      find.text('Off: you can sort memes, but you will not meet anybody.'),
+      findsOneWidget,
+    );
+    await tapText(tester, 'Introduce me to other people.');
+    expect(
+      find.text('Off: you can sort memes, but you will not meet anybody.'),
+      findsNothing,
+    );
+    await tapText(tester, 'Introduce me to other people.');
+    await fillIn(tester);
+    await tapJoin(tester);
+    expect(area.joined!.introductions, isFalse);
   });
 }

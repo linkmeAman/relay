@@ -18,7 +18,7 @@ typedef ButtonSpec = ({
   VoidCallback? onPressed,
 });
 
-/// Two answers of the same weight, side by side or, with large text, stacked.
+/// Two answers of the same weight, side by side when their labels fit.
 /// "No" stays on the left and "yes" on the right in every language, so that
 /// they match the direction of the swipe.
 class EqualButtons extends StatelessWidget {
@@ -63,9 +63,7 @@ class EqualButtons extends StatelessWidget {
         final icons = label + _icon <= half;
         // A narrow phone loses the icons first; then the buttons stack. The
         // tick of a chosen one is never lost.
-        if (isLargeText(context) ||
-            label > half ||
-            (!icons && (no.chosen || yes.chosen))) {
+        if (label > half || (!icons && (no.chosen || yes.chosen))) {
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [

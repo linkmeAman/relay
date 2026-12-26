@@ -89,6 +89,7 @@ class SwipeDeck extends ConsumerStatefulWidget {
     required this.onFinished,
     required this.onShowSkipped,
     this.scrolls = false,
+    this.autoFinish = true,
   });
 
   /// The deck as it is now, also right after an answer.
@@ -104,6 +105,7 @@ class SwipeDeck extends ConsumerStatefulWidget {
 
   /// Whether the page around it scrolls and so needs the upright movements.
   final bool scrolls;
+  final bool autoFinish;
 
   @override
   ConsumerState<SwipeDeck> createState() => SwipeDeckState();
@@ -214,7 +216,8 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
   void _onGone(_Leaving leaving) {
     _remove(leaving);
     // After a like the person first gets the time to add a word.
-    if (_deck.finished &&
+    if (widget.autoFinish &&
+        _deck.finished &&
         _deck.skipped.isEmpty &&
         leaving.card.id == _deck.last?.cardId &&
         leaving.answer != TasteAnswer.like) {

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
+import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -109,6 +110,24 @@ class _StepsState extends ConsumerState<_Steps> {
     context.goNamed(TasteRoutes.hubName);
   }
 
+  Future<void> _chooseBirthDate() async {
+    final now = ref.read(tasteClockProvider)();
+    final chosen = await showDatePicker(
+      context: context,
+      initialDate: null,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(now.year, now.month, now.day),
+      currentDate: DateTime(now.year, now.month, now.day),
+      initialDatePickerMode: DatePickerMode.year,
+    );
+    if (!mounted || chosen == null) return;
+    setState(() {
+      _birthDate.text =
+          '${chosen.day.toString().padLeft(2, '0')} '
+          '${chosen.month.toString().padLeft(2, '0')} ${chosen.year}';
+    });
+  }
+
   Future<void> _join() async {
     final profile = _draft.read();
     if (profile == null) return setState(() => _tried = true);
@@ -208,6 +227,11 @@ class _StepsState extends ConsumerState<_Steps> {
       key: const ValueKey('birth-date'),
       label: l10n.tasteBirthLabel,
       controller: _birthDate,
+      suffix: RelayIconButton(
+        icon: Icons.calendar_month_rounded,
+        tooltip: l10n.tasteCalendar,
+        onPressed: _chooseBirthDate,
+      ),
       helper: l10n.tasteBirthHelp,
       error: _tried && _isAdult() == null ? l10n.tasteBirthInvalid : null,
       exactText: true,
@@ -229,5 +253,9 @@ class _StepsState extends ConsumerState<_Steps> {
       value: _introductions,
       onChanged: (value) => setState(() => _introductions = value),
     ),
+    if (!_introductions) ...[
+      const SizedBox(height: RelaySpacing.xs),
+      Text(l10n.tasteIntroOffHelp),
+    ],
   ];
 }

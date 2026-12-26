@@ -196,7 +196,14 @@ class _Newcomer extends StatelessWidget {
           ),
         ),
         const SizedBox(height: RelaySpacing.md),
-        Text(l10n.tasteSubtitle, style: theme.textTheme.bodyLarge),
+        for (final line in [
+          l10n.tasteHowOne,
+          l10n.tasteHowTwo,
+          l10n.tasteHowThree,
+        ]) ...[
+          Text(line, style: theme.textTheme.bodyLarge),
+          const SizedBox(height: RelaySpacing.sm),
+        ],
         const SizedBox(height: RelaySpacing.lg),
         const Center(
           child: RelayIllustration(kind: RelayIllustrationKind.handoff),
@@ -231,6 +238,16 @@ class _Places extends ConsumerWidget {
       _ => null,
     };
     final answered = deck?.answered ?? member.answered;
+    final introduction = ref.watch(introductionProvider);
+    // The card above has the same button while sorting is the next step.
+    final cardOpensDeck =
+        !member.membership.paused &&
+        member.membership.introductions &&
+        switch (introduction) {
+          IntroductionMatched() || IntroductionOpen() => false,
+          IntroductionNone() || IntroductionReported() => true,
+          _ => answered < neededAnswers,
+        };
     RelaySettingsRow row(IconData icon, String title, String name) =>
         RelaySettingsRow(
           icon: icon,
@@ -247,37 +264,22 @@ class _Places extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (member.membership.paused) ...[
-          RelayBanner(
-            message: l10n.tastePausedNote,
-            kind: RelayBannerKind.info,
-          ),
-          const SizedBox(height: RelaySpacing.lg),
-        ],
-        if (ref.watch(introductionProvider) case IntroductionMatched(
-          :final nickname,
-          :final conversationId,
-        )) ...[
-          _Match(nickname, conversationId),
-          const SizedBox(height: RelaySpacing.xl),
-        ],
+        _Next(member: member, answered: answered),
+        const SizedBox(height: RelaySpacing.xl),
         if (deck?.current case final card?) ...[
           SizedBox(height: _previewHeight(context), child: _Preview(card)),
           const SizedBox(height: RelaySpacing.md),
         ],
-        RelayButton(
-          label: l10n.tasteDeckOpen,
-          size: RelayButtonSize.large,
-          expand: true,
-          onPressed: () => context.pushNamed(TasteRoutes.deckName),
-        ),
+        if (!cardOpensDeck)
+          RelayButton(
+            label: l10n.tasteDeckOpen,
+            size: RelayButtonSize.large,
+            expand: true,
+            onPressed: () => context.pushNamed(TasteRoutes.deckName),
+          ),
         if (deck != null) ...[
           const SizedBox(height: RelaySpacing.sm),
           Text(l10n.tasteCardsLeft(deck.open.length)),
-        ],
-        if (answered < neededAnswers) ...[
-          const SizedBox(height: RelaySpacing.xs),
-          Text(l10n.tasteProgress(answered, neededAnswers)),
         ],
         const SizedBox(height: RelaySpacing.lg),
         RelaySection(
@@ -310,6 +312,128 @@ class _Places extends ConsumerWidget {
       math.min(left, math.max(220, MediaQuery.sizeOf(context).height * 0.45)),
     );
   }
+}
+
+class _Next extends ConsumerWidget {
+  const _Next({required this.member, required this.answered});
+
+  final TasteMember member;
+  final int answered;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppLocalizations.of(context);
+    final introduction = ref.watch(introductionProvider);
+    final stopped = member.membership.paused
+        ? _NextCard(
+            l.tasteNextPausedTitle,
+            l.tasteNextPausedBody,
+            l.tasteNextSettings,
+            TasteRoutes.settingsName,
+          )
+        : !member.membership.introductions
+        ? _NextCard(
+            l.tasteNextOffTitle,
+            l.tasteNextOffBody,
+            l.tasteNextSwitch,
+            TasteRoutes.settingsName,
+          )
+        : null;
+    // The way to a chat stays, whatever is switched off afterwards.
+    if (introduction case IntroductionMatched(
+      :final nickname,
+      :final conversationId,
+    )) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (stopped != null) ...[
+            stopped,
+            const SizedBox(height: RelaySpacing.lg),
+          ],
+          _Match(nickname, conversationId),
+        ],
+      );
+    }
+    if (stopped != null) return stopped;
+    if (introduction case IntroductionOpen(:final introduction)) {
+      final (title, body) = switch (introduction.reply) {
+        null => (l.tasteNextMeetTitle, l.tasteNextMeetBody),
+        IntroductionReply.interested => (
+          l.tasteNextYesTitle,
+          l.tasteNextYesBody,
+        ),
+        IntroductionReply.notNow => (l.tasteNextNoTitle, l.tasteNextNoBody),
+      };
+      return _NextCard(
+        title,
+        body,
+        l.tasteNextSee,
+        TasteRoutes.introductionName,
+      );
+    }
+    if (answered < neededAnswers) {
+      return _NextCard(
+        l.tasteNextSortTitle,
+        l.tasteNextSortBody(neededAnswers, answered),
+        l.tasteDeckOpen,
+        TasteRoutes.deckName,
+      );
+    }
+    if (introduction is IntroductionNone ||
+        introduction is IntroductionReported) {
+      return _NextCard(
+        l.tasteNextWaitTitle,
+        l.tasteNextWaitBody,
+        l.tasteDeckOpen,
+        TasteRoutes.deckName,
+      );
+    }
+    if (introduction case IntroductionFailed(:final failure)) {
+      return TasteErrorView(
+        failure,
+        onRetry: () => ref.read(introductionProvider.notifier).reload(),
+      );
+    }
+    return const TasteLoadingView();
+  }
+}
+
+class _NextCard extends ConsumerWidget {
+  const _NextCard(this.title, this.body, this.label, this.route);
+  final String title;
+  final String body;
+  final String label;
+  final String route;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(RelaySpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+          ),
+          const SizedBox(height: RelaySpacing.xs),
+          Text(body, style: Theme.of(context).textTheme.bodyLarge),
+          const SizedBox(height: RelaySpacing.md),
+          RelayButton(
+            label: label,
+            expand: true,
+            onPressed: () {
+              if (route == TasteRoutes.introductionName) {
+                ref.read(introductionProvider.notifier).refresh();
+              }
+              context.pushNamed(route);
+            },
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Both said yes: the way to the chat.
