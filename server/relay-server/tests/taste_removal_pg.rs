@@ -13,7 +13,7 @@ use relay_server::{
     modules::{
         conversations::ContactStopsService,
         sync::SyncService,
-        taste::{TastePruner, TasteRemoval},
+        taste::{ReportAdmin, TastePruner, TasteRemoval},
         uow::{EligibilityBarrier, UnitOfWork},
         users::UserService,
     },
@@ -966,7 +966,10 @@ async fn clean_up_interrupted_between_periods_and_rejoin_keeps_new_period() {
     );
 
     // Resuming clean_up removes bob_old and keeps alice_new + alice's confirmed adult answer.
-    let pruner = TastePruner::new(removal_service(&pool, TestClock::now_utc()));
+    let pruner = TastePruner::new(
+        removal_service(&pool, TestClock::now_utc()),
+        ReportAdmin::new(PgUnitOfWork::new(pool.clone()), PgTasteRepository),
+    );
     assert_eq!(pruner.clean_up_once().await.unwrap().removed, 1);
     assert_eq!(removal.clean_up(10).await.unwrap().removed, 0);
 

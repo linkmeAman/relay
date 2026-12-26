@@ -5,7 +5,10 @@ use std::future::Future;
 use relay_domain::Clock;
 use tokio_util::sync::CancellationToken;
 
-use super::{CleanupResult, TasteError, TasteRemoval, TasteRemovalRepository};
+use super::{
+    CleanupResult, KEPT_DAYS, ReportAdmin, TasteError, TasteRemoval, TasteRemovalRepository,
+    TasteReportsRepository,
+};
 use crate::modules::{
     uow::{EligibilityBarrier, UnitOfWork},
     users::CleanupUsers,
@@ -42,19 +45,36 @@ where
     }
 }
 
+/// Handled-report cleanup contract consumed by [`TastePruner`].
+pub trait ReportCleanup: Send + Sync {
+    fn prune_handled(&self) -> impl Future<Output = Result<u64, TasteError>> + Send;
+}
+
+impl<U, R> ReportCleanup for ReportAdmin<U, R>
+where
+    U: UnitOfWork,
+    R: TasteReportsRepository<U::Tx>,
+{
+    async fn prune_handled(&self) -> Result<u64, TasteError> {
+        ReportAdmin::prune_handled(self, KEPT_DAYS).await
+    }
+}
+
 /// Background retention worker for taste data (`ADR-064`, `BE-031`, `BE-048`, `SEC-001`).
 ///
 /// Runs once immediately at startup and then hourly until `cancel` is cancelled, logging only
 /// aggregate removed counts without identifiers or taste data (`SEC-001`).
-pub struct TastePruner<J> {
+pub struct TastePruner<J, R> {
     job: J,
+    reports: R,
     batch: usize,
 }
 
-impl<J: TasteCleanup> TastePruner<J> {
-    pub const fn new(job: J) -> Self {
+impl<J: TasteCleanup, R: ReportCleanup> TastePruner<J, R> {
+    pub const fn new(job: J, reports: R) -> Self {
         Self {
             job,
+            reports,
             batch: TASTE_CLEANUP_BATCH,
         }
     }
@@ -64,20 +84,32 @@ impl<J: TasteCleanup> TastePruner<J> {
         self.job.clean_up(self.batch).await
     }
 
+    /// Runs both cleanup jobs once, independently logging their outcomes.
+    pub async fn run_once(&self) {
+        match self.clean_up_once().await {
+            Ok(result) => {
+                tracing::info!(target: "relay::taste", removed = result.removed, failures = result.failures, "cleaned up left taste periods");
+            }
+            Err(_) => {
+                tracing::warn!(target: "relay::taste", "taste cleanup failed");
+            }
+        }
+        match self.reports.prune_handled().await {
+            Ok(0) => {}
+            Ok(deleted) => {
+                tracing::info!(target: "relay::taste", deleted, "cleaned up handled reports");
+            }
+            Err(_) => tracing::warn!(target: "relay::taste", "report cleanup failed"),
+        }
+    }
+
     /// Runs one cleanup pass at startup, then repeats hourly until `cancel` is cancelled.
     pub async fn run(self, cancel: CancellationToken) {
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                result = self.clean_up_once() => match result {
-                    Ok(result) => {
-                        tracing::info!(target: "relay::taste", removed = result.removed, failures = result.failures, "cleaned up left taste periods");
-                    }
-                    Err(_) => {
-                        tracing::warn!(target: "relay::taste", "taste cleanup failed");
-                    }
-                }
+                () = self.run_once() => {}
             }
             tokio::select! {
                 biased;
@@ -132,10 +164,17 @@ mod tests {
         }
     }
 
+    impl ReportCleanup for FakeCleanup {
+        async fn prune_handled(&self) -> Result<u64, TasteError> {
+            self.calls.lock().unwrap().push(0);
+            self.responses.lock().unwrap().pop_front().unwrap_or(Ok(0))
+        }
+    }
+
     #[tokio::test]
     async fn clean_up_once_runs_one_bounded_batch() {
         let job = FakeCleanup::with_counts([Ok(5), Ok(3)]);
-        let pruner = TastePruner::new(job.clone());
+        let pruner = TastePruner::new(job.clone(), FakeCleanup::default());
         assert_eq!(pruner.clean_up_once().await.unwrap().removed, 5);
         assert_eq!(job.calls(), vec![TASTE_CLEANUP_BATCH]);
     }
@@ -143,20 +182,24 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn background_pruner_runs_at_startup_then_hourly_and_stops_on_cancel() {
         let job = FakeCleanup::with_counts([Ok(5), Ok(3), Ok(1)]);
-        let pruner = TastePruner::new(job.clone());
+        let reports = FakeCleanup::with_counts([Ok(2), Ok(1)]);
+        let pruner = TastePruner::new(job.clone(), reports.clone());
         let cancel = CancellationToken::new();
         let task = tokio::spawn(pruner.run(cancel.clone()));
 
         tokio::task::yield_now().await;
         assert_eq!(job.calls().len(), 1);
+        assert_eq!(reports.calls().len(), 1);
 
         tokio::time::advance(std::time::Duration::from_secs(3599)).await;
         tokio::task::yield_now().await;
         assert_eq!(job.calls().len(), 1);
+        assert_eq!(reports.calls().len(), 1);
 
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(job.calls().len(), 2);
+        assert_eq!(reports.calls().len(), 2);
 
         cancel.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(1), task)
@@ -176,19 +219,68 @@ mod tests {
         let (logs, _guard) = crate::telemetry::capture_logs();
         let job = FakeCleanup::with_counts([Ok(5)]);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(TastePruner::new(job.clone()).run(cancel.clone()));
+        let task = tokio::spawn(
+            TastePruner::new(job.clone(), FakeCleanup::with_counts([Ok(2)])).run(cancel.clone()),
+        );
         tokio::task::yield_now().await;
         cancel.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(1), task)
             .await
             .unwrap()
             .unwrap();
+        TastePruner::new(FakeCleanup::default(), FakeCleanup::with_counts([Ok(0)]))
+            .run_once()
+            .await;
+        TastePruner::new(
+            FakeCleanup::default(),
+            FakeCleanup::with_counts([Err(TasteError::InvalidInput)]),
+        )
+        .run_once()
+        .await;
         let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-        let line: serde_json::Value = serde_json::from_str(logs.lines().next().unwrap()).unwrap();
-        assert_eq!(logs.lines().count(), 1);
+        let lines: Vec<serde_json::Value> = logs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(
-            line["fields"],
-            serde_json::json!({"message": "cleaned up left taste periods", "removed": 5, "failures": 0})
+            lines.iter().map(|line| &line["fields"]).collect::<Vec<_>>(),
+            vec![
+                &serde_json::json!({"message": "cleaned up left taste periods", "removed": 5, "failures": 0}),
+                &serde_json::json!({"message": "cleaned up handled reports", "deleted": 2}),
+                &serde_json::json!({"message": "cleaned up left taste periods", "removed": 0, "failures": 0}),
+                &serde_json::json!({"message": "cleaned up left taste periods", "removed": 0, "failures": 0}),
+                &serde_json::json!({"message": "report cleanup failed"}),
+            ]
         );
+        assert_eq!(lines[4]["level"], "WARN");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failures_do_not_stop_the_other_job_or_later_passes() {
+        let periods = FakeCleanup::with_counts([Err(TasteError::InvalidInput), Ok(1), Ok(1)]);
+        let reports = FakeCleanup::with_counts([Ok(1), Err(TasteError::InvalidInput), Ok(1)]);
+        let pruner = TastePruner::new(periods.clone(), reports.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(pruner.run(cancel.clone()));
+
+        tokio::task::yield_now().await;
+        assert_eq!(periods.calls().len(), 1);
+        assert_eq!(reports.calls().len(), 1);
+
+        tokio::time::advance(TASTE_CLEANUP_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(periods.calls().len(), 2);
+        assert_eq!(reports.calls().len(), 2);
+
+        tokio::time::advance(TASTE_CLEANUP_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(periods.calls().len(), 3);
+        assert_eq!(reports.calls().len(), 3);
+
+        cancel.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

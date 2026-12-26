@@ -25,7 +25,8 @@ use relay_server::{
         receipts::ReceiptsService,
         sync::SyncService,
         taste::{
-            IntroductionService, KEPT_DAYS, ReportReason, ReportService, TasteError,
+            IntroductionService, KEPT_DAYS, ReportAdmin, ReportReason, ReportService, TasteError,
+            TastePruner, TasteRemoval,
             rounds::{Reservation, ReserveResult, RoundRepository},
         },
         uow::EligibilityBarrier,
@@ -1094,6 +1095,48 @@ async fn stops_switched_off_writes_report_without_stop_and_blocks_reintroduction
         dup.as_database_error().unwrap().constraint(),
         Some("taste_introductions_pair")
     );
+}
+
+#[tokio::test]
+async fn hourly_pruner_removes_only_expired_handled_reports() {
+    let (_c, world) = World::start(false).await;
+    let [alice, bob] = world.people().await;
+    let old = Uuid::now_v7();
+    let recent = Uuid::now_v7();
+    let unhandled = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO taste_reports (id, reporter, reported, introduction_id, reason, created_at, handled_at)
+         VALUES ($1, $4, $5, gen_random_uuid(), 'spam', now() - interval '120 days', now() - interval '91 days'),
+                ($2, $4, $5, gen_random_uuid(), 'spam', now() - interval '120 days', now() - interval '89 days'),
+                ($3, $4, $5, gen_random_uuid(), 'spam', now() - interval '120 days', NULL)",
+    )
+    .bind(old)
+    .bind(recent)
+    .bind(unhandled)
+    .bind(alice.0.0)
+    .bind(bob.0.0)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+
+    let pruner = TastePruner::new(
+        TasteRemoval::new(
+            PgUnitOfWork::new(world.pool.clone()),
+            PgTasteRepository,
+            PgConversationRepository,
+            PgUserRepository::new(world.pool.clone()),
+            relay_domain::SystemClock,
+        ),
+        ReportAdmin::new(PgUnitOfWork::new(world.pool.clone()), PgTasteRepository),
+    );
+    pruner.run_once().await;
+    let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM taste_reports ORDER BY id")
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+    let mut expected = vec![recent, unhandled];
+    expected.sort();
+    assert_eq!(remaining, expected);
 }
 
 #[tokio::test]

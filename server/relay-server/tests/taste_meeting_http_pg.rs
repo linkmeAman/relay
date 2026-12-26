@@ -35,7 +35,7 @@ use relay_server::{
         },
         conversations::{ConversationHttpService, ConversationsService},
         sync::SyncService,
-        taste::{PictureService, TastePruner, TasteRemoval, TasteService},
+        taste::{PictureService, ReportAdmin, TastePruner, TasteRemoval, TasteService},
         users::UserService,
     },
     transport::{
@@ -723,13 +723,16 @@ async fn cleanup_job_removes_a_left_period_and_stops_with_the_server() {
         .execute(&world.pool)
         .await
         .unwrap();
-    let job = TastePruner::new(TasteRemoval::new(
-        PgUnitOfWork::new(world.pool.clone()),
-        PgTasteRepository,
-        PgConversationRepository,
-        PgUserRepository::new(world.pool.clone()),
-        SystemClock,
-    ));
+    let job = TastePruner::new(
+        TasteRemoval::new(
+            PgUnitOfWork::new(world.pool.clone()),
+            PgTasteRepository,
+            PgConversationRepository,
+            PgUserRepository::new(world.pool.clone()),
+            SystemClock,
+        ),
+        ReportAdmin::new(PgUnitOfWork::new(world.pool.clone()), PgTasteRepository),
+    );
     let stop = CancellationToken::new();
     let running = tokio::spawn(job.run(stop.clone()));
     tokio::time::timeout(Duration::from_secs(20), async {
