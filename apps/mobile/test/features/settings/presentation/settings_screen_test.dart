@@ -188,6 +188,7 @@ void main() {
     );
 
     settings.failure = null;
+    await tester.ensureVisible(find.text('Retry'));
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(find.text('user-1'), findsOneWidget);
@@ -232,14 +233,27 @@ void main() {
     expect(find.text('licenses route'), findsOneWidget);
   });
 
+  testWidgets('Blocked people has a row of its own', (tester) async {
+    await pump(tester, FakeSettingsRepository());
+
+    expect(find.text('Privacy'), findsOneWidget);
+    final row = tester.widget<RelaySettingsRow>(
+      find.widgetWithText(RelaySettingsRow, 'Blocked people'),
+    );
+    expect(row.chevron, isTrue);
+    expect(row.onTap, isNotNull);
+  });
+
   testWidgets('settings fits at 200% text', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
 
     await pump(tester, FakeSettingsRepository(), textScaler: doubleTextScaler);
+    await tester.ensureVisible(find.text('Technical details'));
     await tester.tap(find.text('Technical details'));
     await tester.pumpAndSettle();
+    expect(find.text('user-1'), findsOneWidget);
 
     expect(tester.takeException(), isNull);
   });

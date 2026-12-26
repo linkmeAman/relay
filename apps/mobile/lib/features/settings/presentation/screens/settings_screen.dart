@@ -49,6 +49,17 @@ class SettingsScreen extends StatelessWidget {
             ],
           ),
           RelaySection(
+            title: l10n.settingsPrivacySection,
+            children: [
+              RelaySettingsRow(
+                icon: Icons.block_rounded,
+                title: l10n.blockedPeopleTitle,
+                chevron: true,
+                onTap: () => context.pushNamed(AppRoutes.blockedPeopleName),
+              ),
+            ],
+          ),
+          RelaySection(
             title: l10n.settingsAboutSection,
             children: [
               RelaySettingsRow(

@@ -17,6 +17,7 @@ abstract final class AppRoutes {
   static const String youName = 'you';
   static const String devicesName = 'devices';
   static const String settingsName = 'settings';
+  static const String blockedPeopleName = 'blockedPeople';
   static const String licensesName = 'licenses';
 
   static const String boot = '/';
@@ -51,11 +52,13 @@ abstract final class AppRoutes {
   static const String chatInfoSegment = 'info';
   static const String devicesSegment = 'devices';
   static const String settingsSegment = 'settings';
+  static const String blockedPeopleSegment = 'blocked';
   static const String licensesSegment = 'licenses';
 
   /// Full paths of the nested routes, for redirects and tests.
   static const String newChat = '$chats/$newChatSegment';
   static const String devices = '$you/$devicesSegment';
   static const String settings = '$you/$settingsSegment';
+  static const String blockedPeople = '$settings/$blockedPeopleSegment';
   static const String licenses = '$settings/$licensesSegment';
 }

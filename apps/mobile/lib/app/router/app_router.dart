@@ -14,6 +14,7 @@ import '../../features/auth/presentation/screens/sign_up_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
+import '../../features/chat/presentation/screens/blocked_people_screen.dart';
 import '../../features/chat/presentation/screens/chat_info_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/chat/presentation/screens/conversation_screen.dart';
@@ -53,6 +54,7 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.you,
   AppRoutes.devices,
   AppRoutes.settings,
+  AppRoutes.blockedPeople,
   AppRoutes.licenses,
 };
 
@@ -312,6 +314,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               ),
             ),
             routes: [
+              GoRoute(
+                path: AppRoutes.blockedPeopleSegment,
+                name: AppRoutes.blockedPeopleName,
+                pageBuilder: (context, state) => _drillDown(
+                  state,
+                  BlockedPeopleScreen(
+                    topBanner: CredentialsUnsavedBanner(
+                      unsaved: credentialsUnsaved,
+                    ),
+                  ),
+                ),
+              ),
               GoRoute(
                 path: AppRoutes.licensesSegment,
                 name: AppRoutes.licensesName,

@@ -23,6 +23,8 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/contacts_repository.dart';
+import 'package:relay/features/chat/presentation/screens/blocked_people_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -39,6 +41,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../services/engine/engine_service_test.dart';
 import '../../support/chat_fakes.dart';
+import '../../support/contact_fakes.dart';
 import '../../support/chat_info_fakes.dart';
 import '../../support/fakes.dart';
 
@@ -59,6 +62,7 @@ const _signedInRoutes = [
   AppRoutes.you,
   AppRoutes.devices,
   AppRoutes.settings,
+  AppRoutes.blockedPeople,
   AppRoutes.licenses,
 ];
 
@@ -87,6 +91,7 @@ class _App {
         authRepositoryProvider.overrideWithValue(this.auth),
         sessionStoreProvider.overrideWithValue(this.store),
         chatRepositoryProvider.overrideWithValue(this.chat),
+        contactsRepositoryProvider.overrideWithValue(contacts),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
@@ -98,6 +103,7 @@ class _App {
   final FakeAuthRepository auth;
   final FakeSessionStore store;
   final FakeChatRepository chat;
+  final contacts = FakeContactsRepository();
   late final ProviderContainer container;
 
   GoRouter get router => container.read(appRouterProvider);
@@ -486,6 +492,7 @@ void main() {
         AppRoutes.you: YouScreen,
         AppRoutes.devices: DevicesScreen,
         AppRoutes.settings: SettingsScreen,
+        AppRoutes.blockedPeople: BlockedPeopleScreen,
         AppRoutes.licenses: LicensesScreen,
       };
       for (final entry in screens.entries) {
@@ -2174,7 +2181,24 @@ void main() {
           },
         );
 
-        // 5. Licenses (from Settings).
+        // 5. Blocked people (from Settings).
+        await tester.ensureVisible(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await verifyRoute(
+          route: AppRoutes.blockedPeople,
+          screenType: BlockedPeopleScreen,
+          backRoute: AppRoutes.settings,
+          open: () async {
+            await tester.ensureVisible(find.text('Blocked people'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Blocked people'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 6. Licenses (from Settings).
         await tester.ensureVisible(find.text('Settings'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Settings'));
