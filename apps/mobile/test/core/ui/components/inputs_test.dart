@@ -161,6 +161,9 @@ void main() {
       expect(find.byIcon(Icons.error_rounded), findsNothing);
 
       await tester.pumpWidget(harness(field('That handle is taken')));
+      expect(find.text('That handle is taken'), findsOneWidget);
+      // The field stays the same one, so Flutter fades the helper out.
+      await tester.pumpAndSettle();
       expect(find.text('3 to 20 letters'), findsNothing);
       expect(find.text('That handle is taken'), findsOneWidget);
     });
