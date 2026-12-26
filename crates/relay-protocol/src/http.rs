@@ -52,6 +52,11 @@ pub mod paths {
     pub fn conversation_messages_path(id: ConversationId) -> String {
         format!("{CONVERSATION_PREFIX}{id}{CONVERSATION_MESSAGES_SUFFIX}")
     }
+
+    /// Builds the conversation path `/v1/conversations/{id}`.
+    pub fn conversation_path(id: ConversationId) -> String {
+        format!("{CONVERSATION_PREFIX}{id}")
+    }
 }
 
 /// Request body for `POST /v1/auth/register`.
@@ -1077,6 +1082,10 @@ mod tests {
         assert_eq!(
             paths::conversation_messages_path(id),
             "/v1/conversations/019b0000-0000-7000-8000-000000000100/messages"
+        );
+        assert_eq!(
+            paths::conversation_path(id),
+            "/v1/conversations/019b0000-0000-7000-8000-000000000100"
         );
 
         assert_eq!(CONVERSATION_LIST_DEFAULT_LIMIT, 50);
