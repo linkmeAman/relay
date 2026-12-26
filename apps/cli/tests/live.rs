@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader},
     net::TcpListener,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -136,14 +136,18 @@ fn send_error_frame_forbidden_exits_nonzero_with_friendly_message() {
 
 #[test]
 fn read_error_frame_forbidden_exits_nonzero_with_not_in_chat_message() {
-    let (url, server) = start_stoppable_server(2, |_idx, info| {
+    let (listed_tx, listed_rx) = mpsc::channel();
+    let listed_rx = Arc::new(Mutex::new(listed_rx));
+    let (url, server) = start_stoppable_server(2, move |_idx, info| {
         if !info.is_ws_upgrade {
+            let _ = listed_tx.send(());
             return ServerAction::Http {
                 status: 200,
                 body: json!({ "conversations": [] }).to_string(),
             };
         }
-        ServerAction::Ws(Box::new(|mut conn| {
+        let listed_rx = Arc::clone(&listed_rx);
+        ServerAction::Ws(Box::new(move |mut conn| {
             let Some(WsMsg::Text(_)) = conn.recv() else {
                 panic!("expected sync.hello");
             };
@@ -157,6 +161,11 @@ fn read_error_frame_forbidden_exits_nonzero_with_not_in_chat_message() {
             };
             let frame: Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(frame["type"], "conversation.read");
+            listed_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
             conn.send_json(&json!({
                 "version": 1,
                 "type": "error",
