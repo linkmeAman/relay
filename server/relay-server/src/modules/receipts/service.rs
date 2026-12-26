@@ -47,7 +47,10 @@ use super::{
 /// | `ack(R)` reading stops (`ADR-063`) | the `ack(R)` locks up to `conversation_members(conv ASC, R)` -> plain `SELECT` `contact_stops` in the recompute statement, never in the candidate search -> move positions, then `user_event_counters` | as `ack(R)`; never the pair lock |
 /// | `read(conv, U)` reading stops (`ADR-063`) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `contact_stops` in a later statement -> move the position, then `user_event_counters` | as `read(conv, U)`; never the pair lock or the chat counter |
 ///
-/// `send`, `ack`, `read`, `open_direct` and chat listing do not change eligibility and take no eligibility barrier.
+/// `send`, `ack`, `read` and chat listing do not change eligibility and take no eligibility barrier. `open_direct`
+/// takes none on purpose, although two people with a chat are no longer introduced: a round can still save such a
+/// pair, and a match then reuses the chat that appeared after the selection (`ADR-065`, "Match").
+/// Account deletion also removes sessions and devices, in a transaction of its own (`ADR-062`, "Removal").
 /// Stops and receipts coordinate positions at the creator's member row and can contend on event counters.
 /// Every auth row above that locks
 /// `users(U)` can also wait for a `send`, `stop` or `open_direct` with `U`. `stop` and

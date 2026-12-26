@@ -15,10 +15,7 @@ use relay_server::{
         users::PgUserRepository,
     },
     modules::{
-        conversations::{
-            ContactStopReason::{self, Block},
-            ContactStopsService, ConversationsService,
-        },
+        conversations::{ContactStopReason::Block, ContactStopsService, ConversationsService},
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::ReceiptsService,
         uow::EligibilityBarrier,
@@ -40,9 +37,7 @@ const TRIGGERS: &str = "
     CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); RETURN NULL; END $$;
     CREATE TRIGGER pause AFTER INSERT OR DELETE ON contact_stops
-        FOR EACH ROW EXECUTE FUNCTION pause(771);
-    CREATE TRIGGER pause AFTER UPDATE ON conversation_members
-        FOR EACH STATEMENT EXECUTE FUNCTION pause(772);";
+        FOR EACH ROW EXECUTE FUNCTION pause(771);";
 
 const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
@@ -170,20 +165,20 @@ impl World {
         assert!(read.unwrap().advanced);
     }
 
-    async fn create(&self, from: Person, to: Person, reason: ContactStopReason) -> bool {
-        self.stops.create(from.0, to.0, reason).await.unwrap()
+    async fn create(&self, from: Person, to: Person) -> bool {
+        self.stops.create(from.0, to.0, Block).await.unwrap()
     }
 
-    async fn remove(&self, from: Person, to: Person, reason: ContactStopReason) -> bool {
-        self.stops.remove(from.0, to.0, reason).await.unwrap()
+    async fn remove(&self, from: Person, to: Person) -> bool {
+        self.stops.remove(from.0, to.0, Block).await.unwrap()
     }
 
     /// Creates or removes a block.
     async fn change(&self, creating: bool, from: Person, to: Person) -> bool {
         if creating {
-            self.create(from, to, Block).await
+            self.create(from, to).await
         } else {
-            self.remove(from, to, Block).await
+            self.remove(from, to).await
         }
     }
 
@@ -299,10 +294,10 @@ async fn stop_blocks_round_but_not_another_stop() {
     let (_c, world) = World::start().await;
     let [a, b, c, d] = world.people().await;
     let pause = world.hold(STOP_WRITTEN).await;
-    let first = spawn!(world, w => w.create(a, b, Block));
+    let first = spawn!(world, w => w.create(a, b));
     world.until(PAUSED, STOP_WRITTEN).await;
     // The second stop reaches the same trigger while the first still owns its locks.
-    let second = spawn!(world, w => w.create(c, d, Block));
+    let second = spawn!(world, w => w.create(c, d));
     world.until("SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint", STOP_WRITTEN).await;
     let saving = tokio::spawn(round(world.pool.clone()));
     world.until(BARRIER_WAIT, "ExclusiveLock").await;
@@ -312,7 +307,7 @@ async fn stop_blocks_round_but_not_another_stop() {
     done(saving).await;
 }
 
-// Catches accidentally taking the barrier in operations that do not change eligibility.
+// Catches the barrier in operations that must not wait for a round.
 #[tokio::test]
 async fn ordinary_chat_operations_continue_during_round() {
     let (_c, world) = World::start().await;
@@ -337,7 +332,7 @@ async fn ordinary_chat_operations_continue_during_round() {
     tx.commit().await.unwrap();
 }
 
-// Catches barrier-after-pair ordering: the queued round must not form a cycle with send and stop.
+// Catches barrier-after-pair ordering: the round then finishes instead of waiting for the stop.
 #[tokio::test]
 async fn send_and_stop_in_both_orders_with_round_waiting_do_not_deadlock() {
     let (_c, world) = World::start().await;
@@ -349,7 +344,7 @@ async fn send_and_stop_in_both_orders_with_round_waiting_do_not_deadlock() {
     let pause = world.hold(773).await;
     let sending = spawn!(world, w => send_result(&w, b, chat));
     world.until(PAUSED, 773).await;
-    let stopping = spawn!(world, w => w.create(a, b, Block));
+    let stopping = spawn!(world, w => w.create(a, b));
     world.until(PAIR_LOCK, false).await;
     let saving = tokio::spawn(round(world.pool.clone()));
     world.until(BARRIER_WAIT, "ExclusiveLock").await;
@@ -357,10 +352,10 @@ async fn send_and_stop_in_both_orders_with_round_waiting_do_not_deadlock() {
     assert!(done(sending).await.is_ok());
     assert!(done(stopping).await);
     done(saving).await;
-    assert!(world.remove(a, b, Block).await);
+    assert!(world.remove(a, b).await);
 
     let pause = world.hold(STOP_WRITTEN).await;
-    let stopping = spawn!(world, w => w.create(a, b, Block));
+    let stopping = spawn!(world, w => w.create(a, b));
     world.until(PAUSED, STOP_WRITTEN).await;
     let saving = tokio::spawn(round(world.pool.clone()));
     world.until(BARRIER_WAIT, "ExclusiveLock").await;

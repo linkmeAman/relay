@@ -13,23 +13,33 @@ use relay_domain::{ConversationId, SequenceNumber, UserId};
 // Stable across server versions; its high 16 bits differ from the pair-lock namespace.
 const ELIGIBILITY_KEY: i64 = 0x524d_0000_0000_0000;
 
+/// Waits for the exclusive advisory lock `key`, held until the transaction ends.
+async fn lock_exclusive(
+    tx: &mut PgTx,
+    key: i64,
+    operation: &'static str,
+) -> Result<(), StorageError> {
+    sqlx::query_scalar!("SELECT pg_advisory_xact_lock($1::bigint)", key)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error(operation))?;
+    Ok(())
+}
+
 impl EligibilityBarrier<PgTx> for PgConversationRepository {
     async fn lock_shared(&self, tx: &mut PgTx) -> Result<(), StorageError> {
-        sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-            .bind(ELIGIBILITY_KEY)
-            .execute(&mut **tx)
-            .await
-            .map_err(storage_error("eligibility.lock_shared"))?;
+        sqlx::query_scalar!(
+            "SELECT pg_advisory_xact_lock_shared($1::bigint)",
+            ELIGIBILITY_KEY
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("eligibility.lock_shared"))?;
         Ok(())
     }
 
     async fn lock_exclusive(&self, tx: &mut PgTx) -> Result<(), StorageError> {
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(ELIGIBILITY_KEY)
-            .execute(&mut **tx)
-            .await
-            .map_err(storage_error("eligibility.lock_exclusive"))?;
-        Ok(())
+        lock_exclusive(tx, ELIGIBILITY_KEY, "eligibility.lock_exclusive").await
     }
 }
 
@@ -64,14 +74,7 @@ fn encode_seq(v: Option<SequenceNumber>) -> Result<Option<i64>, StorageError> {
 
 impl ContactStopRepository<PgTx> for PgConversationRepository {
     async fn lock_pair(&self, tx: &mut PgTx, a: UserId, b: UserId) -> Result<(), StorageError> {
-        sqlx::query_scalar!(
-            "SELECT pg_advisory_xact_lock($1::bigint)",
-            pair_lock_key(a, b)
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage_error("conversations.lock_pair"))?;
-        Ok(())
+        lock_exclusive(tx, pair_lock_key(a, b), "conversations.lock_pair").await
     }
 
     async fn lock_chat_counter(
