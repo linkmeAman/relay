@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_rounds WHERE number = $1 AND state = 'reserved' AND lease_owner = $2 AND fence = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5544bf188336328e5d044472aff39c85eef2917a82c3bfa2e184eda6423f48c6"
+}

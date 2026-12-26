@@ -134,11 +134,16 @@ pub trait TasteRemovalRepository<Tx: Send>: Send + Sync {
 ///
 /// `taste_round_snapshot` rows are keyed by `(round_number, membership_id)` with
 /// `ON DELETE CASCADE`, so deleting a person's membership removes only that person's snapshot row
-/// without blocking the round. When the reserved round saves under
-/// `EligibilityBarrier::lock_exclusive`, it rechecks every pair against live memberships and
+/// without blocking the round. A worker that already holds the snapshot can still save: under
+/// `EligibilityBarrier::lock_exclusive` it rechecks every pair against live memberships and
 /// generations (`ADR-065`), drops any pair whose member was removed via
 /// `taste_engine::round::invalidate`, increments the surviving partner's wait, and writes
 /// `taste_waits` only for memberships that still exist.
+///
+/// After a crash the stored snapshot is incomplete and cannot be resumed. The run that takes the
+/// expired reservation over then discards it and reserves the same number again with a new seed
+/// and the people who are eligible now, in one transaction. If too few are left, the run fails and
+/// nothing stays reserved.
 pub struct TasteRemoval<U: UnitOfWork, R, B, US, C> {
     uow: U,
     repo: R,

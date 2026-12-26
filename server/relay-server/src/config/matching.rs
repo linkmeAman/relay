@@ -52,6 +52,11 @@ impl MatchingAccess {
     pub fn may_join_round(&self, user: UserId) -> bool {
         self.enabled && self.own.contains(&user)
     }
+
+    /// ADR-069 excludes testers from rounds until legal advice and an owner-approved change.
+    pub fn round_accounts(&self) -> &[UserId] {
+        if self.enabled { &self.own } else { &[] }
+    }
 }
 
 fn parse_list(raw: Option<String>, setting: &'static str) -> Result<Vec<UserId>, ConfigError> {
@@ -115,7 +120,9 @@ mod tests {
         assert!(!default.may_use_memes(id(A)));
         let empty = config(Some("true"), "  ", "").unwrap();
         assert!(!empty.may_use_memes(id(A)));
+        assert!(empty.round_accounts().is_empty());
         let enabled = config(Some("true"), &format!(" {A}, {ZERO} "), B).unwrap();
+        assert_eq!(enabled.round_accounts(), &[id(A), id(ZERO)]);
         assert!(enabled.may_use_memes(id(A)));
         assert!(enabled.may_join_round(id(A)));
         assert!(enabled.may_use_memes(id(ZERO)));
@@ -126,6 +133,7 @@ mod tests {
         assert!(!enabled.may_use_memes(unlisted));
         assert!(!enabled.may_join_round(unlisted));
         let disabled = config(Some("false"), A, B).unwrap();
+        assert!(disabled.round_accounts().is_empty());
         for user in [id(A), id(B)] {
             assert!(!disabled.may_use_memes(user));
             assert!(!disabled.may_join_round(user));

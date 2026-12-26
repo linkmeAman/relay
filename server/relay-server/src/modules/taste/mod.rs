@@ -7,6 +7,7 @@ mod ports;
 mod removal;
 mod reports;
 mod retention;
+pub mod rounds;
 mod service;
 
 pub use answers::{
@@ -35,4 +36,5 @@ pub use reports::{
     UnhandledReport,
 };
 pub use retention::{TASTE_CLEANUP_BATCH, TASTE_CLEANUP_INTERVAL, TasteCleanup, TastePruner};
+pub use rounds::{RoundError, RoundService, RoundSummary};
 pub use service::TasteService;

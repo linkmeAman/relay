@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_rounds (number, seed, engine_version, trial, state, lease_owner, lease_until, fence, created_at, closes_at) VALUES ($1, $2::text::numeric, $3, $4, 'reserved', $5, now() + interval '10 minutes', 0, now(), now() + interval '144 hours')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ddd8ec54165534093480e31a03fb5a2ab966bbab9e8fda2a73cfacaf08ef18c"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_round_snapshot WHERE round_number = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cb627521fba59bfcead5c988cf00f54326b50eb09bf507bc8a9c11c3d5c9bc8d"
+}

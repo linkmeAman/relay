@@ -9,11 +9,12 @@ use relay_domain::{
     ClientMessageId, ConversationId, DeviceId, EventSeq, SequenceNumber, UserId, UuidV7Generator,
 };
 use relay_server::{
-    config::DatabaseConfig,
+    config::{DatabaseConfig, MatchingAccess},
     infrastructure::postgres::{
         self, PgTx, PgUnitOfWork, conversations::PgConversationRepository, outbox::PgOutboxWriter,
         ports::PgMessagingPorts, ports::PgReceiptsPorts, sync::PgSyncRepository,
-        taste::PgTasteRepository, users::PgUserRepository,
+        taste::PgTasteRepository, taste_introductions::PgIntroductionRepository,
+        taste_rounds::PgRoundRepository, users::PgUserRepository,
     },
     modules::{
         conversations::{
@@ -23,10 +24,14 @@ use relay_server::{
         messaging::{ContentType, MessageBody, MessagingError, MessagingService, SendCommand},
         receipts::ReceiptsService,
         sync::SyncService,
-        taste::{KEPT_DAYS, ReportReason, ReportService, TasteError},
+        taste::{
+            IntroductionService, KEPT_DAYS, ReportReason, ReportService, TasteError,
+            rounds::{Reservation, ReserveResult, RoundRepository},
+        },
         uow::EligibilityBarrier,
         users::UserService,
     },
+    taste_engine::round::Round,
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{
@@ -45,13 +50,16 @@ use uuid::Uuid;
 
 const STOP_WRITTEN: i64 = 781;
 const REPORT_WRITTEN: i64 = 782;
+const MATCH_WRITTEN: i64 = 783;
 const TRIGGERS: &str = "
     CREATE FUNCTION pause_report_test() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); RETURN NULL; END $$;
     CREATE TRIGGER pause_stop AFTER INSERT OR DELETE ON contact_stops
         FOR EACH ROW EXECUTE FUNCTION pause_report_test(781);
     CREATE TRIGGER pause_report AFTER INSERT ON taste_reports
-        FOR EACH ROW EXECUTE FUNCTION pause_report_test(782);";
+        FOR EACH ROW EXECUTE FUNCTION pause_report_test(782);
+    CREATE TRIGGER pause_match AFTER INSERT ON taste_matches
+        FOR EACH ROW EXECUTE FUNCTION pause_report_test(783);";
 
 const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
@@ -59,6 +67,8 @@ const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 
     AND classid::bigint >> 16 = 21068 AND granted = $1::text::boolean)";
 const BARRIER_WAIT: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21069 AND NOT granted AND mode = $1::text)";
+const BARRIER_HELD: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+    AND classid::bigint >> 16 = 21069 AND granted AND mode = $1::text)";
 const WAITS_FOR_ROW: &str = "SELECT EXISTS (
     SELECT 1 FROM pg_locks waiting JOIN pg_locks queued USING (pid)
     WHERE waiting.locktype = 'transactionid' AND NOT waiting.granted
@@ -74,6 +84,8 @@ type PgStops = ContactStopsService<
     PgSyncRepository,
     PgOutboxWriter,
 >;
+
+type PgRounds = PgRoundRepository<UuidV7Generator>;
 
 type PgReports = ReportService<
     PgUnitOfWork,
@@ -231,6 +243,47 @@ impl World {
         .await
         .unwrap();
         mem_id
+    }
+
+    /// Lets only `a` and `b` join rounds; both like the same 20 cards.
+    async fn owners(&self, a: Person, b: Person) -> (MatchingAccess, Arc<PgRounds>) {
+        let members = [
+            self.ensure_membership(a, "first").await,
+            self.ensure_membership(b, "second").await,
+        ];
+        sqlx::raw_sql(
+            "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record)
+             SELECT gen_random_uuid(), n, 'en', 'card', '\\x00', 'test' FROM generate_series(1, 20) n
+             ON CONFLICT DO NOTHING",
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO taste_answers (membership_id, card_id, answer, answered_at)
+             SELECT m, c.id, 'like', now() FROM taste_cards c, unnest($1::uuid[]) m",
+        )
+        .bind(members)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        let own = format!("{},{}", a.0.0, b.0.0);
+        let access = MatchingAccess::from_env(|key| match key {
+            "RELAY_MATCHING" => Some("true".into()),
+            "RELAY_MATCHING_OWN_ACCOUNTS" => Some(own.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let rounds = PgRoundRepository::new(self.pool.clone(), access.clone(), UuidV7Generator);
+        (access, Arc::new(rounds))
+    }
+
+    async fn introductions_of_round(&self, number: i64) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM taste_introductions WHERE round_number = $1")
+            .bind(number)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     async fn chat(&self, me: Person, peer: Person) -> ConversationId {
@@ -402,6 +455,21 @@ async fn command(url: &str, args: &[&str]) -> Output {
         stdout,
         stderr,
     }
+}
+
+async fn computed(rounds: &PgRounds, number: i64) -> (Reservation, Round) {
+    let reserved = rounds
+        .reserve(number, false, Ok(42), Uuid::now_v7())
+        .await
+        .unwrap();
+    let ReserveResult::Reserved(reservation) = reserved else {
+        panic!("the round is already completed")
+    };
+    let round = reservation
+        .snapshot
+        .compute(reservation.seed, false)
+        .unwrap();
+    (reservation, round)
 }
 
 async fn done<T>(task: JoinHandle<T>) -> T {
@@ -1185,5 +1253,187 @@ async fn handled_and_old_reports_cli_lists_marks_and_prunes_by_handled_at() {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&out.stderr).contains(bad));
+    }
+}
+
+#[tokio::test]
+async fn reports_command_hides_why_the_database_is_not_reachable() {
+    let out = command("postgres:///x?host=/no-such-folder", &[]).await;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("database is not reachable"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
+}
+
+#[tokio::test]
+async fn reported_pair_is_excluded_at_reserve_and_save_with_stops_off() {
+    let (_container, world) = World::start(false).await;
+    let [alice, bob] = world.people().await;
+    let (_, rounds) = world.owners(alice, bob).await;
+    for (number, reporter) in [(1, alice), (2, bob)] {
+        let (reservation, round) = computed(&rounds, number).await;
+        assert_eq!(round.pairs.len(), 1);
+        // The old introduction and its round are removed after reporting, so that only the report
+        // can exclude the pair.
+        world
+            .next_round
+            .store(100, std::sync::atomic::Ordering::Relaxed);
+        let (intro, _, _) = world.introduction(alice, bob, true).await;
+        world
+            .reports_off
+            .report(reporter.0, intro, ReportReason::Other)
+            .await
+            .unwrap();
+        assert_eq!(world.stop_count(alice, bob).await, 0);
+        assert_eq!(world.stop_count(bob, alice).await, 0);
+        sqlx::raw_sql(
+            "DELETE FROM taste_introductions; DELETE FROM taste_rounds WHERE number = 100",
+        )
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        assert_eq!(rounds.save(reservation, round).await.unwrap().pairs, 0);
+        assert_eq!(world.introductions_of_round(number).await, 0);
+        let waits: Vec<i64> = sqlx::query_scalar("SELECT rounds FROM taste_waits")
+            .fetch_all(&world.pool)
+            .await
+            .unwrap();
+        assert_eq!(waits, [number, number]);
+        let (next, round) = computed(&rounds, number + 1).await;
+        assert!(round.pairs.is_empty());
+        rounds
+            .discard(next.number, next.owner, next.fence)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM taste_reports")
+            .execute(&world.pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_message_is_sent_while_the_save_of_a_pair_holds_the_barrier() {
+    let (_container, world) = World::start(false).await;
+    let [alice, bob, carol] = world.people().await;
+    let chat = world.chat(alice, carol).await;
+    let (_, rounds) = world.owners(alice, bob).await;
+    let (reservation, round) = computed(&rounds, 1).await;
+    // The save writes the waits after the introduction, so it stops here with both written.
+    sqlx::query("INSERT INTO taste_waits SELECT id, 0 FROM taste_memberships")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let mut blocker = world.pool.begin().await.unwrap();
+    sqlx::query("SELECT rounds FROM taste_waits FOR UPDATE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let saving = tokio::spawn(async move { rounds.save(reservation, round).await });
+    world.until(WAITS_FOR_ROW, "taste_waits").await;
+    world.until(BARRIER_HELD, "ExclusiveLock").await;
+    bounded(world.send(alice, chat, 1)).await.unwrap();
+    assert!(!saving.is_finished());
+    blocker.commit().await.unwrap();
+    assert_eq!(done(saving).await.unwrap().pairs, 1);
+    assert_eq!(world.introductions_of_round(1).await, 1);
+}
+
+/// Both people are interested while one reports the other and a round is saved. The first of the
+/// three is stopped before its commit until the other two wait behind it.
+#[tokio::test]
+async fn report_mutual_interest_and_round_finish_without_deadlock_in_every_order() {
+    use relay_protocol::taste::Reply::Interested;
+    enum Order {
+        MatchReportRound,
+        ReportMatchRound,
+        ReportRoundMatch,
+    }
+    let (_container, world) = World::start(true).await;
+    for (number, order) in [
+        (1, Order::MatchReportRound),
+        (101, Order::ReportMatchRound),
+        (201, Order::ReportRoundMatch),
+    ] {
+        let [alice, bob] = world.people().await;
+        let (access, rounds) = world.owners(alice, bob).await;
+        let (reservation, round) = computed(&rounds, number).await;
+        assert_eq!(round.pairs.len(), 1);
+        world
+            .next_round
+            .store(number + 99, std::sync::atomic::Ordering::Relaxed);
+        let (intro, _, _) = world.introduction(alice, bob, false).await;
+        let uow = PgUnitOfWork::new(world.pool.clone());
+        let replies = IntroductionService::new(
+            uow.clone(),
+            PgIntroductionRepository,
+            PgConversationRepository,
+            UserService::new(PgUserRepository::new(world.pool.clone())),
+            ConversationsService::new(uow.clone(), PgConversationRepository, UuidV7Generator),
+            SyncService::new(uow, PgSyncRepository),
+            PgOutboxWriter,
+            access,
+        );
+        let first = replies.reply(alice.0, intro, Interested).await.unwrap();
+        assert!(!first.matched);
+        let reply = async move { replies.reply(bob.0, intro, Interested).await };
+        let reports = Arc::clone(&world.reports);
+        let report = async move { reports.report(alice.0, intro, ReportReason::Other).await };
+        let save = async move { rounds.save(reservation, round).await };
+        let match_first = matches!(order, Order::MatchReportRound);
+        let paused_at = if match_first {
+            MATCH_WRITTEN
+        } else {
+            REPORT_WRITTEN
+        };
+        let gate = world.hold(paused_at).await;
+        let (replying, reporting, saving) = match order {
+            Order::MatchReportRound => {
+                let replying = tokio::spawn(reply);
+                world.until(PAUSED, paused_at).await;
+                let reporting = tokio::spawn(report);
+                world.until(PAIR_LOCK, false).await;
+                (replying, reporting, tokio::spawn(save))
+            }
+            Order::ReportMatchRound => {
+                let reporting = tokio::spawn(report);
+                world.until(PAUSED, paused_at).await;
+                let replying = tokio::spawn(reply);
+                world.until(PAIR_LOCK, false).await;
+                (replying, reporting, tokio::spawn(save))
+            }
+            Order::ReportRoundMatch => {
+                let reporting = tokio::spawn(report);
+                world.until(PAUSED, paused_at).await;
+                let saving = tokio::spawn(save);
+                world.until(BARRIER_WAIT, "ExclusiveLock").await;
+                let replying = tokio::spawn(reply);
+                world.until(BARRIER_WAIT, "ShareLock").await;
+                (replying, reporting, saving)
+            }
+        };
+        world.until(BARRIER_WAIT, "ExclusiveLock").await;
+        gate.commit().await.unwrap();
+        let reply = done(replying).await.unwrap();
+        done(reporting).await.unwrap();
+        assert_eq!(done(saving).await.unwrap().pairs, 0);
+
+        // Either a chat and then a block, or no chat; never a new introduction.
+        assert_eq!(reply.matched, match_first);
+        let chats: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT conversation_id FROM conversation_members WHERE user_id = $1",
+        )
+        .bind(alice.0.0)
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+        let chat = reply.conversation.map(|chat| chat.0);
+        assert_eq!(chats, Vec::from_iter(chat));
+        assert_eq!(world.stop_count(alice, bob).await, 1);
+        assert_eq!(
+            world.contact_changed_events(alice).await,
+            Vec::from_iter(chat.map(Some))
+        );
+        assert_eq!(world.introductions_of_round(number).await, 0);
     }
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_waits (membership_id, rounds) SELECT id, $2 FROM taste_memberships WHERE id = $1 ON CONFLICT (membership_id) DO UPDATE SET rounds = EXCLUDED.rounds",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2ca78ea9ca416f82f514a25ddd72dbe3ab8f7fe51123bf7b1cbb90f59409a82e"
+}

@@ -1,6 +1,6 @@
 # Memes test access (ADR-069)
 
-The authenticated status route and matching access gate use these settings. The server has no round command yet.
+The authenticated status route and matching access gate use these settings.
 
 `RELAY_MATCHING` defaults to `false`. Set it to `true` only for the permitted development test; the switch alone admits nobody. `RELAY_MATCHING_OWN_ACCOUNTS` and `RELAY_MATCHING_TESTERS` default to empty. Each is a comma-separated list of user IDs: the first is for accounts used only by the owner, the second for the other approved adults, one account each. Do not put the lists or IDs in logs or public records.
 
@@ -26,6 +26,10 @@ To change a list, stop all serving instances and the round command, then restart
 
    The import runs in one transaction under the shared eligibility barrier, prints only counts, and is idempotent when run twice. Cards are never deleted, `withdrawn_at` is stamped once when `withdrawn` is `true`, and changing the picture of a card that already has answers refuses the whole folder.
    A card that should come back needs a new ID.
+
+## Running a round (ADR-065)
+
+Run `relay-server matching-round <number> [--trial]` with the same settings as the serving instances. Start at 1 and use the next completed number; rerunning a completed number makes no changes. A crashed reservation can be resumed after its ten-minute lease expires, using the same number and trial setting. If somebody's data was removed in between, that run starts the round over with the people who are eligible now.
 
 ## Handling introduction reports (ADR-069)
 

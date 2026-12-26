@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_rounds WHERE number = $1 AND state = 'reserved'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "954f0a0b2cc930dcf71e98b196071a0298da8c941d1ae091e277b72acd5450a0"
+}

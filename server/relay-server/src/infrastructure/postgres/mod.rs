@@ -86,6 +86,7 @@ pub mod taste_introductions;
 mod taste_pictures;
 mod taste_removal;
 mod taste_reports;
+pub mod taste_rounds;
 
 // A small cap keeps matching work from exhausting ordinary traffic's connections.
 const MATCHING_MAX_CONNECTIONS: u32 = 3;

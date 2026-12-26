@@ -41,13 +41,14 @@ pub enum Command {
     Migrate,
     Keygen,
     MatchingCards,
+    MatchingRound,
     MatchingReports,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(
-        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, `matching-cards <folder>`, or `matching-reports [--handled <id>]`"
+        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, `matching-cards <folder>`, `matching-round <number> [--trial]`, or `matching-reports [--handled <id>]`"
     )]
     UnknownSubcommand(String),
     #[error("keygen requires a path")]
@@ -64,6 +65,7 @@ impl Command {
             Some("migrate") => Ok(Self::Migrate),
             Some("keygen") => Ok(Self::Keygen),
             Some("matching-cards") => Ok(Self::MatchingCards),
+            Some("matching-round") => Ok(Self::MatchingRound),
             Some("matching-reports") => Ok(Self::MatchingReports),
             Some(other) => Err(CliError::UnknownSubcommand(other.to_owned())),
         }
@@ -79,6 +81,7 @@ pub async fn dispatch(args: &[&str]) -> anyhow::Result<()> {
         Command::Keygen => keygen(Path::new(
             rest.first().copied().ok_or(CliError::MissingKeyPath)?,
         )),
+        Command::MatchingRound => crate::commands::matching_round::run(rest).await,
         Command::MatchingReports => crate::commands::matching_reports::run(rest)
             .await
             .map_err(Into::into),
@@ -450,6 +453,10 @@ mod tests {
         assert_eq!(
             Command::from_arg(Some("matching-cards")).unwrap(),
             Command::MatchingCards
+        );
+        assert_eq!(
+            Command::from_arg(Some("matching-round")).unwrap(),
+            Command::MatchingRound
         );
         assert_eq!(
             Command::from_arg(Some("matching-reports")).unwrap(),
