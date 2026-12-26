@@ -217,6 +217,7 @@ pub struct RetentionRunLabels {
 #[derive(Debug)]
 pub struct ServerMetrics {
     registry: Registry,
+    pub(crate) auth_response_boundary_overruns: Counter,
     deletion_open: Gauge,
     deletion_oldest_seconds: Gauge,
     deletion_failed_batches: Counter,
@@ -243,6 +244,13 @@ impl ServerMetrics {
     /// Creates an isolated `Registry` and registers all v1 outbox, retention and WebSocket close metrics.
     pub fn new() -> Self {
         let mut registry = Registry::default();
+
+        let auth_response_boundary_overruns = Counter::default();
+        registry.register(
+            "relay_auth_response_boundary_overruns",
+            "Account response handlers exceeding the first boundary (ADR-071)",
+            auth_response_boundary_overruns.clone(),
+        );
 
         let deletion_open = Gauge::default();
         registry.register(
@@ -376,6 +384,7 @@ impl ServerMetrics {
 
         Self {
             registry,
+            auth_response_boundary_overruns,
             deletion_open,
             deletion_oldest_seconds,
             deletion_failed_batches,

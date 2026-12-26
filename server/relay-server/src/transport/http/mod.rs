@@ -1,3 +1,4 @@
+mod account_timing;
 mod auth_routes;
 mod bearer;
 mod device_routes;
@@ -104,15 +105,31 @@ pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
         .merge(matching_routes::router::<P>())
         .route(
             paths::REGISTER,
-            post(auth_routes::register::<P>).route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                rate_limit::registration_limit::<P>,
+            post(auth_routes::register::<P>)
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.metrics.clone(),
+                    account_timing::schedule,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    rate_limit::registration_limit::<P>,
+                )),
+        )
+        .route(
+            paths::VERIFY_EMAIL,
+            post(auth_routes::verify::<P>).route_layer(axum::middleware::from_fn_with_state(
+                state.metrics.clone(),
+                account_timing::schedule,
             )),
         )
-        .route(paths::VERIFY_EMAIL, post(auth_routes::verify::<P>))
         .route(
             paths::VERIFY_EMAIL_RESEND,
-            post(auth_routes::verify_resend::<P>),
+            post(auth_routes::verify_resend::<P>).route_layer(
+                axum::middleware::from_fn_with_state(
+                    state.metrics.clone(),
+                    account_timing::schedule,
+                ),
+            ),
         )
         .route(paths::ME, get(auth_routes::me::<P>))
         .route(paths::LOGIN, post(auth_routes::login::<P>))
@@ -120,11 +137,21 @@ pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
         .route(paths::LOGOUT, post(auth_routes::logout::<P>))
         .route(
             paths::PASSWORD_RESET_REQUEST,
-            post(auth_routes::reset_request::<P>),
+            post(auth_routes::reset_request::<P>).route_layer(
+                axum::middleware::from_fn_with_state(
+                    state.metrics.clone(),
+                    account_timing::schedule,
+                ),
+            ),
         )
         .route(
             paths::PASSWORD_RESET_CONFIRM,
-            post(auth_routes::reset_confirm::<P>),
+            post(auth_routes::reset_confirm::<P>).route_layer(
+                axum::middleware::from_fn_with_state(
+                    state.metrics.clone(),
+                    account_timing::schedule,
+                ),
+            ),
         )
         .route(paths::DEVICES, get(device_routes::list::<P>))
         .route(
@@ -432,6 +459,56 @@ mod tests {
         state.set_ready(false);
         tokio::time::advance(std::time::Duration::from_millis(100)).await;
         assert_eq!(fut.await, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn account_timing_applies_only_after_registration_admission() {
+        use axum::body::Body;
+        use std::time::Duration;
+
+        async fn post<S: axum::ServiceExt<axum::extract::Request>>(
+            mut app: S,
+            path: &str,
+        ) -> S::Response
+        where
+            S::Error: std::fmt::Debug,
+        {
+            app.call(
+                Request::post(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+
+        let (auth, _, _) = harness();
+        let app = router(state::AppState::new(Arc::new(auth)));
+        for path in [
+            paths::REGISTER,
+            paths::VERIFY_EMAIL,
+            paths::VERIFY_EMAIL_RESEND,
+            paths::PASSWORD_RESET_REQUEST,
+            paths::PASSWORD_RESET_CONFIRM,
+        ] {
+            let started = tokio::time::Instant::now();
+            let reply = post(app.clone(), path).await;
+            assert_eq!(reply.status(), 400, "{path}");
+            assert!(started.elapsed() >= Duration::from_millis(500), "{path}");
+        }
+        let reply =
+            tokio::time::timeout(Duration::from_millis(400), post(app.clone(), paths::LOGIN))
+                .await
+                .unwrap();
+        assert_eq!(reply.status(), 400);
+        for _ in 0..4 {
+            assert_eq!(post(app.clone(), paths::REGISTER).await.status(), 400);
+        }
+        let reply = tokio::time::timeout(Duration::from_millis(400), post(app, paths::REGISTER))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 429);
     }
 
     async fn reset(email: &crate::modules::auth::testing::TestEmail) -> String {
@@ -1051,10 +1128,39 @@ mod tests {
     /// Missing, null and wrong-typed fields fail in JSON extraction on the real
     /// router: the fixed `invalid_request` body, no port call and no Argon2 job,
     /// whether or not the account exists (ADR-051).
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn verify_and_reset_reject_bad_json_before_any_port_or_argon2_job() {
-        use rate_limit::tests::{post, serve_as};
+        use axum::body::Body;
         use serde_json::{Value, json};
+
+        struct Reply {
+            status: u16,
+            body: Value,
+        }
+
+        async fn post<S>(mut app: S, path: &str, body: &str) -> Reply
+        where
+            S: axum::ServiceExt<axum::extract::Request, Response = axum::response::Response>,
+            S::Error: std::fmt::Debug,
+        {
+            let response = app
+                .call(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_owned()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            Reply {
+                status,
+                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            }
+        }
         const PW: &str = "chosen verify password";
         const KNOWN: &str = "pending@example.com";
         let (auth, email, fake) = harness();
@@ -1068,8 +1174,7 @@ mod tests {
         auth.request_password_reset(KNOWN).await.unwrap();
         auth.flush_email().await;
         let reset_code = reset(&email).await;
-        let stop = CancellationToken::new();
-        let address = serve_as(router(s), [192, 0, 2, 1], &stop).await;
+        let app = router(s);
         let invalid_request = json!({"code": "invalid_request", "message": "invalid request"});
         fake.take_trace();
 
@@ -1122,7 +1227,7 @@ mod tests {
                     }
                 }
                 for (case, body) in bodies {
-                    let reply = post(address, path, &body.to_string()).await;
+                    let reply = post(app.clone(), path, &body.to_string()).await;
                     let at = format!("{path} {address_in_body} {case}");
                     assert_eq!(reply.status, 400, "{at}");
                     assert_eq!(reply.body, invalid_request, "{at}");
@@ -1144,7 +1249,7 @@ mod tests {
                 "code": live_code,
                 "new_password": PW,
             });
-            let reply = post(address, path, &body.to_string()).await;
+            let reply = post(app.clone(), path, &body.to_string()).await;
             assert_eq!(reply.status, 400, "{path}");
             assert_eq!(reply.body["code"], "invalid_code", "{path}");
             assert_eq!(
@@ -1153,11 +1258,10 @@ mod tests {
                 "{path}"
             );
             body["email"] = json!(KNOWN);
-            let reply = post(address, path, &body.to_string()).await;
+            let reply = post(app.clone(), path, &body.to_string()).await;
             assert_eq!(reply.status, 204, "{path}");
             assert!(fake.take_trace().contains(&"commit"), "{path}");
         }
-        stop.cancel();
     }
 
     /// The Argon2 jobs of each step of ADR-050's probe sequence, for one state
