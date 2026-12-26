@@ -5,6 +5,7 @@ mod model;
 mod pictures;
 mod ports;
 mod removal;
+mod reports;
 mod retention;
 mod service;
 
@@ -28,6 +29,10 @@ pub use ports::{TasteReader, TasteWriter};
 pub use removal::{
     CleanupResult, ExpiredIntroduction, LeftPeriod, LeftPeriodCursor, TasteRemoval,
     TasteRemovalRepository,
+};
+pub use reports::{
+    KEPT_DAYS, LIST_LIMIT, ReportAdmin, ReportReason, ReportService, TasteReportsRepository,
+    UnhandledReport,
 };
 pub use retention::{TASTE_CLEANUP_BATCH, TASTE_CLEANUP_INTERVAL, TasteCleanup, TastePruner};
 pub use service::TasteService;

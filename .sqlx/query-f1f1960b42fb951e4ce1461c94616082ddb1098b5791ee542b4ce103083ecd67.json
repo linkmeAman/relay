@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, created_at, reason, reporter, reported\n             FROM taste_reports\n             WHERE handled_at IS NULL\n             ORDER BY created_at ASC, id ASC\n             LIMIT 501",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_reports",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "taste_reports",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_reports",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reporter",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_reports",
+            "name": "reporter"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reported",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_reports",
+            "name": "reported"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f1f1960b42fb951e4ce1461c94616082ddb1098b5791ee542b4ce103083ecd67"
+}

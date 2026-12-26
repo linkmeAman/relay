@@ -36,10 +36,7 @@ fn contact_changed(owner: UserId, chat: ConversationId) -> (UserId, NewUserEvent
 }
 
 /// A transaction that holds every lock a stop change needs.
-struct Locked<Tx> {
-    tx: Tx,
-    /// False when the other person is unknown, deleted or not verified.
-    other_reachable: bool,
+struct ChatLocked {
     /// The creator's true positions, or `None` without a chat.
     positions: Option<ReceiptPositions>,
     chat: Option<ConversationId>,
@@ -112,10 +109,62 @@ where
         other: UserId,
         reason: ContactStopReason,
     ) -> Result<bool, ConversationsError> {
-        let mut locked = self.begin_locked(creator, other).await?;
-        if !locked.other_reachable {
+        let _ = DirectKey::new(creator, other)?;
+        let mut tx = self.uow.begin().await?;
+        self.repo.lock_shared(&mut tx).await?;
+        let other_reachable = self.lock_pair_and_users(&mut tx, creator, other).await?;
+        if !other_reachable {
             return Err(ConversationsError::NotFound);
         }
+        let changed = self
+            .create_after_users_locked(&mut tx, creator, other, reason)
+            .await?;
+        self.uow.commit(tx).await?;
+        Ok(changed)
+    }
+
+    /// Takes the pair lock and both user rows in UUID order (`FOR NO KEY UPDATE`), inside a
+    /// transaction that already holds the shared eligibility barrier (`ADR-063`, `BE-006`).
+    /// Returns whether `other` is active and email-verified; a deleted `creator` is `NotFound`.
+    pub async fn lock_pair_and_users(
+        &self,
+        tx: &mut U::Tx,
+        creator: UserId,
+        other: UserId,
+    ) -> Result<bool, ConversationsError> {
+        let _ = DirectKey::new(creator, other)?;
+        self.repo.lock_pair(tx, creator, other).await?;
+
+        let mut other_reachable = false;
+        let mut people = [creator, other];
+        people.sort_unstable_by_key(|user| user.0);
+        for person in people {
+            let row = self
+                .users
+                .lock_active(tx, person)
+                .await
+                .map_err(|_| StorageError)?;
+            if person == other {
+                other_reachable = row.is_some_and(|user| user.email_verified);
+            } else if row.is_none() {
+                return Err(ConversationsError::NotFound);
+            }
+        }
+        Ok(other_reachable)
+    }
+
+    /// Locks the direct chat counter and `creator`'s member row (if a chat exists), writes
+    /// `stop`, and appends `contact.changed` plus an outbox wake on change, inside a caller's
+    /// transaction that already holds the barrier, pair lock and both user rows (`ADR-063`).
+    pub async fn create_after_users_locked(
+        &self,
+        tx: &mut U::Tx,
+        creator: UserId,
+        other: UserId,
+        reason: ContactStopReason,
+    ) -> Result<bool, ConversationsError> {
+        let key = DirectKey::new(creator, other)?;
+        let locked = self.lock_chat_positions(tx, creator, &key).await?;
         let stop = ContactStop {
             from_user: creator,
             to_user: other,
@@ -123,11 +172,10 @@ where
             frozen_delivered_sequence: locked.positions.map(|p| p.delivered),
             frozen_read_sequence: locked.positions.map(|p| p.read),
         };
-        let changed = self.repo.insert_stop(&mut locked.tx, stop).await?;
+        let changed = self.repo.insert_stop(tx, stop).await?;
         if changed {
-            self.notify(&mut locked.tx, creator, locked.chat).await?;
+            self.notify(tx, creator, locked.chat).await?;
         }
-        self.uow.commit(locked.tx).await?;
         Ok(changed)
     }
 
@@ -139,16 +187,44 @@ where
         other: UserId,
         reason: ContactStopReason,
     ) -> Result<bool, ConversationsError> {
-        let mut locked = self.begin_locked(creator, other).await?;
+        let key = DirectKey::new(creator, other)?;
+        let mut tx = self.uow.begin().await?;
+        self.repo.lock_shared(&mut tx).await?;
+        let _other_reachable = self.lock_pair_and_users(&mut tx, creator, other).await?;
+        let locked = self.lock_chat_positions(&mut tx, creator, &key).await?;
         let changed = self
             .repo
-            .remove_stop(&mut locked.tx, creator, other, reason)
+            .remove_stop(&mut tx, creator, other, reason)
             .await?;
         if changed {
-            self.notify(&mut locked.tx, creator, locked.chat).await?;
+            self.notify(&mut tx, creator, locked.chat).await?;
         }
-        self.uow.commit(locked.tx).await?;
+        self.uow.commit(tx).await?;
         Ok(changed)
+    }
+
+    async fn lock_chat_positions(
+        &self,
+        tx: &mut U::Tx,
+        creator: UserId,
+        key: &DirectKey,
+    ) -> Result<ChatLocked, ConversationsError> {
+        let chat = self.repo.find_direct(tx, key).await?;
+        let positions = match &chat {
+            Some(chat) => {
+                self.repo.lock_chat_counter(tx, chat.id).await?;
+                Some(
+                    self.repo
+                        .lock_receipt_positions(tx, chat.id, creator)
+                        .await?,
+                )
+            }
+            None => None,
+        };
+        Ok(ChatLocked {
+            positions,
+            chat: chat.map(|chat| chat.id),
+        })
     }
 
     async fn notify(
@@ -177,54 +253,6 @@ where
                 .map_err(|_| StorageError)?;
         }
         Ok(())
-    }
-
-    /// Takes the eligibility barrier, pair, both user rows by UUID, chat counter,
-    /// `creator`'s member row. A deleted creator is `NotFound`.
-    async fn begin_locked(
-        &self,
-        creator: UserId,
-        other: UserId,
-    ) -> Result<Locked<U::Tx>, ConversationsError> {
-        let key = DirectKey::new(creator, other)?;
-        let mut tx = self.uow.begin().await?;
-        self.repo.lock_shared(&mut tx).await?;
-        self.repo.lock_pair(&mut tx, creator, other).await?;
-
-        let mut other_reachable = false;
-        let mut people = [creator, other];
-        people.sort_unstable_by_key(|user| user.0);
-        for person in people {
-            let row = self
-                .users
-                .lock_active(&mut tx, person)
-                .await
-                .map_err(|_| StorageError)?;
-            if person == other {
-                other_reachable = row.is_some_and(|user| user.email_verified);
-            } else if row.is_none() {
-                return Err(ConversationsError::NotFound);
-            }
-        }
-
-        let chat = self.repo.find_direct(&mut tx, &key).await?;
-        let positions = match &chat {
-            Some(chat) => {
-                self.repo.lock_chat_counter(&mut tx, chat.id).await?;
-                Some(
-                    self.repo
-                        .lock_receipt_positions(&mut tx, chat.id, creator)
-                        .await?,
-                )
-            }
-            None => None,
-        };
-        Ok(Locked {
-            tx,
-            other_reachable,
-            positions,
-            chat: chat.map(|chat| chat.id),
-        })
     }
 }
 
