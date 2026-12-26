@@ -264,3 +264,142 @@ async fn history_and_retry_survive_a_missing_sender_device() {
     assert_eq!(stored_device, device.0);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn history_hides_deleted_author_body_without_parking_and_pages_across_border() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+
+    let alice = UserId(Uuid::now_v7());
+    let bob = UserId(Uuid::now_v7());
+    let alice_device = DeviceId(Uuid::now_v7());
+    let bob_device = DeviceId(Uuid::now_v7());
+    let conversation = ConversationId(Uuid::now_v7());
+    for (id, handle, email) in [
+        (alice, "alice_h", "alice.h@example.com"),
+        (bob, "bob_h", "bob.h@example.com"),
+    ] {
+        sqlx::query(
+            "INSERT INTO users (id, handle, email, password_hash, email_verified_at)
+             VALUES ($1, $2, $3, 'hash', now())",
+        )
+        .bind(id.0)
+        .bind(handle)
+        .bind(email)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (device_id, user_id) in [(alice_device, alice), (bob_device, bob)] {
+        sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+            .bind(device_id.0)
+            .bind(user_id.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'h')")
+        .bind(conversation.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO conversation_counters (conversation_id) VALUES ($1)")
+        .bind(conversation.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for member in [alice, bob] {
+        sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)")
+            .bind(conversation.0)
+            .bind(member.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let service = MessagingService::new(PgMessagingPorts::new(pool.clone()));
+    for (sender, device, text) in [
+        (alice, alice_device, "alice-1"),
+        (bob, bob_device, "bob-secret-2"),
+        (alice, alice_device, "alice-3"),
+        (bob, bob_device, "bob-secret-4"),
+    ] {
+        service
+            .send(
+                sender,
+                device,
+                SendCommand {
+                    conversation_id: conversation,
+                    client_message_id: ClientMessageId(Uuid::now_v7()),
+                    content_type: ContentType::TextPlain,
+                    body: MessageBody::new(text.into()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(bob.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let parked_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM messages WHERE parked_at IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(parked_count, 0);
+
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    let page1 = PgMessageRepository
+        .history(&mut tx, conversation, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(page1.next_before, Some(SequenceNumber(3)));
+    assert_eq!(page1.messages.len(), 2);
+    assert_eq!(page1.messages[0].sequence_number, SequenceNumber(4));
+    assert_eq!(page1.messages[0].sender_id, bob);
+    assert_eq!(page1.messages[0].sender_device_id, Some(bob_device));
+    assert!(page1.messages[0].author_deleted);
+    assert!(page1.messages[0].parked_at.is_none());
+    assert_eq!(page1.messages[0].body.as_str(), "");
+    assert_eq!(page1.messages[1].sequence_number, SequenceNumber(3));
+    assert_eq!(page1.messages[1].sender_id, alice);
+    assert!(!page1.messages[1].author_deleted);
+    assert!(page1.messages[1].parked_at.is_none());
+    assert_eq!(page1.messages[1].body.as_str(), "alice-3");
+
+    let page2 = PgMessageRepository
+        .history(&mut tx, conversation, page1.next_before, 2)
+        .await
+        .unwrap();
+    assert_eq!(page2.next_before, None);
+    assert_eq!(page2.messages.len(), 2);
+    assert_eq!(page2.messages[0].sequence_number, SequenceNumber(2));
+    assert_eq!(page2.messages[0].sender_id, bob);
+    assert!(page2.messages[0].author_deleted);
+    assert!(page2.messages[0].parked_at.is_none());
+    assert_eq!(page2.messages[0].body.as_str(), "");
+    assert_eq!(page2.messages[1].sequence_number, SequenceNumber(1));
+    assert_eq!(page2.messages[1].sender_id, alice);
+    assert!(!page2.messages[1].author_deleted);
+    assert!(page2.messages[1].parked_at.is_none());
+    assert_eq!(page2.messages[1].body.as_str(), "alice-1");
+
+    uow.commit(tx).await.unwrap();
+    pool.close().await;
+}

@@ -107,7 +107,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
             UserLookup::VerifiedHandle(handle) => {
                 let row = sqlx::query!(
                     r#"
-                    SELECT id, email, password_hash, email_verified_at, deleted_at
+                    SELECT id, email AS "email!", password_hash AS "password_hash!", email_verified_at, deleted_at
                     FROM users
                     WHERE handle = $1
                       AND email_verified_at IS NOT NULL
@@ -133,9 +133,10 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
             UserLookup::NormalizedEmail(normalized_email) => {
                 let row = sqlx::query!(
                     r#"
-                    SELECT id, email, password_hash, email_verified_at, deleted_at
+                    SELECT id, email AS "email!", password_hash AS "password_hash!", email_verified_at, deleted_at
                     FROM users
                     WHERE lower(email) = lower($1)
+                      AND deleted_at IS NULL
                     "#,
                     normalized_email,
                 )
@@ -182,7 +183,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
     async fn profile(&self, user_id: UserId) -> Result<Option<UserProfile>, UsersError> {
         let row = sqlx::query!(
             r#"
-            SELECT id, handle, email, email_verified_at, created_at
+            SELECT id, handle, email AS "email!", email_verified_at, created_at
             FROM users
             WHERE id = $1
               AND deleted_at IS NULL
@@ -212,7 +213,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
     ) -> Result<Option<LockedUser>, UsersError> {
         let row = sqlx::query!(
             r#"
-            SELECT handle, password_hash, email_verified_at
+            SELECT handle, password_hash AS "password_hash!", email_verified_at
             FROM users
             WHERE id = $1
               AND deleted_at IS NULL

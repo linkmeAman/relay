@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, conversation_id, sequence_number, sender_id, sender_device_id AS \"sender_device_id?\", client_message_id, content_type, body, created_at, parked_at FROM messages WHERE conversation_id = $1 AND ($2::bigint IS NULL OR sequence_number < $2) ORDER BY sequence_number DESC LIMIT $3",
+  "query": "SELECT id, conversation_id, sequence_number, sender_id, sender_device_id AS \"sender_device_id?\", client_message_id, content_type, body, created_at, parked_at, false AS \"author_deleted!\" FROM messages WHERE sender_id = $1 AND client_message_id = $2",
   "describe": {
     "columns": [
       {
@@ -112,13 +112,18 @@
             "name": "parked_at"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "author_deleted!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8",
-        "Int8"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -131,8 +136,9 @@
       false,
       true,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "2523733a1e4c6e492cd224346e42cb374e9b058f5cafaf124cfd1b16967de5f1"
+  "hash": "3f462c86b0d056958bbaca3b29a82ffee7b40a9ce2ce1d2077e2f91ae1d1091a"
 }

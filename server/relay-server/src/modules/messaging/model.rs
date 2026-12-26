@@ -40,6 +40,7 @@ mod tests {
             sequence_number: SequenceNumber(1),
             created_at: time::OffsetDateTime::UNIX_EPOCH,
             parked_at: None,
+            author_deleted: false,
         };
         assert!(stored.same_payload(&new));
         let mut changed = new.clone();
@@ -113,6 +114,7 @@ pub struct StoredMessage {
     pub sequence_number: SequenceNumber,
     pub created_at: OffsetDateTime,
     pub parked_at: Option<OffsetDateTime>,
+    pub author_deleted: bool,
 }
 impl StoredMessage {
     pub fn same_payload(&self, other: &NewMessage) -> bool {

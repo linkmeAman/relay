@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    SELECT id, email, password_hash, email_verified_at, deleted_at\n                    FROM users\n                    WHERE handle = $1\n                      AND email_verified_at IS NOT NULL\n                      AND deleted_at IS NULL\n                    ",
+  "query": "\n                    SELECT id, email AS \"email!\", password_hash AS \"password_hash!\", email_verified_at, deleted_at\n                    FROM users\n                    WHERE lower(email) = lower($1)\n                      AND deleted_at IS NULL\n                    ",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "email",
+        "name": "email!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -27,7 +27,7 @@
       },
       {
         "ordinal": 2,
-        "name": "password_hash",
+        "name": "password_hash!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -72,5 +72,5 @@
       true
     ]
   },
-  "hash": "830eb448510bb7bfe7fd2885f0af9a63cbb1e803e28e63e109cc23be538ba726"
+  "hash": "f80e0ade81b501519cb7121c6c3a7d2048ec71e5d48de30133592c62a11cf36c"
 }

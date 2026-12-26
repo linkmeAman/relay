@@ -348,6 +348,7 @@ mod send_tests {
                 sequence_number: sequence,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 parked_at: None,
+                author_deleted: false,
             };
             tx.state.stored = Some(stored.clone());
             Ok(stored)

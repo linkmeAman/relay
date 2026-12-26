@@ -973,3 +973,173 @@ async fn contact_state_is_scoped_to_the_caller_and_chat() {
     server.await.unwrap().unwrap();
     pool.close().await;
 }
+
+#[tokio::test]
+async fn history_hides_deleted_author_text_without_parking_across_page_border() {
+    use relay_domain::ClientMessageId;
+    use relay_server::{
+        infrastructure::postgres::ports::PgMessagingPorts,
+        modules::messaging::{ContentType, MessageBody, MessagingService, SendCommand},
+    };
+
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+
+    let alice = user(&pool, "hist_alice").await;
+    let bob = user(&pool, "hist_bob").await;
+    let (address, tokens, cancel, server) = setup_cursor_test_server(&pool, &[alice, bob]).await;
+    let alice_tok = &tokens[0];
+
+    let (status, opened) = request(
+        address,
+        Some(alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"hist_bob"}"#,
+    )
+    .await;
+    assert_eq!(status, 201);
+    let conv_id = ConversationId(
+        opened["conversation"]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+
+    let alice_device = DeviceId(
+        sqlx::query_scalar("SELECT id FROM devices WHERE user_id = $1")
+            .bind(alice.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+    );
+    let bob_device = DeviceId(
+        sqlx::query_scalar("SELECT id FROM devices WHERE user_id = $1")
+            .bind(bob.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+    );
+
+    let messaging = MessagingService::new(PgMessagingPorts::new(pool.clone()));
+    for (sender, device, text) in [
+        (bob, bob_device, "bob-secret-1"),
+        (alice, alice_device, "alice-live-2"),
+        (bob, bob_device, "bob-secret-3"),
+        (alice, alice_device, "alice-live-4"),
+        (bob, bob_device, "bob-secret-5"),
+    ] {
+        messaging
+            .send(
+                sender,
+                device,
+                SendCommand {
+                    conversation_id: conv_id,
+                    client_message_id: ClientMessageId(Uuid::now_v7()),
+                    content_type: ContentType::TextPlain,
+                    body: MessageBody::new(text.into()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, before_delete) = request(
+        address,
+        Some(alice_tok),
+        "GET",
+        &format!("/v1/conversations/{conv_id}/messages?limit=2"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(before_delete["messages"][0]["parked"], false);
+    assert_eq!(before_delete["messages"][0]["body"], "bob-secret-5");
+    assert_eq!(before_delete["messages"][1]["parked"], false);
+    assert_eq!(before_delete["messages"][1]["body"], "alice-live-4");
+
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(bob.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let parked_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM messages WHERE parked_at IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(parked_count, 0);
+
+    // Paging at limit=3 splits right between bob (seq 3) and alice (seq 2).
+    let (status, page1) = request(
+        address,
+        Some(alice_tok),
+        "GET",
+        &format!("/v1/conversations/{conv_id}/messages?limit=3"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(page1["next_before"], 3);
+    assert_eq!(page1["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(page1["messages"][0]["sequence_number"], 5);
+    assert_eq!(page1["messages"][0]["sender_id"], bob.0.to_string());
+    assert_eq!(
+        page1["messages"][0]["sender_device_id"],
+        bob_device.0.to_string()
+    );
+    assert_eq!(page1["messages"][0]["parked"], true);
+    assert!(page1["messages"][0].get("body").is_none());
+    assert_eq!(page1["messages"][1]["sequence_number"], 4);
+    assert_eq!(page1["messages"][1]["sender_id"], alice.0.to_string());
+    assert_eq!(page1["messages"][1]["parked"], false);
+    assert_eq!(page1["messages"][1]["body"], "alice-live-4");
+    assert_eq!(page1["messages"][2]["sequence_number"], 3);
+    assert_eq!(page1["messages"][2]["sender_id"], bob.0.to_string());
+    assert_eq!(page1["messages"][2]["parked"], true);
+    assert!(page1["messages"][2].get("body").is_none());
+
+    let (status, page2) = request(
+        address,
+        Some(alice_tok),
+        "GET",
+        &format!("/v1/conversations/{conv_id}/messages?before=3&limit=3"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(page2["next_before"].is_null());
+    assert_eq!(page2["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(page2["messages"][0]["sequence_number"], 2);
+    assert_eq!(page2["messages"][0]["sender_id"], alice.0.to_string());
+    assert_eq!(page2["messages"][0]["parked"], false);
+    assert_eq!(page2["messages"][0]["body"], "alice-live-2");
+    assert_eq!(page2["messages"][1]["sequence_number"], 1);
+    assert_eq!(page2["messages"][1]["sender_id"], bob.0.to_string());
+    assert_eq!(page2["messages"][1]["parked"], true);
+    assert!(page2["messages"][1].get("body").is_none());
+
+    for page in [&page1, &page2] {
+        assert!(!page.to_string().contains("bob-secret-"));
+        let parsed: relay_protocol::http::ConversationMessagesResponse =
+            serde_json::from_value(page.clone()).unwrap();
+        assert!(!parsed.messages.is_empty());
+    }
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    pool.close().await;
+}
