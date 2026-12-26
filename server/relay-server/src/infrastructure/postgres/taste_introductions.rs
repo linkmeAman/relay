@@ -25,6 +25,7 @@ impl IntroductionRepository<PgTx> for PgIntroductionRepository {
             JOIN taste_introductions i ON i.id = s.introduction_id
             JOIN taste_memberships m ON m.id = s.membership_id AND m.left_at IS NULL
             JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+            JOIN users peer ON peer.id = s.other_user_id AND peer.deleted_at IS NULL
             LEFT JOIN taste_matches tm ON tm.user_a = i.user_a AND tm.user_b = i.user_b
             WHERE s.user_id = $1 AND i.closes_at > clock_timestamp()
             ORDER BY i.created_at DESC, i.id DESC LIMIT 1"#,
@@ -98,6 +99,7 @@ impl IntroductionRepository<PgTx> for PgIntroductionRepository {
             r#"SELECT s.other_user_id FROM taste_introduction_sides s
             JOIN taste_introductions i ON i.id = s.introduction_id
             JOIN taste_memberships m ON m.id = s.membership_id AND m.left_at IS NULL
+            JOIN users peer ON peer.id = s.other_user_id AND peer.deleted_at IS NULL
             WHERE s.user_id = $1 AND i.id = $2 AND i.closes_at > clock_timestamp()"#,
             user.0,
             id
@@ -122,6 +124,7 @@ impl IntroductionRepository<PgTx> for PgIntroductionRepository {
             FROM taste_introductions i
             JOIN taste_introduction_sides own ON own.introduction_id = i.id AND own.user_id = $1
             JOIN taste_memberships mine ON mine.id = own.membership_id AND mine.left_at IS NULL
+            JOIN users peer ON peer.id = own.other_user_id AND peer.deleted_at IS NULL
             LEFT JOIN taste_introduction_sides other ON other.introduction_id = i.id AND other.user_id = own.other_user_id
             LEFT JOIN taste_introduction_sides sa ON sa.introduction_id = i.id AND sa.user_id = i.user_a
             LEFT JOIN taste_introduction_sides sb ON sb.introduction_id = i.id AND sb.user_id = i.user_b

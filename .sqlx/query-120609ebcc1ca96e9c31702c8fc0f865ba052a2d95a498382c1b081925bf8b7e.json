@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.id, s.other_nickname, s.reply, i.closes_at, tm.conversation_id AS \"conversation_id?\"\n            FROM taste_introduction_sides s\n            JOIN taste_introductions i ON i.id = s.introduction_id\n            JOIN taste_memberships m ON m.id = s.membership_id AND m.left_at IS NULL\n            JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL\n            LEFT JOIN taste_matches tm ON tm.user_a = i.user_a AND tm.user_b = i.user_b\n            WHERE s.user_id = $1 AND i.closes_at > clock_timestamp()\n            ORDER BY i.created_at DESC, i.id DESC LIMIT 1",
+  "query": "SELECT i.id, s.other_nickname, s.reply, i.closes_at, tm.conversation_id AS \"conversation_id?\"\n            FROM taste_introduction_sides s\n            JOIN taste_introductions i ON i.id = s.introduction_id\n            JOIN taste_memberships m ON m.id = s.membership_id AND m.left_at IS NULL\n            JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL\n            JOIN users peer ON peer.id = s.other_user_id AND peer.deleted_at IS NULL\n            LEFT JOIN taste_matches tm ON tm.user_a = i.user_a AND tm.user_b = i.user_b\n            WHERE s.user_id = $1 AND i.closes_at > clock_timestamp()\n            ORDER BY i.created_at DESC, i.id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -72,5 +72,5 @@
       false
     ]
   },
-  "hash": "82312ebb1efb324d028bf67d023206a9e10e0d0eb0eb09fc7400a837364d6eb6"
+  "hash": "120609ebcc1ca96e9c31702c8fc0f865ba052a2d95a498382c1b081925bf8b7e"
 }

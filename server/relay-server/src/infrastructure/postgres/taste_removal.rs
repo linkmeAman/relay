@@ -51,6 +51,25 @@ impl TasteRemovalRepository<PgTx> for PgTasteRepository {
         .await
         .map_err(storage_error("taste.remove_all_introductions"))?;
 
+        // Lock owned and shared snapshot rows together in primary key order for concurrent deletions.
+        sqlx::query!(
+            "WITH target AS MATERIALIZED (
+                SELECT round_number, membership_id FROM taste_round_snapshot
+                WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1)
+                   OR (snapshot #> '{2,disallowed}') ? $1::uuid::text
+                ORDER BY round_number, membership_id FOR UPDATE
+            )
+            UPDATE taste_round_snapshot s
+            SET snapshot = CASE WHEN (s.snapshot #> '{2,disallowed}') ? $1::uuid::text
+                THEN jsonb_set(s.snapshot, '{2,disallowed}', (s.snapshot #> '{2,disallowed}') - $1::uuid::text)
+                ELSE s.snapshot END
+            FROM target t WHERE s.round_number = t.round_number AND s.membership_id = t.membership_id",
+            user.0,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("taste.remove_all_snapshot_references"))?;
+
         sqlx::query!(
             "DELETE FROM taste_round_snapshot
              WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1)",
@@ -112,6 +131,9 @@ impl TasteRemovalRepository<PgTx> for PgTasteRepository {
                       OR device_id IN (SELECT id FROM devices WHERE user_id = $1))
                 + (SELECT count(*) FROM taste_round_snapshot
                    WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))
+                + (SELECT count(*) FROM taste_round_snapshot
+                   WHERE (snapshot #> '{2,disallowed}') ? $1::uuid::text
+                     AND membership_id NOT IN (SELECT id FROM taste_memberships WHERE user_id = $1))
                 + (SELECT count(*) FROM taste_waits
                    WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))
                 + (SELECT count(*) FROM taste_introductions WHERE user_a = $1 OR user_b = $1)
