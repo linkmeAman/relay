@@ -192,6 +192,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  _everywhere('the notice after enough answers fits with the card', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    for (final introductions in [true, false]) {
+      await tester.pumpWidget(const SizedBox());
+      final area = FakeTasteRepository(
+        tasteMember(introductions: introductions),
+        cards: 22,
+      )..answerCards(19);
+      await TasteApp(area).pump(
+        tester,
+        name: TasteRoutes.deckName,
+        textScale: textScale,
+        brightness: brightness,
+      );
+      await tapText(tester, 'I like it');
+      // An overflow would be an exception.
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('20 answers done.'), findsOneWidget);
+      final top = find.byKey(const ValueKey('top-card'));
+      expect(tester.getSize(top).height, greaterThan(size == _low ? 100 : 150));
+      await tapText(tester, 'Not for me');
+      expect(find.textContaining('20 answers done.'), findsNothing);
+      expect(area.kept, hasLength(21));
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('like and not for me have the same size', (tester) async {
     for (final textScale in [1.0, 2.0]) {
       await tester.pumpWidget(const SizedBox());

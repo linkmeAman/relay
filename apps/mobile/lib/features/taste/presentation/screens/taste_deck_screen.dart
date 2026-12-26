@@ -102,6 +102,10 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   /// undo takes the notice away; it is read out only the first time.
   int _reached = 0;
 
+  /// The notice stays until the next answer, so that a small page has its room
+  /// again.
+  bool _notice = false;
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -124,7 +128,12 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         before < neededAnswers &&
         after is TasteDeck &&
         after.answered >= neededAnswers;
-    if (reached) setState(() => _reached++);
+    if (reached || _notice && after is TasteDeck) {
+      setState(() {
+        if (reached) _reached++;
+        _notice = after.answered <= neededAnswers;
+      });
+    }
     if (reached || _shortLandscape) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
@@ -148,7 +157,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final deck = widget.deck;
-    final milestone = _reached > 0 && deck.answered >= neededAnswers;
+    final milestone = _notice && deck.answered >= neededAnswers;
     // The latest card stays loaded too, for an undo.
     final last = deck.cards
         .where((card) => card.id == deck.last?.cardId)
@@ -201,7 +210,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
           final text = MediaQuery.textScalerOf(context);
           final height =
               _minHeight +
-              (milestone ? text.scale(RelaySpacing.xxl * 3) : 0) +
+              (milestone ? text.scale(RelaySpacing.xxl * 5) : 0) +
               (large ? text.scale(RelaySpacing.xxl * 3) : 0);
           final low = landscape || constraints.maxHeight < height;
           final feedback = _Feedback(
@@ -213,7 +222,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
           final cards = SwipeDeck(
             key: _cards,
             scrolls: low,
-            autoFinish: !milestone || deck.answered > neededAnswers,
+            autoFinish: !milestone,
             read: () => switch (ref.read(tasteDeckProvider(widget.deckKey))) {
               final TasteDeck deck => deck,
               _ => widget.deck,

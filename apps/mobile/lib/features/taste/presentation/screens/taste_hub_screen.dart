@@ -274,6 +274,7 @@ class _Places extends ConsumerWidget {
           RelayButton(
             label: l10n.tasteDeckOpen,
             size: RelayButtonSize.large,
+            variant: RelayButtonVariant.tonal,
             expand: true,
             onPressed: () => context.pushNamed(TasteRoutes.deckName),
           ),
