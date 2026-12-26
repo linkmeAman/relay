@@ -169,7 +169,9 @@ pub async fn run() -> anyhow::Result<()> {
     if contact_stops_enabled {
         tracing::info!("contact stops enabled");
     }
+    let metrics = Arc::new(ServerMetrics::new());
     let mut state = AppState::new(auth.clone());
+    state.metrics = Arc::clone(&metrics);
     state.contact_stops_enabled = contact_stops_enabled;
     state.matching = matching;
     let matching_services = match start_matching(&state.matching, &db_config).await {
@@ -229,7 +231,6 @@ pub async fn run() -> anyhow::Result<()> {
     let background_token = CancellationToken::new();
     let readiness = http::ReadinessState::new(pool.clone());
     let wake_bus = Arc::new(InProcessWakeBus::default());
-    let metrics = Arc::new(ServerMetrics::new());
     let receipts = Arc::new(MeteredReceipts::new(
         ReceiptsService::new(PgReceiptsPorts::new(pool.clone())),
         metrics.receipts(),

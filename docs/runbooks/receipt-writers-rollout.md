@@ -56,3 +56,5 @@ If an issue is found after receipt events exist:
 - The first `sync.ack` after rollout can report previously unacknowledged messages as `message.delivered` (at most one `message.delivered` event per conversation).
 - Idle older clients (`v0.1.1`) do not send `sync.ack` after an empty `sync.caught_up`, so delivery confirmation for their already-caught-up messages waits until their next received event or client upgrade (`ADR-053`).
 - Single server process only until Redis revocation/wake fan-out exists (`BE-028`, `SEC-011`).
+
+Monitor `relay_auth_response_boundary_overruns_total` for account response boundary overruns (ADR-071).

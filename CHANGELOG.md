@@ -12,6 +12,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Settings > Privacy > Blocked people shows everyone you blocked, and you can unblock them there.
 
 ### Changed
+- Signing up, confirming an email and resetting a password now answer in steps of half a second.
 - This version changes how chats are saved on the phone. An older version of the app can't open them afterwards.
 - The sign-in screen has one entry, "Verify email", for people who still have to confirm their email. It replaces "Enter email code".
 - Without a connection, "You" now shows your username and email saved on the phone, with a note and Retry, instead of only an error.
