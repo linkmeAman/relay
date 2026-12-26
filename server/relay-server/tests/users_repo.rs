@@ -535,6 +535,15 @@ async fn email_lookup_skips_deleted_user_while_live_lookups_stay_unchanged() {
             .unwrap();
     }
 
+    // Give one deleted account a verified handle again: the lookups must refuse it for being deleted.
+    sqlx::query("UPDATE users SET handle = $2, email_verified_at = $3 WHERE id = $1")
+        .bind(del_verified_id.0)
+        .bind(del_verified_handle.as_str())
+        .bind(verified_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // Deleted accounts are skipped by email, handle, public handle, and profile lookups.
     for email in [
         "del.pending@example.com",

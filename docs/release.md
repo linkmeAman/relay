@@ -60,8 +60,10 @@ If a release is unsafe, stop sharing and tell anyone who received it. In GitHub 
 
 ## Upgrade to the account deletion columns (migration 0011, ADR-062)
 
-Stop the server for this upgrade; chats can't be used meanwhile. Make a backup first. The migration locks the users and messages tables while it checks every row, and gives up after five seconds if another program holds a lock; then stop that program and start the migration again.
+1. Stop the server; chats can't be used meanwhile. Make a backup.
+2. With the new version, run `cargo run --locked -p relay-server -- migrate`, using the same settings as the server. The migration locks the users and messages tables while it checks every row. If another program still uses one of them, it gives up after waiting five seconds for that table and changes nothing: stop that program and run the command again.
+3. Start the new server.
 
-It allows an empty email and password for deleted accounts and an empty sender device for removed messages. An account that is already marked as deleted loses its email, password and username; its messages stay.
+The migration allows an empty email and password for deleted accounts and an empty sender device for removed messages. An account that is already marked as deleted loses its email, password and username; its messages stay.
 
-Afterwards, an older server refuses this database. Don't restore a server from before migration 0011. If something is wrong, repair it with a newer version.
+An older server still starts on this database, so check which version you start. Once an account was deleted with a version that offers deletion, go back only to a server that can read messages without a sender device; older ones can't show those chats.
