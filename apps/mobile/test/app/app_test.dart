@@ -9,8 +9,10 @@ import 'package:relay/app/bootstrap.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
 import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
+import 'package:relay/bridge/generated/api/draft.dart' as bridge_draft;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
@@ -34,10 +36,10 @@ const _server = 'http://127.0.0.1:8080';
 /// The whole app over fakes, with the real session controller, so an unsent
 /// text that outlives its account can't hide behind a test override.
 class _App {
-  final auth = FakeAuthRepository();
+  late final auth = FakeAuthRepository()..onLogout = chat.endSession;
   final store = FakeSessionStore()..session = sampleSession();
   final chat = FakeChatRepository()..messages = {'c-1': const []};
-  final bridge = FakeEngineBridge();
+  late final bridge = _EngineBridge(chat);
   late final EngineService engine = EngineService(
     bridge: bridge,
     sessionStore: store,
@@ -59,11 +61,34 @@ class _App {
   /// Whether anything of the chat's composer is still in memory.
   bool get holdsText => container.read(composerProvider('c-1').exists);
 
-  Future<void> login() => session.login(
-    serverUrl: _server,
-    handle: 'alice',
-    password: 'password123',
-  );
+  Future<void> login() {
+    chat.endSession();
+    return session.login(
+      serverUrl: _server,
+      handle: 'alice',
+      password: 'password123',
+    );
+  }
+
+  /// The engine signs out by itself: it removes the unsent text first.
+  void forceSignOut() {
+    chat.endSession();
+    bridge.emit(const EngineSessionEvent.signedOut());
+  }
+}
+
+/// Notes which draft commands had started when the engine was paused.
+class _EngineBridge extends FakeEngineBridge {
+  _EngineBridge(this._chat);
+
+  final FakeChatRepository _chat;
+  List<String>? startedBeforePause;
+
+  @override
+  void pause() {
+    startedBeforePause = [..._chat.draftCalls];
+    super.pause();
+  }
 }
 
 Future<_App> _pumpApp(WidgetTester tester) async {
@@ -154,12 +179,32 @@ class _ChatEngine extends FakeRustLibApi {
   Future<void> crateApiChatChatRefreshConversations() async {}
 
   @override
-  Future<String> crateApiChatChatSend({
+  Future<bridge_draft.OpenedDraft> crateApiDraftDraftOpen({
     required String conversationId,
-    required String body,
+  }) async =>
+      bridge_draft.OpenedDraft(ticket: BigInt.one, text: '', sendId: 's-1');
+
+  @override
+  Future<bridge_draft.DraftSaveResult> crateApiDraftDraftSave({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  }) async => bridge_draft.DraftSaveResult.saved;
+
+  @override
+  Future<bridge_draft.DraftSendResult> crateApiDraftDraftSend({
+    required String conversationId,
+    required BigInt ticket,
+    required String sendId,
+    required String text,
   }) async {
-    sent.add(body);
-    return 'm-1';
+    sent.add(text);
+    return const bridge_draft.DraftSendResult(
+      kind: bridge_draft.DraftSendKind.sent,
+      sendId: 's-2',
+      draftKept: false,
+    );
   }
 
   @override
@@ -192,7 +237,165 @@ Future<void> _writeAndLeave(WidgetTester tester, String text) async {
 String _composerText(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
+void _toBackground(WidgetTester tester) => const [
+  AppLifecycleState.inactive,
+  AppLifecycleState.hidden,
+  AppLifecycleState.paused,
+].forEach(tester.binding.handleAppLifecycleStateChanged);
+
 void main() {
+  group('unsent text and the background (ADR-061)', () {
+    setUp(() {
+      final binding = TestWidgetsFlutterBinding.instance;
+      addTearDown(
+        () => const [
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ].forEach(binding.handleAppLifecycleStateChanged),
+      );
+    });
+
+    testWidgets('DT-50 its save starts before the engine is paused', (
+      tester,
+    ) async {
+      final app = await _pumpApp(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _openChat(tester);
+      await tester.enterText(find.byType(TextField), 'Half');
+      await tester.pump();
+      app.chat.draftCalls.clear();
+      _toBackground(tester);
+      expect(app.bridge.startedBeforePause, ['save Half']);
+      await tester.pump();
+      expect(app.chat.drafts['c-1'], 'Half');
+      expect(app.chat.draftCalls, ['save Half'], reason: 'once');
+    });
+
+    testWidgets('DT-55 a chat that was left tries again too', (tester) async {
+      final app = await _pumpApp(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      app.chat.failures['saveDraft'] = const RelayFailure(
+        RelayErrorCode.storage,
+      );
+      await _writeAndLeave(tester, 'Half');
+      app.chat
+        ..failures.clear()
+        ..draftCalls.clear();
+      _toBackground(tester);
+      expect(app.bridge.startedBeforePause, ['leave Half']);
+      await tester.pump();
+      expect(app.chat.drafts['c-1'], 'Half');
+    });
+  });
+
+  group('DT-57 unsent text of two chats when the account ends', () {
+    Future<_App> twoTexts(WidgetTester tester) async {
+      final app = await _pumpApp(tester);
+      app.chat.setConversations([
+        conversation(preview: null),
+        conversation(id: 'c-2', peerHandle: 'bob', preview: null),
+      ]);
+      await tester.pumpAndSettle();
+      await _writeAndLeave(tester, 'Secret plan');
+      await tester.tap(find.text('@bob'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Another plan');
+      await tester.pump();
+      return app;
+    }
+
+    Future<void> expectGone(WidgetTester tester, _App app) async {
+      expect(app.chat.draftCalls, isEmpty, reason: 'nothing is saved');
+      expect(app.chat.drafts, isEmpty);
+      for (final id in ['c-1', 'c-2']) {
+        expect(app.container.read(composerProvider(id).exists), isFalse);
+      }
+    }
+
+    testWidgets('by the user', (tester) async {
+      final app = await twoTexts(tester);
+      await _leaveChat(tester);
+      await tester.tap(find.byType(RelayAvatarButton));
+      await tester.pumpAndSettle();
+      app.chat.draftCalls.clear();
+      await tester.scrollUntilVisible(find.text('Sign out'), 100);
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Unsent text on this phone is removed.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Sign out').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      await tester.pump(const Duration(minutes: 1));
+      await expectGone(tester, app);
+    });
+
+    testWidgets('by the engine, inside a chat with a text not saved yet', (
+      tester,
+    ) async {
+      final app = await twoTexts(tester);
+      app.bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+      await tester.pump();
+      app.chat.draftCalls.clear();
+      // The page on its way out finds no account any more.
+      app.chat.failures['openDraft'] = const RelayFailure(
+        RelayErrorCode.notSignedIn,
+      );
+      app.forceSignOut();
+      for (var frame = 0; frame < 60; frame += 1) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.textContaining('could not be loaded'), findsNothing);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      await tester.pump(const Duration(minutes: 1));
+      app.chat.draftCalls.removeWhere((call) => call == 'open');
+      await expectGone(tester, app);
+    });
+
+    // A call made while the engine is stopped may never be answered.
+    for (final (name, start) in [
+      ('save', (WidgetTester tester) => _leaveChat(tester)),
+      ('send', (WidgetTester tester) => tester.tap(find.byTooltip('Send'))),
+    ]) {
+      testWidgets('while a $name is never answered: neither the sign-out nor '
+          'the next account waits', (tester) async {
+        final app = await _pumpApp(tester);
+        await _openChat(tester);
+        await tester.enterText(find.byType(TextField), 'Secret plan');
+        await tester.pump();
+        app.chat.draftGate = Completer<void>();
+        app.chat.draftCalls.clear();
+        await start(tester);
+        await tester.pump();
+        expect(app.chat.draftCalls, hasLength(1));
+
+        await app.session.logout();
+        await tester.pumpAndSettle();
+        expect(find.byType(WelcomeScreen), findsOneWidget);
+        // The closing page can still wait for the read of a new, empty box.
+        final box = composerProvider('c-1');
+        expect(
+          app.container.read(box.exists) ? app.container.read(box).text : '',
+          isEmpty,
+        );
+
+        app.chat.draftGate = null;
+        await app.login();
+        await tester.pumpAndSettle();
+        await _openChat(tester);
+        expect(_composerText(tester), isEmpty);
+        await tester.enterText(find.byType(TextField), 'New');
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+        expect(app.chat.drafts, {'c-1': 'New'});
+      });
+    }
+  });
+
   group('unsent text ends with the account (UX-30)', () {
     testWidgets('signing out removes it, also for the same user', (
       tester,
@@ -231,7 +434,7 @@ void main() {
 
       app.bridge.emit(EngineSessionEvent.rotated(sampleSession()));
       await tester.pump();
-      app.bridge.emit(const EngineSessionEvent.signedOut());
+      app.forceSignOut();
       await tester.pumpAndSettle();
       expect(find.byType(WelcomeScreen), findsOneWidget);
       expect(app.holdsText, isFalse);
@@ -250,7 +453,7 @@ void main() {
 
       app.bridge.emit(EngineSessionEvent.rotated(sampleSession()));
       await tester.pump();
-      app.bridge.emit(const EngineSessionEvent.signedOut());
+      app.forceSignOut();
       await tester.pumpAndSettle();
       expect(find.byType(WelcomeScreen), findsOneWidget);
       expect(app.holdsText, isFalse);
