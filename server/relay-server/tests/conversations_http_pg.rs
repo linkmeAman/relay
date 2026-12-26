@@ -1121,7 +1121,7 @@ async fn history_hides_deleted_author_text_without_parking_across_page_border() 
     )
     .await;
     assert_eq!(status, 200);
-    assert!(page2.get("next_before").is_none());
+    assert!(page2["next_before"].is_null());
     assert_eq!(page2["messages"].as_array().unwrap().len(), 2);
     assert_eq!(page2["messages"][0]["sequence_number"], 2);
     assert_eq!(page2["messages"][0]["sender_id"], alice.0.to_string());
