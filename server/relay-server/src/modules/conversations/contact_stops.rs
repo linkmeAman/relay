@@ -6,7 +6,7 @@ use super::{
 use crate::infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload};
 use crate::modules::{
     sync::{EventType, NewUserEvent, SyncRepository, SyncService},
-    uow::{StorageError, UnitOfWork},
+    uow::{EligibilityBarrier, StorageError, UnitOfWork},
     users::{UserRepository, UserService},
 };
 use relay_domain::{ConversationId, UserId};
@@ -47,7 +47,7 @@ struct Locked<Tx> {
 impl<U, R, US, S, O> ContactStopsService<U, R, US, S, O>
 where
     U: UnitOfWork,
-    R: ConversationRepository<U::Tx> + ContactStopRepository<U::Tx>,
+    R: ConversationRepository<U::Tx> + ContactStopRepository<U::Tx> + EligibilityBarrier<U::Tx>,
     US: UserRepository<U::Tx>,
     S: SyncRepository<U::Tx>,
     O: OutboxWriter<U::Tx>,
@@ -143,7 +143,7 @@ where
         Ok(())
     }
 
-    /// Takes the locks in the order of `ADR-063`: pair, both user rows by UUID, chat counter,
+    /// Takes the eligibility barrier, pair, both user rows by UUID, chat counter,
     /// `creator`'s member row. A deleted creator is `NotFound`.
     async fn begin_locked(
         &self,
@@ -152,6 +152,7 @@ where
     ) -> Result<Locked<U::Tx>, ConversationsError> {
         let key = DirectKey::new(creator, other)?;
         let mut tx = self.uow.begin().await?;
+        self.repo.lock_shared(&mut tx).await?;
         self.repo.lock_pair(&mut tx, creator, other).await?;
 
         let mut other_reachable = false;
