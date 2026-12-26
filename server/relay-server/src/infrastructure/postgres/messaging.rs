@@ -18,7 +18,7 @@ struct MessageRow {
     conversation_id: Uuid,
     sequence_number: i64,
     sender_id: Uuid,
-    sender_device_id: Uuid,
+    sender_device_id: Option<Uuid>,
     client_message_id: Uuid,
     content_type: String,
     body: Option<Vec<u8>>,
@@ -35,7 +35,7 @@ impl TryFrom<MessageRow> for StoredMessage {
                 row.sequence_number.try_into().map_err(|_| StorageError)?,
             ),
             sender_id: UserId(row.sender_id),
-            sender_device_id: DeviceId(row.sender_device_id),
+            sender_device_id: row.sender_device_id.map(DeviceId),
             client_message_id: ClientMessageId(row.client_message_id),
             content_type: ContentType::parse(&row.content_type).map_err(|_| StorageError)?,
             body: MessageBody::new(
@@ -58,7 +58,7 @@ impl MessageRepository<PgTx> for PgMessageRepository {
         sender: UserId,
         key: ClientMessageId,
     ) -> Result<Option<StoredMessage>, StorageError> {
-        sqlx::query_as!(MessageRow, r#"SELECT id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at FROM messages WHERE sender_id = $1 AND client_message_id = $2"#, sender.0, key.0)
+        sqlx::query_as!(MessageRow, r#"SELECT id, conversation_id, sequence_number, sender_id, sender_device_id AS "sender_device_id?", client_message_id, content_type, body, created_at, parked_at FROM messages WHERE sender_id = $1 AND client_message_id = $2"#, sender.0, key.0)
             .fetch_optional(&mut **tx).await.map_err(storage_error("messaging.find_by_idempotency_key"))?.map(TryInto::try_into).transpose()
     }
     async fn insert_message(
@@ -68,7 +68,7 @@ impl MessageRepository<PgTx> for PgMessageRepository {
         sequence: SequenceNumber,
     ) -> Result<StoredMessage, InsertMessageError> {
         let sequence: i64 = sequence.0.try_into().map_err(|_| StorageError)?;
-        let row = sqlx::query_as!(MessageRow, r#"INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sender_id, client_message_id) DO NOTHING RETURNING id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at"#, message.id.0, message.conversation_id.0, sequence, message.sender_id.0, message.sender_device_id.0, message.client_message_id.0, message.content_type.as_str(), message.body.as_str().as_bytes())
+        let row = sqlx::query_as!(MessageRow, r#"INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sender_id, client_message_id) DO NOTHING RETURNING id, conversation_id, sequence_number, sender_id, sender_device_id AS "sender_device_id?", client_message_id, content_type, body, created_at, parked_at"#, message.id.0, message.conversation_id.0, sequence, message.sender_id.0, message.sender_device_id.0, message.client_message_id.0, message.content_type.as_str(), message.body.as_str().as_bytes())
             .fetch_optional(&mut **tx).await.map_err(storage_error("messaging.insert_message"))?.ok_or(InsertMessageError::DuplicateKey)?;
         row.try_into().map_err(Into::into)
     }
@@ -84,7 +84,7 @@ impl MessageRepository<PgTx> for PgMessageRepository {
         }
         let before = before.and_then(|value| i64::try_from(value.0).ok());
         let fetch_limit = i64::try_from(limit + 1).map_err(|_| StorageError)?;
-        let rows = sqlx::query_as!(MessageRow, r#"SELECT id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at FROM messages WHERE conversation_id = $1 AND ($2::bigint IS NULL OR sequence_number < $2) ORDER BY sequence_number DESC LIMIT $3"#, conversation.0, before, fetch_limit)
+        let rows = sqlx::query_as!(MessageRow, r#"SELECT id, conversation_id, sequence_number, sender_id, sender_device_id AS "sender_device_id?", client_message_id, content_type, body, created_at, parked_at FROM messages WHERE conversation_id = $1 AND ($2::bigint IS NULL OR sequence_number < $2) ORDER BY sequence_number DESC LIMIT $3"#, conversation.0, before, fetch_limit)
             .fetch_all(&mut **tx).await.map_err(storage_error("messaging.history"))?;
         let mut messages: Vec<StoredMessage> = rows
             .into_iter()

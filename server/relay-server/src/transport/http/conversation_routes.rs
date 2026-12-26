@@ -215,7 +215,10 @@ async fn history<C: ConversationApi>(
                 id: row.id,
                 sequence_number: row.sequence_number,
                 sender_id: row.sender_id,
-                sender_device_id: row.sender_device_id,
+                // ADR-062 keeps the device field required for older clients.
+                sender_device_id: row
+                    .sender_device_id
+                    .unwrap_or(DeviceId(sqlx::types::Uuid::nil())),
                 client_message_id: row.client_message_id,
                 content_type: row.content_type.as_str(),
                 body: if parked {
@@ -497,7 +500,7 @@ mod tests {
                     id: MessageId(Uuid::from_u128(seq.into())),
                     conversation_id: id,
                     sender_id: row().peer_user_id,
-                    sender_device_id: DeviceId(Uuid::from_u128(5)),
+                    sender_device_id: (seq != 2).then_some(DeviceId(Uuid::from_u128(5))),
                     client_message_id: ClientMessageId(Uuid::from_u128(seq.into())),
                     content_type: ContentType::TextPlain,
                     body: MessageBody::new("private text".into()).unwrap(),
@@ -745,6 +748,36 @@ mod tests {
                 .await;
             assert_eq!(response.status(), status);
         }
+    }
+    #[tokio::test]
+    async fn history_sends_all_zero_for_a_missing_sender_device() {
+        let (state, token, _) = auth_state();
+        let path = format!("/v1/conversations/{}/messages?before=3&limit=2", row().id);
+        let response = history_request
+            .call(
+                request(Arc::new(Chat::default()), &path, Some(&token), ""),
+                state,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json(response).await;
+        assert_eq!(
+            body["messages"][0]["sender_device_id"],
+            "00000000-0000-0000-0000-000000000000"
+        );
+        assert_eq!(body["messages"][0]["parked"], true);
+        assert!(body["messages"][0].get("body").is_none());
+        assert_eq!(
+            body["messages"][1]["sender_device_id"],
+            Uuid::from_u128(5).to_string()
+        );
+        let parsed: relay_protocol::http::ConversationMessagesResponse =
+            serde_json::from_value(body).unwrap();
+        assert_eq!(parsed.messages[0].sender_device_id, DeviceId(Uuid::nil()));
+        assert_eq!(
+            parsed.messages[1].sender_device_id,
+            DeviceId(Uuid::from_u128(5))
+        );
     }
     #[tokio::test]
     async fn every_operation_rejects_missing_invalid_revoked_and_deleted_callers() {
