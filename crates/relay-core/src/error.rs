@@ -7,6 +7,9 @@ pub enum CoreError {
     /// The server answered with a catalogued error status.
     #[error("the server rejected the request")]
     Api(HttpErrorCode),
+    /// The membership changed since the request was prepared.
+    #[error("the membership has changed")]
+    Stale,
     /// The server refused the operation.
     #[error("the server refused the operation")]
     Forbidden,
@@ -50,6 +53,7 @@ impl CoreError {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Api(code) => code.as_str(),
+            Self::Stale => "stale",
             Self::Network => "network",
             Self::Forbidden => "forbidden",
             Self::NotSignedIn => "not_signed_in",

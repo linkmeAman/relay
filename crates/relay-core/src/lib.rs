@@ -11,6 +11,8 @@ pub mod chat;
 mod chat_runtime;
 mod error;
 mod runtime;
+/// Memes membership, offline deck and answer synchronization.
+pub mod taste;
 
 pub use account::{
     AccountService,

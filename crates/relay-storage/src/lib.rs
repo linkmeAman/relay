@@ -4,8 +4,10 @@
 
 mod drafts;
 mod recovery;
+mod taste;
 pub use drafts::*;
 pub use recovery::*;
+pub use taste::*;
 
 use relay_domain::{
     ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, SessionId, UserId,
@@ -71,7 +73,7 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
@@ -79,6 +81,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("../migrations/0005_conversation_created_at.sql"),
     include_str!("../migrations/0006_contact_state.sql"),
     include_str!("../migrations/0007_deleted_authors.sql"),
+    include_str!("../migrations/0008_taste.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).

@@ -1,6 +1,6 @@
 //! Unsent text of the signed-in user, at most one row per conversation (ADR-061).
 
-use crate::{PendingSend, StorageError, Store, decode_id};
+use crate::{PendingSend, StorageError, Store, decode_id, taste};
 use relay_domain::{ClientMessageId, ConversationId, SessionId, UserId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
@@ -126,9 +126,10 @@ impl Store {
             params![conversation_id.to_string(), session_id.to_string()],
         )? > 0)
     }
-    /// The first step of a sign-out: deletes the drafts of `session_id` and marks it as
-    /// ended, in ONE transaction. From then on its saves and sends are refused, also those
-    /// that already wait on another connection. Drafts of other sessions stay.
+    /// The first step of a sign-out: deletes the drafts and Memes data of `session_id` and
+    /// marks it as ended, in ONE transaction. From then on its draft saves and sends are
+    /// refused, also those that already wait on another connection. What belongs to other
+    /// sessions stays.
     ///
     /// `still_wanted` is asked right before the commit, while this holds the write lock. If
     /// it says no, nothing changes and the result is `false`.
@@ -143,6 +144,11 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM drafts WHERE session_id = ?1", [&session_id])?;
         tx.execute(
+            "DELETE FROM taste_membership WHERE session_id = ?1",
+            [&session_id],
+        )?;
+        taste::delete_orphans(&tx)?;
+        tx.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [ENDED_SESSION_KEY, &session_id],
         )?;
@@ -152,9 +158,9 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
-    /// Call when `session_id` opens the database, before anything reads a draft. Deletes the
-    /// drafts of every other session. If the mark names this session, its sign-out was
-    /// interrupted: its drafts are deleted once more, and it may save again.
+    /// Call when `session_id` opens the database, before anything reads a draft or Memes data.
+    /// Deletes those of every other session. If the mark names this session, its sign-out was
+    /// interrupted: they are deleted once more, and it may save again.
     pub fn begin_session(&mut self, session_id: SessionId) -> Result<(), StorageError> {
         let session_id = session_id.to_string();
         let tx = self
@@ -164,6 +170,11 @@ impl Store {
             "DELETE FROM drafts WHERE session_id <> ?2 OR EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
             [ENDED_SESSION_KEY, &session_id],
         )?;
+        tx.execute(
+            "DELETE FROM taste_membership WHERE session_id <> ?2 OR EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
+            [ENDED_SESSION_KEY, &session_id],
+        )?;
+        taste::delete_orphans(&tx)?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1 AND value = ?2",
             [ENDED_SESSION_KEY, &session_id],
