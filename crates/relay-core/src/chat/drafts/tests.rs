@@ -2,7 +2,7 @@
 
 use super::{owner::new_send_id, *};
 use crate::{
-    AccountService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
+    AccountService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi, StoredSession,
     chat::{
         local_drafts::tests::{
             App, KEY, conversation, engine, engine_config, engine_store, gated, is_waiting, killed,
@@ -125,6 +125,12 @@ impl<B: AccountApi> Side<B> {
 async fn app(dir: &Path) -> (App, Service) {
     let app = App::offline(dir, &stored("first")).await;
     let service = app.open().await;
+    add_chats(&service).await;
+    (app, service)
+}
+
+/// Lets the signed-in user know both chats.
+async fn add_chats(service: &Service) {
     let known = |id| ConversationRow {
         id,
         peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
@@ -142,7 +148,6 @@ async fn app(dir: &Path) -> (App, Service) {
         Ok(())
     });
     added.await.unwrap();
-    (app, service)
 }
 
 /// The stored draft of the first chat: its text and its id.
@@ -1219,6 +1224,17 @@ fn the_list_shows_no_draft_of_a_signed_out_session() {
             // Nor does the next session on this phone.
             app.account.restore(next_session()).await.unwrap();
             assert_eq!(draft_line(&app.open().await).await, None);
+            // Nor another user who is in the same chat.
+            within("the sign-out", app.account.logout()).await.unwrap();
+            let other = StoredSession {
+                user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                session_id: "00000000-0000-0000-0000-000000000005".parse().unwrap(),
+                ..stored("other")
+            };
+            app.account.restore(other).await.unwrap();
+            let service = app.open().await;
+            add_chats(&service).await;
+            assert_eq!(draft_line(&service).await, None);
         }
     });
 }
