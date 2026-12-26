@@ -19,6 +19,12 @@ pub trait ChatApi: Send + Sync + 'static {
         access: String,
         cursor: Option<String>,
     ) -> impl Future<Output = Result<ConversationListResponse, CoreError>> + Send;
+    /// Reads one conversation summary without holding the account session lock.
+    fn conversation(
+        &self,
+        access: String,
+        id: ConversationId,
+    ) -> impl Future<Output = Result<ConversationSummary, CoreError>> + Send;
     /// Fetches one page of confirmed messages for a conversation.
     fn history(
         &self,

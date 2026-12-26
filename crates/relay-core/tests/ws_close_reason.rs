@@ -80,6 +80,13 @@ struct MemoryChat {
 }
 
 impl ChatApi for MemoryChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }

@@ -18,6 +18,13 @@ use tokio_util::sync::CancellationToken;
 
 struct FakeChat;
 impl ChatApi for FakeChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -168,6 +175,13 @@ async fn reset_required_preserves_pending_and_stops() {
 
 struct HistoryChat(Vec<MessageSummary>);
 impl ChatApi for HistoryChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -1094,6 +1108,13 @@ async fn failed_revoke_stops_live_driver_without_losing_pending() {
 
 struct EmptyConversation;
 impl ChatApi for EmptyConversation {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -2168,6 +2189,13 @@ impl GatedChat {
 }
 
 impl ChatApi for GatedChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -4257,6 +4285,13 @@ impl ScriptedListChat {
 }
 
 impl ChatApi for ScriptedListChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -4330,6 +4365,14 @@ async fn optional_receipt_refresh_reads_one_page_for_repeating_or_endless_list()
         let chat = Arc::new(ScriptedListChat::new(mode, 1, 0, None));
         struct ArcChat(Arc<ScriptedListChat>);
         impl ChatApi for ArcChat {
+            async fn conversation(
+                &self,
+                _: String,
+                _: relay_domain::ConversationId,
+            ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError>
+            {
+                Err(relay_core::CoreError::Network)
+            }
             async fn open_direct(
                 &self,
                 a: String,
@@ -4409,6 +4452,13 @@ async fn required_message_lookup_fails_on_repeated_cursor_and_stops_when_found_o
 
     struct ArcChat(Arc<ScriptedListChat>);
     impl ChatApi for ArcChat {
+        async fn conversation(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+        ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+            Err(relay_core::CoreError::Network)
+        }
         async fn open_direct(
             &self,
             a: String,

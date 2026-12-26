@@ -1,4 +1,5 @@
 //! Local-first chat use cases.
+mod contact_fetch;
 /// Unsent text: one owner per chat opens, saves and sends it.
 pub mod drafts;
 pub(crate) mod local_drafts;
@@ -129,7 +130,13 @@ fn conversation_row(summary: ConversationSummary) -> ConversationRow {
             peer_delivered_sequence: summary.peer_delivered_sequence,
             peer_read_sequence: summary.peer_read_sequence,
         },
-        contact_state: None,
+        contact_state: summary
+            .contact_state
+            .map(|state| relay_storage::ContactState {
+                blocked_by_me: state.blocked_by_me,
+                ended_by_me: state.ended_by_me,
+                can_block: state.can_block,
+            }),
     }
 }
 
@@ -293,6 +300,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         if write.await? {
             let _ = self.changes.send(ChatChange::MessagesChanged(id));
         }
+        self.store.contact_wake.notify_one();
         Ok(())
     }
     /// Refreshes and upserts local conversation summaries across every server page,

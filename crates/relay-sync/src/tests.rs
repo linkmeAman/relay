@@ -349,3 +349,63 @@ fn sync_snapshot_reset_rejects_completion_until_batch_finishes() {
     assert!(m.handle(Input::SnapshotApplied { head: EventSeq(9) }) == hello(9));
     assert_eq!(m.cursor(), EventSeq(9));
 }
+
+#[test]
+fn contact_changed_in_mixed_batch_waits_for_commit_before_ack() {
+    let mut machine = SyncMachine::new(EventSeq(0));
+    machine.handle(Input::Connected);
+    let mut contact = event(2);
+    contact.event_type = EventType::ContactChanged;
+    contact.message_id = None;
+    contact.sequence_number = None;
+    assert!(machine.handle(frame(1)).is_empty());
+    assert!(
+        machine
+            .handle(Input::Frame(ServerFrame::Event {
+                event: contact.clone(),
+                own_client_message_id: None,
+            }))
+            .is_empty()
+    );
+    assert!(machine.handle(frame(3)).is_empty());
+    assert!(
+        machine.handle(caught(3))
+            == vec![Action::ApplyBatch {
+                events: vec![event(1), contact.clone(), event(3)],
+                new_cursor: EventSeq(3),
+            }]
+    );
+    assert_eq!(machine.cursor(), EventSeq(0));
+    assert!(
+        machine.handle(Input::BatchFailed)
+            == vec![Action::Reconnect {
+                retry_after_ms: None
+            }]
+    );
+    assert_eq!(machine.cursor(), EventSeq(0));
+    assert!(machine.handle(Input::Connected) == hello(0));
+    assert!(machine.handle(frame(1)).is_empty());
+    assert!(
+        machine
+            .handle(Input::Frame(ServerFrame::Event {
+                event: contact.clone(),
+                own_client_message_id: None,
+            }))
+            .is_empty()
+    );
+    assert!(machine.handle(frame(3)).is_empty());
+    assert!(
+        machine.handle(caught(3))
+            == vec![Action::ApplyBatch {
+                events: vec![event(1), contact, event(3)],
+                new_cursor: EventSeq(3),
+            }]
+    );
+    assert_eq!(machine.cursor(), EventSeq(0));
+    assert!(
+        machine.handle(Input::BatchApplied { up_to: EventSeq(3) })
+            == vec![Action::SendAck {
+                cursor: EventSeq(3)
+            }]
+    );
+}

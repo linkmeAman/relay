@@ -61,6 +61,7 @@ impl StoreHooks {
 pub struct StoreHandle {
     store: Arc<Mutex<Store>>,
     outcome: OpenOutcome,
+    pub(crate) contact_wake: Arc<tokio::sync::Notify>,
     #[cfg(test)]
     pub(crate) hooks: StoreHooks,
 }
@@ -109,6 +110,7 @@ impl StoreHandle {
         Self {
             store: Arc::new(Mutex::new(store)),
             outcome,
+            contact_wake: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
             hooks: StoreHooks::default(),
         }
