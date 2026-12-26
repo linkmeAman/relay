@@ -1,5 +1,7 @@
 //! PostgreSQL implementation of `DeviceRepository` (ARC-021, ARC-022, BE-035, BE-036, SEC-001).
 
+use crate::modules::devices::DeviceDeletionRepository;
+
 use relay_domain::{DeviceId, EventSeq, UserId};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -255,5 +257,28 @@ impl DeviceAuthorizationReader<PgTx> for PgDeviceRepository {
             Some(c) if c.device_revoked => Some(InactiveCause::DeviceRevoked),
             Some(_) => None,
         })
+    }
+}
+
+impl DeviceDeletionRepository<PgTx> for PgDeviceRepository {
+    async fn lock_all(&self, tx: &mut PgTx, user: UserId) -> Result<(), DevicesError> {
+        sqlx::query!(
+            "SELECT id FROM devices WHERE user_id = $1 ORDER BY id FOR NO KEY UPDATE",
+            user.0
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error("devices.lock_deletion"))?;
+        Ok(())
+    }
+    async fn revoke_for_deletion(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        sqlx::query!("UPDATE devices SET revoked_at = COALESCE(revoked_at, $2), push_token = NULL, push_provider = NULL WHERE user_id = $1", user.0, at)
+            .execute(&mut **tx).await.map_err(storage_error("devices.revoke_deletion"))?;
+        Ok(())
     }
 }

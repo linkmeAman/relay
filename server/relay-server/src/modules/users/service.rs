@@ -9,8 +9,8 @@ use super::{
     error::UsersError,
     model::Handle,
     ports::{
-        ClaimHandleOutcome, CreateUserOutcome, LockedUser, NewUser, UserLookup, UserProfile,
-        UserRecord, UserRepository,
+        ClaimHandleOutcome, CreateUserOutcome, LockedUser, NewUser, UserDeletionRepository,
+        UserLookup, UserProfile, UserRecord, UserRepository,
     },
 };
 
@@ -107,5 +107,17 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
         hash: String,
     ) -> Result<bool, UsersError> {
         self.repo.update_password_hash(tx, user_id, hash).await
+    }
+}
+
+impl<Tx: Send, R: UserDeletionRepository<Tx>> UserService<R, Tx> {
+    /// Replaces identifying account fields inside the caller's transaction.
+    pub async fn tombstone(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> Result<(), UsersError> {
+        self.repo.tombstone(tx, user, at).await
     }
 }

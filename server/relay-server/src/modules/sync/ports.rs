@@ -77,3 +77,12 @@ pub trait SyncReceiptRepository<Tx: Send>: Send + Sync {
         count: u64,
     ) -> impl Future<Output = Result<Option<EventSeq>, SyncError>> + Send;
 }
+
+/// Locks the event counter against concurrent receipt production during deletion.
+pub trait DeletionCounterRepository<Tx: Send>: Send + Sync {
+    fn lock_deletion_counter(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), SyncError>> + Send;
+}

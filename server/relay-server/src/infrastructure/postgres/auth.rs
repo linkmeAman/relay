@@ -1,5 +1,7 @@
 //! PostgreSQL repositories for auth sessions (ARC-021, ARC-022, BE-035, BE-036).
 
+use crate::modules::auth::ports::DeletionSessionRepository;
+
 use relay_domain::{DeviceId, SessionId, UserId};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -255,5 +257,21 @@ impl DeviceSessionRevoker<PgTx> for PgDeviceSessionRevoker {
             DevicesError::Storage(failure::storage_error("device_sessions_revoke")(err))
         })?;
         Ok(())
+    }
+}
+
+impl DeletionSessionRepository<PgTx> for PgSessionRepository {
+    async fn lock_active_for_deletion(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        session: SessionId,
+        now: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        let row = sqlx::query!(
+            "SELECT s.id FROM sessions s JOIN devices d ON d.id = s.device_id WHERE s.id = $1 AND d.user_id = $2 AND d.revoked_at IS NULL AND s.revoked_at IS NULL AND s.expires_at > $3 AND NOT EXISTS (SELECT 1 FROM sessions f WHERE f.family_id = s.family_id AND f.revoked_at IS NOT NULL) FOR UPDATE OF s",
+            session.0, user.0, now
+        ).fetch_optional(&mut **tx).await.map_err(storage_err("session.lock_deletion"))?;
+        Ok(row.is_some())
     }
 }

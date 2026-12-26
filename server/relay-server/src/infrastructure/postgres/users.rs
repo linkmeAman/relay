@@ -1,5 +1,7 @@
 //! PostgreSQL adapter for `UserRepository` (ARC-021, ARC-022, BE-035, BE-036).
 
+use crate::modules::users::UserDeletionRepository;
+
 use super::failure::storage_error;
 use relay_domain::UserId;
 use sqlx::{Acquire as _, PgPool, Postgres, Transaction};
@@ -356,6 +358,19 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         .map_err(storage_error("users.update_password_hash"))?;
 
         Ok(res.rows_affected() > 0)
+    }
+}
+
+impl UserDeletionRepository<super::PgTx> for PgUserRepository {
+    async fn tombstone(
+        &self,
+        tx: &mut super::PgTx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> Result<(), UsersError> {
+        sqlx::query!("UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL, email_verified_at = NULL, handle = replace(id::text, '-', '') WHERE id = $1", user.0, at)
+            .execute(&mut **tx).await.map_err(storage_error("users.tombstone"))?;
+        Ok(())
     }
 }
 

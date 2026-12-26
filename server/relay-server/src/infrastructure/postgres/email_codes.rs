@@ -2,6 +2,8 @@
 //!
 //! Mutations and locked reads serialize on the user row; snapshots do not lock.
 
+use crate::modules::auth::ports::DeletionCodeRepository;
+
 use std::future::Future;
 
 use relay_domain::UserId;
@@ -244,6 +246,20 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         .execute(&mut **tx)
         .await
         .map_err(storage_error("email_codes.invalidate_all_unused"))?;
+        Ok(())
+    }
+}
+
+impl DeletionCodeRepository<PgTx> for PgEmailCodeRepository {
+    async fn delete_for_user(&self, tx: &mut PgTx, user: UserId) -> Result<(), AuthError> {
+        sqlx::query!("DELETE FROM email_codes WHERE user_id = $1", user.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_error("email_codes.delete_user"))?;
+        sqlx::query!("DELETE FROM email_tokens WHERE user_id = $1", user.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_error("email_tokens.delete_user"))?;
         Ok(())
     }
 }

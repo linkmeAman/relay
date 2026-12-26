@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, 0) ON CONFLICT (user_id) DO UPDATE SET last_event_seq = user_event_counters.last_event_seq",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "43710c29ed8cffbd65807d6894d9be57b62b54858b4a5f66427267aceb15d879"
+}

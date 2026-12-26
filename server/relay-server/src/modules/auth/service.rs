@@ -10,18 +10,20 @@ use super::{
     email::{EmailSender, OutgoingEmail, password_reset_email, verification_email},
     hash_token,
     ports::{
-        EmailCodePurpose, EmailCodeRepository, NewEmailCode, NewSession, RotateOutcome,
-        RotatedSession, SessionRepository,
+        DeletionCodeRepository, DeletionSessionRepository, EmailCodePurpose, EmailCodeRepository,
+        NewEmailCode, NewSession, RotateOutcome, RotatedSession, SessionRepository,
     },
 };
 use crate::modules::{
     devices::{
-        DeviceName, DeviceRepository, DeviceService, DeviceSessionRevoker, DevicesError, Platform,
+        DeviceDeletionRepository, DeviceName, DeviceRepository, DeviceService,
+        DeviceSessionRevoker, DevicesError, Platform,
     },
-    uow::UnitOfWork,
+    sync::DeletionCounterRepository,
+    uow::{EligibilityBarrier, UnitOfWork},
     users::{
-        ClaimHandleOutcome, CreateUserOutcome, Email, Handle, NewUser, Password, UserLookup,
-        UserProfile, UserRepository, UserService,
+        ClaimHandleOutcome, CreateUserOutcome, Email, Handle, NewUser, Password,
+        UserDeletionRepository, UserLookup, UserProfile, UserRepository, UserService,
     },
 };
 
@@ -76,7 +78,50 @@ pub struct AuthService<P: AuthPorts> {
     public_base_url: String,
 }
 
+/// Password proof to be rechecked under the user lock before deletion.
+pub struct ConfirmedDeletion {
+    user_id: UserId,
+    session_id: SessionId,
+    verified_hash: String,
+}
+
 impl<P: AuthPorts> AuthService<P> {
+    /// Verifies the caller’s password before a deletion transaction is opened.
+    pub async fn confirm_deletion(
+        &self,
+        caller: AuthenticatedCaller,
+        password: Password,
+    ) -> Result<ConfirmedDeletion, Error> {
+        let profile = self
+            .ports
+            .users()
+            .profile(caller.user_id)
+            .await
+            .map_err(|_| Error::Internal)?
+            .ok_or(Error::Unauthorized)?;
+        let user = self
+            .ports
+            .users()
+            .find(UserLookup::NormalizedEmail(&profile.email.normalized()))
+            .await
+            .map_err(|_| Error::Internal)?
+            .filter(|user| user.id == caller.user_id && user.deleted_at.is_none())
+            .ok_or(Error::Unauthorized)?;
+        if !self
+            .hasher
+            .verify(&password, Some(&user.password_hash))
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            return Err(Error::InvalidCredentials);
+        }
+        Ok(ConfirmedDeletion {
+            user_id: caller.user_id,
+            session_id: caller.session_id,
+            verified_hash: user.password_hash,
+        })
+    }
+
     pub async fn list_devices(
         &self,
         caller: AuthenticatedCaller,
@@ -1041,6 +1086,90 @@ fn parse_code(raw_email: &str, raw_code: &str) -> Result<(Email, EmailCode), Err
     let email = Email::parse(raw_email).map_err(|_| Error::InvalidRequest)?;
     let code = EmailCode::parse(raw_code).ok_or(Error::InvalidRequest)?;
     Ok((email, code))
+}
+
+/// Extra repositories used only by the caller-owned deletion transaction.
+pub trait DeletionPorts: AuthPorts {
+    type Barrier: EligibilityBarrier<Tx<Self>>;
+    type Counter: DeletionCounterRepository<Tx<Self>>;
+    fn deletion_barrier(&self) -> &Self::Barrier;
+    fn deletion_counter(&self) -> &Self::Counter;
+}
+
+impl<P> AuthService<P>
+where
+    P: DeletionPorts,
+    P::Users: UserDeletionRepository<Tx<P>>,
+    P::Devices: DeviceDeletionRepository<Tx<P>>,
+    P::Sessions: DeletionSessionRepository<Tx<P>>,
+    P::EmailCodes: DeletionCodeRepository<Tx<P>>,
+{
+    /// The caller must make the ADR-062 recovery intent durable before committing, then close
+    /// the user's sockets after commit. Without a kick, token expiry closes a socket within 15 minutes 30 seconds.
+    /// On any error the caller must roll back the transaction.
+    pub async fn delete_account_in(
+        &self,
+        tx: &mut Tx<P>,
+        confirmed: ConfirmedDeletion,
+    ) -> Result<(), Error> {
+        let user = confirmed.user_id;
+        self.ports
+            .deletion_barrier()
+            .lock_shared(tx)
+            .await
+            .map_err(|_| Error::Internal)?;
+        let locked = self
+            .ports
+            .users()
+            .lock_active(tx, user)
+            .await
+            .map_err(|_| Error::Internal)?
+            .ok_or(Error::Unauthorized)?;
+        if locked.password_hash != confirmed.verified_hash {
+            return Err(Error::Unauthorized);
+        }
+        self.ports
+            .devices()
+            .lock_for_deletion(tx, user)
+            .await
+            .map_err(|_| Error::Internal)?;
+        self.ports
+            .deletion_counter()
+            .lock_deletion_counter(tx, user)
+            .await
+            .map_err(|_| Error::Internal)?;
+        let now = self.now();
+        if !self
+            .ports
+            .sessions()
+            .lock_active_for_deletion(tx, user, confirmed.session_id, now)
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            return Err(Error::Unauthorized);
+        }
+        self.ports
+            .users()
+            .tombstone(tx, user, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        self.ports
+            .devices()
+            .revoke_for_deletion(tx, user, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        self.ports
+            .sessions()
+            .revoke_all_for_user(tx, user, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        self.ports
+            .email_codes()
+            .delete_for_user(tx, user)
+            .await
+            .map_err(|_| Error::Internal)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2112,6 +2241,31 @@ mod service_tests {
             s.keys
                 .verify(&String::from_utf8(tampered).unwrap(), now)
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn deletion_confirmation_checks_the_callers_password() {
+        let (s, _) = pending_with_session("a@example.com", "alice").await;
+        let user_id = s.ports.fake.0.lock().unwrap().users[0].record.id;
+        let caller = AuthenticatedCaller {
+            user_id,
+            device_id: DeviceId(Uuid::from_u128(500)),
+            session_id: SessionId(Uuid::from_u128(501)),
+        };
+        assert!(matches!(
+            s.confirm_deletion(caller, password("wrong password")).await,
+            Err(Error::InvalidCredentials)
+        ));
+        let confirmed = s
+            .confirm_deletion(caller, password("provisional-pw"))
+            .await
+            .unwrap();
+        assert_eq!(confirmed.user_id, user_id);
+        assert_eq!(confirmed.session_id, caller.session_id);
+        assert_eq!(
+            confirmed.verified_hash,
+            s.ports.fake.0.lock().unwrap().users[0].record.password_hash
         );
     }
 

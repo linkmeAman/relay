@@ -9,7 +9,7 @@ use crate::modules::uow::UnitOfWork;
 use super::{
     error::DevicesError,
     model::{DeviceName, Platform, ensure_below_device_limit},
-    ports::{DeviceRepository, DeviceSessionRevoker, NewDevice},
+    ports::{DeviceDeletionRepository, DeviceRepository, DeviceSessionRevoker, NewDevice},
 };
 
 /// Public view of an active device returned by `DeviceService::list_devices`.
@@ -154,6 +154,26 @@ where
             }
         }
         Ok(())
+    }
+}
+
+impl<U: UnitOfWork, R: DeviceDeletionRepository<U::Tx>, V, C, I> DeviceService<U, R, V, C, I> {
+    /// Locks all device rows in ID order for deletion.
+    pub async fn lock_for_deletion(
+        &self,
+        tx: &mut U::Tx,
+        user: UserId,
+    ) -> Result<(), DevicesError> {
+        self.devices.lock_all(tx, user).await
+    }
+    /// Revokes devices and clears push credentials inside the transaction.
+    pub async fn revoke_for_deletion(
+        &self,
+        tx: &mut U::Tx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        self.devices.revoke_for_deletion(tx, user, at).await
     }
 }
 

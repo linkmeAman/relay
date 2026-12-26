@@ -1,5 +1,7 @@
 //! PostgreSQL implementation of `SyncRepository` (ARC-021, ARC-022, BE-012, BE-014, BE-035, BE-036).
 
+use crate::modules::sync::DeletionCounterRepository;
+
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 
 use crate::{
@@ -264,5 +266,13 @@ impl SyncReceiptRepository<PgTx> for PgSyncRepository {
         u64::try_from(seq)
             .map(|seq| Some(EventSeq(seq)))
             .map_err(|_| SyncError::Storage(StorageError))
+    }
+}
+
+impl DeletionCounterRepository<PgTx> for PgSyncRepository {
+    async fn lock_deletion_counter(&self, tx: &mut PgTx, user: UserId) -> Result<(), SyncError> {
+        sqlx::query!("INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, 0) ON CONFLICT (user_id) DO UPDATE SET last_event_seq = user_event_counters.last_event_seq", user.0)
+            .execute(&mut **tx).await.map_err(storage_error("sync.lock_deletion_counter"))?;
+        Ok(())
     }
 }

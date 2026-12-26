@@ -126,3 +126,18 @@ pub trait DeviceAuthorizationReader<Tx: Send>: Send + Sync {
         device_id: DeviceId,
     ) -> impl Future<Output = Result<Option<InactiveCause>, DevicesError>> + Send;
 }
+
+/// Device-table operations for account deletion.
+pub trait DeviceDeletionRepository<Tx: Send>: Send + Sync {
+    fn lock_all(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+    fn revoke_for_deletion(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+}

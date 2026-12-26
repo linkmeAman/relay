@@ -256,6 +256,24 @@ pub trait EmailCodeRetention: Send + Sync {
     ) -> impl Future<Output = Result<u64, AuthError>> + Send;
 }
 
+/// Transactional session and code operations used during deletion.
+pub trait DeletionSessionRepository<Tx: Send>: Send + Sync {
+    fn lock_active_for_deletion(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        session: SessionId,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<bool, AuthError>> + Send;
+}
+pub trait DeletionCodeRepository<Tx: Send>: Send + Sync {
+    fn delete_for_user(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), AuthError>> + Send;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

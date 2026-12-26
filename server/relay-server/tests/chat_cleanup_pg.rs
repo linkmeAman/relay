@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 mod common;
-#[path = "common/races.rs"]
-mod races;
+
+use common::races;
 
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, EventSeq, SequenceNumber, UserId};
 use relay_server::{

@@ -1,5 +1,8 @@
 //! Helpers shared by server integration tests.
 
+#[allow(dead_code)]
+pub mod races;
+
 use relay_domain::{DeviceId, UserId};
 use sqlx::{PgExecutor, PgPool};
 use std::sync::{
