@@ -1057,6 +1057,8 @@ async fn refused_send_error_frames_are_byte_identical_across_causes() {
         uow.clone(),
         PgConversationRepository,
         UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
     );
     assert!(
         stops

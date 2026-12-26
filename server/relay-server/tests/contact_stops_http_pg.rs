@@ -155,7 +155,7 @@ async fn request(
     path: &str,
     body: &str,
 ) -> (u16, serde_json::Value) {
-    request_body(address, token, method, path, body, false).await
+    request_body(address, token, method, path, body, false, false).await
 }
 
 async fn request_body(
@@ -165,6 +165,7 @@ async fn request_body(
     path: &str,
     body: &str,
     chunked: bool,
+    oversized: bool,
 ) -> (u16, serde_json::Value) {
     let id = path
         .strip_prefix("/v1/contacts/")
@@ -181,7 +182,7 @@ async fn request_body(
     } else {
         format!(
             "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            if oversized { 2_097_153 } else { body.len() }
         )
     };
     let wire = format!(
@@ -191,17 +192,15 @@ async fn request_body(
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(if oversized {
+                10
+            } else {
+                60
+            })))
             .unwrap();
-        let written = stream.write_all(wire.as_bytes());
-        if wire.len() < 2_000_000 {
-            written.unwrap();
-        }
+        stream.write_all(wire.as_bytes()).unwrap();
         let mut response = String::new();
-        let read = stream.read_to_string(&mut response);
-        if wire.len() < 2_000_000 || response.is_empty() {
-            read.unwrap();
-        }
+        stream.read_to_string(&mut response).unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
         if status == 429 {
@@ -590,9 +589,10 @@ async fn http_block_unblock_and_limit() {
     assert!(remaining.contains(&(peer.0, owner.0, "block".into())));
     let tester_path = format!("/v1/contacts/{peer}/block");
     assert!(stops.create(tester, peer, Block).await.unwrap());
-    let large = "x".repeat(2 * 1024 * 1024 + 1);
     for method in ["PUT", "DELETE"] {
-        for (body, chunked) in [("x", false), ("x", true), (large.as_str(), false)] {
+        for (body, chunked, oversized) in
+            [("x", false, false), ("x", true, false), ("x", false, true)]
+        {
             let (status, response) = request_body(
                 address,
                 Some(&tester_token),
@@ -600,6 +600,7 @@ async fn http_block_unblock_and_limit() {
                 &tester_path,
                 body,
                 chunked,
+                oversized,
             )
             .await;
             assert_eq!(status, 400);
@@ -661,9 +662,17 @@ async fn http_block_unblock_and_limit() {
         );
     }
     for method in ["PUT", "DELETE"] {
-        for body in ["", large.as_str()] {
-            let (status, response) =
-                request(address, Some(&limited_token), method, &tester_path, body).await;
+        for (body, oversized) in [("", false), ("x", true)] {
+            let (status, response) = request_body(
+                address,
+                Some(&limited_token),
+                method,
+                &tester_path,
+                body,
+                false,
+                oversized,
+            )
+            .await;
             assert_eq!(status, 429);
             assert_eq!(response["code"], "rate_limited");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_stops WHERE from_user = $1 AND to_user = $2 AND reason = 'block'")
