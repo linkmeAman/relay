@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Runs a future unless `cancel` fires first, returning `None` on cancellation.
-async fn run_cancellable<T, F: Future<Output = T>>(
+pub(crate) async fn run_cancellable<T, F: Future<Output = T>>(
     cancel: Option<&CancellationToken>,
     future: F,
 ) -> Option<T> {
@@ -451,6 +451,24 @@ impl<A: AccountApi> AccountService<A> {
                 new_password,
             })
             .await
+    }
+
+    /// Serializes a local taste operation with sign-out and session replacement.
+    pub(crate) async fn taste_store<T: Send + 'static>(
+        &self,
+        expected: SessionStamp,
+        store: &crate::StoreHandle,
+        operation: impl FnOnce(&mut relay_storage::Store) -> Result<T, relay_storage::StorageError>
+        + Send
+        + 'static,
+    ) -> Result<T, CoreError> {
+        let session = self.session.lock().await;
+        if !session.as_ref().is_some_and(|s| s.stamp() == expected) || !self.may_begin(expected) {
+            return Err(CoreError::NotSignedIn);
+        }
+        let result = store.run(operation).await;
+        drop(session);
+        result
     }
 
     pub(crate) async fn access_token(&self, expected: SessionStamp) -> Result<String, CoreError> {

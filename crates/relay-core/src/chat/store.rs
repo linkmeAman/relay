@@ -62,6 +62,9 @@ pub struct StoreHandle {
     store: Arc<Mutex<Store>>,
     outcome: OpenOutcome,
     pub(crate) contact_wake: Arc<tokio::sync::Notify>,
+    pub(crate) taste_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) taste_send: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) taste_epoch: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     pub(crate) hooks: StoreHooks,
 }
@@ -111,6 +114,9 @@ impl StoreHandle {
             store: Arc::new(Mutex::new(store)),
             outcome,
             contact_wake: Arc::new(tokio::sync::Notify::new()),
+            taste_gate: Arc::new(tokio::sync::Mutex::new(())),
+            taste_send: Arc::new(tokio::sync::Mutex::new(())),
+            taste_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             hooks: StoreHooks::default(),
         }

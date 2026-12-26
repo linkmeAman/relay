@@ -10,6 +10,7 @@ pub struct NetworkAccountApi(pub(crate) ApiClient);
 impl From<Error> for CoreError {
     fn from(error: Error) -> Self {
         match error {
+            Error::Api(error) if error.code == HttpErrorCode::Stale => Self::Stale,
             Error::Api(error) => Self::Api(error.code),
             Error::Transport => Self::Network,
             Error::Forbidden => Self::Forbidden,

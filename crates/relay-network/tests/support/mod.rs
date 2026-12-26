@@ -4,10 +4,12 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 use serde_json::Value;
+
+mod accept;
+pub use accept::accept;
 
 pub struct Exchange {
     pub method: &'static str,
@@ -24,10 +26,7 @@ pub fn server(exchanges: Vec<Exchange>) -> (String, JoinHandle<()>) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let thread = thread::spawn(move || {
         for exchange in exchanges {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
+            let mut socket = accept(&listener);
             let mut reader = BufReader::new(&mut socket);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();

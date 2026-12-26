@@ -2,6 +2,9 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+pub mod taste;
+/// UUID type used by taste wire objects.
+pub use uuid::Uuid;
 pub mod ws;
 
 use std::{
@@ -75,6 +78,8 @@ pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
 pub struct ApiClient {
     base_url: Url,
     http: Client,
+    image_http: Client,
+    image_limit: Arc<tokio::sync::Semaphore>,
 }
 
 impl ApiClient {
@@ -102,7 +107,19 @@ impl ApiClient {
             .use_preconfigured_tls(rustls::ClientConfig::clone(&tls_config()))
             .build()
             .map_err(|_| Error::Transport)?;
-        Ok(Self { base_url, http })
+        let image_http = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .use_preconfigured_tls(rustls::ClientConfig::clone(&tls_config()))
+            .build()
+            .map_err(|_| Error::Transport)?;
+        Ok(Self {
+            base_url,
+            http,
+            image_http,
+            image_limit: Arc::new(tokio::sync::Semaphore::new(2)),
+        })
     }
 
     /// Register an account; success means the verification request was accepted.

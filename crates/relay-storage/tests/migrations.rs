@@ -598,3 +598,26 @@ fn migration_0007_and_downgrade() {
     assert_eq!(version(&path), SCHEMA_VERSION);
     assert_eq!(core_rows(&path), before);
 }
+
+#[test]
+fn v7_upgrade_adds_taste_without_losing_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v5.sql"), 5);
+    let conn = raw(&path);
+    conn.execute_batch(include_str!("../migrations/0006_contact_state.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../migrations/0007_deleted_authors.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    drop(conn);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+    store
+        .set_taste_membership(DAN.parse().unwrap(), "membership")
+        .unwrap();
+    store
+        .save_taste_answer("membership", "card", "like", None)
+        .unwrap();
+    assert_eq!(store.taste_answers("membership", true).unwrap().len(), 1);
+}
