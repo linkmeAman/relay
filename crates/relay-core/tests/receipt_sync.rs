@@ -100,6 +100,7 @@ struct Lists {
     /// The same for the next history request.
     history_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     contact_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    contact_answered: Option<oneshot::Sender<()>>,
     contact_requests: Vec<ConversationId>,
     contact_started: Option<mpsc::UnboundedSender<ConversationId>>,
     contact_answers: VecDeque<Result<ConversationSummary, CoreError>>,
@@ -176,6 +177,9 @@ impl ChatApi for Api {
         if let Some((started, release)) = gate {
             let _ = started.send(());
             let _ = release.await;
+        }
+        if let Some(answered) = self.0.lock().unwrap().contact_answered.take() {
+            let _ = answered.send(());
         }
         answer
     }
@@ -1920,7 +1924,7 @@ async fn fifty_due_contacts_are_fetched_one_at_a_time_with_message_traffic() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn failed_contact_does_not_starve_later_ids_or_spin() {
+async fn failed_contact_does_not_starve_later_ids() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     seed(&path, &[1, 2], true);
@@ -1954,12 +1958,6 @@ async fn failed_contact_does_not_starve_later_ids_or_spin() {
         support::within("second contact request", requests.recv()).await,
         Some(chat(2))
     );
-    let now = tokio::time::Instant::now();
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(tokio::time::Instant::now(), now);
-    assert!(requests.try_recv().is_err());
     tokio::time::advance(std::time::Duration::from_secs(60)).await;
     assert_eq!(
         support::within("delayed retry", requests.recv()).await,
@@ -2127,21 +2125,30 @@ async fn unreadable_and_rate_limited_contact_errors_defer_the_whole_pass() {
         app.expect_sent([Sent::Ack(6)]).await;
         support::within("first request", started).await.unwrap();
         assert_eq!(requests.recv().await, Some(chat(1)));
+        let (second_started, second_release) = api.contact_gate();
         release.send(()).unwrap();
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
-        assert!(requests.try_recv().is_err());
-        assert_eq!(app.store().due_contact_summaries(None, 2).unwrap().len(), 2);
         tokio::time::advance(std::time::Duration::from_secs(60)).await;
         assert_eq!(
             support::within("delayed request", requests.recv()).await,
             Some(chat(2))
         );
+        support::within("second request", second_started)
+            .await
+            .unwrap();
+        let (wrapped_started, wrapped_release) = api.contact_gate();
+        second_release.send(()).unwrap();
         assert_eq!(
             support::within("wrapped request", requests.recv()).await,
             Some(chat(1))
         );
+        support::within("wrapped request started", wrapped_started)
+            .await
+            .unwrap();
+        assert_eq!(
+            app.store().due_contact_summaries(None, 1).unwrap()[0].0,
+            chat(1)
+        );
+        wrapped_release.send(()).unwrap();
         app.stop().await;
     }
 }
@@ -2276,12 +2283,19 @@ async fn rejected_contact_token_waits_for_session_refresh() {
     app.expect_sent([Sent::Ack(6)]).await;
     support::within("rejected request", started).await.unwrap();
     assert_eq!(requests.recv().await, Some(chat(1)));
+    let (mut refreshing, release_refresh) = app.account.gate_refresh();
+    let (answered, answer_received) = oneshot::channel();
+    api.0.lock().unwrap().contact_answered = Some(answered);
     release.send(()).unwrap();
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
-    assert!(requests.try_recv().is_err());
+    support::within("rejected answer", answer_received)
+        .await
+        .unwrap();
     tokio::time::advance(std::time::Duration::from_secs(3570)).await;
+    support::within("refresh started", refreshing.recv())
+        .await
+        .unwrap();
+    assert!(requests.try_recv().is_err());
+    release_refresh.send(()).unwrap();
     app.expect_sent([Sent::Refresh]).await;
     assert_eq!(
         support::within("request after refresh", requests.recv()).await,

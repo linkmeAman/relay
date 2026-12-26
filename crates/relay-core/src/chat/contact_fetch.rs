@@ -169,20 +169,35 @@ mod tests {
         assert_eq!(fetch.in_flight, Some((id, 1)));
     }
 
-    #[test]
-    fn deferred_pass_ignores_signals_until_delay_and_reset_discards_request() {
+    #[tokio::test(start_paused = true)]
+    async fn deferred_pass_ignores_signals_until_delay_and_reset_discards_request() {
         let id = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let next = "00000000-0000-0000-0000-000000000002".parse().unwrap();
         let mut fetch = ContactFetch::default();
         fetch.next_chat(Some((id, 1)));
+        let now = Instant::now();
+        let ceiling = fetch.backoff.ceiling();
         fetch.outcome(Outcome::Defer);
-        assert!(fetch.retry.is_some());
+        assert!(!fetch.running);
+        assert!(fetch.blocked);
+        let retry = fetch.retry.unwrap();
+        assert!(retry >= now && retry <= now + ceiling);
+        assert!(fetch.in_flight.is_none());
         fetch.signal();
         fetch.start();
         assert!(!fetch.running);
+        assert!(fetch.in_flight.is_none());
         fetch.retry_due();
         fetch.start();
         assert!(fetch.running);
+        assert_eq!(fetch.after, Some(id));
+        fetch.next_chat(Some((next, 1)));
+        assert_eq!(fetch.in_flight, Some((next, 1)));
+        fetch.outcome(Outcome::Success);
+        fetch.next_chat(None);
+        assert_eq!(fetch.after, None);
         fetch.next_chat(Some((id, 1)));
+        assert_eq!(fetch.in_flight, Some((id, 1)));
         fetch.reset();
         assert!(fetch.in_flight.is_none());
         assert!(fetch.running);
