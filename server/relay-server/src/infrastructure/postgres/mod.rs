@@ -66,6 +66,8 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
 }
 
 pub mod auth;
+pub mod deletion_jobs;
+pub mod deletion_matching;
 pub mod devices;
 pub mod email_codes;
 pub mod failure;

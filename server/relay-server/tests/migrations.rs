@@ -2160,3 +2160,93 @@ async fn credential_and_device_constraints() {
         }
     }
 }
+
+#[tokio::test]
+async fn deletion_jobs_migration_is_idempotent_and_enforces_identity() {
+    let (_container, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let user = Uuid::now_v7();
+    assert!(
+        sqlx::query(
+            "INSERT INTO deletion_jobs (user_id,created_at,next_attempt_at) VALUES ($1,now(),now())"
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    sqlx::query("INSERT INTO users (id,handle,email,password_hash) VALUES ($1,$2,$3,'hash')")
+        .bind(user)
+        .bind(user.simple().to_string())
+        .bind(format!("{user}@example.com"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO deletion_jobs (user_id,created_at,next_attempt_at) VALUES ($1,now(),now())",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let defaults: (
+        i64,
+        i32,
+        Option<time::OffsetDateTime>,
+        Option<time::OffsetDateTime>,
+    ) = sqlx::query_as(
+        "SELECT lease_token,failures,leased_until,finished_at FROM deletion_jobs WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(defaults, (0, 0, None, None));
+    assert!(
+        sqlx::query(
+            "INSERT INTO deletion_jobs (user_id,created_at,next_attempt_at) VALUES ($1,now(),now())"
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    let index: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='deletion_jobs_open_idx' AND indexdef ILIKE '%WHERE%finished_at IS NULL%')").fetch_one(&pool).await.unwrap();
+    assert!(index);
+}
+
+#[tokio::test]
+async fn deletion_jobs_migration_upgrades_previous_schema_without_losing_users() {
+    let (_container, pool) = start_postgres().await;
+    migrator_through(14).run(&pool).await.unwrap();
+    let user = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id,handle,email,password_hash) VALUES ($1,$2,$3,'hash')")
+        .bind(user)
+        .bind(user.simple().to_string())
+        .bind(format!("{user}@example.com"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id=$1)")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(exists);
+    sqlx::query(
+        "INSERT INTO deletion_jobs (user_id,created_at,next_attempt_at) VALUES ($1,now(),now())",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM deletion_jobs WHERE user_id=$1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

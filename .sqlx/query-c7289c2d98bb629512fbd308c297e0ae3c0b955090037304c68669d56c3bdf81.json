@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO deletion_jobs (user_id, created_at, next_attempt_at) VALUES ($1,$2,$2) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c7289c2d98bb629512fbd308c297e0ae3c0b955090037304c68669d56c3bdf81"
+}
