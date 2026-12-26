@@ -13,7 +13,7 @@ use axum::{
 };
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
 use relay_protocol::http::{
-    ConversationKind, ConversationListResponse, ConversationPeer,
+    ContactState, ConversationKind, ConversationListResponse, ConversationPeer,
     ConversationSummary as WireConversationSummary, DirectConversationResponse,
 };
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,12 @@ fn summary(row: ConversationSummary) -> Result<WireConversationSummary, ApiError
         last_read_sequence: optional_sequence_number(row.last_read_sequence)?,
         peer_delivered_sequence: optional_sequence_number(row.peer_delivered_sequence)?,
         peer_read_sequence: optional_sequence_number(row.peer_read_sequence)?,
+        contact_state: Some(ContactState {
+            blocked_by_me: row.blocked_by_me,
+            ended_by_me: row.ended_by_me,
+            // The switch arrives with stop routes, after all servers can read.
+            can_block: false,
+        }),
         created_at: timestamp(row.created_at)?,
     })
 }
@@ -121,6 +127,7 @@ pub(super) fn router<P: AuthPorts, C: ConversationApi>(
     Router::new()
         .route("/v1/conversations/direct", post(open::<C>))
         .route("/v1/conversations", get(list::<C>))
+        .route("/v1/conversations/{id}", get(single::<C>))
         .route("/v1/conversations/{id}/messages", get(history::<C>))
         .layer(Extension(service))
         .layer(axum::middleware::from_fn(super::trace_route))
@@ -164,6 +171,20 @@ async fn list<C: ConversationApi>(
             .map(summary)
             .collect::<Result<_, _>>()?,
         next_cursor: rows.next_cursor.map(ConversationCursor::encode),
+    }))
+}
+async fn single<C: ConversationApi>(
+    Extension(service): Extension<Arc<C>>,
+    caller: AuthenticatedCaller,
+    Path(id): Path<String>,
+) -> Result<Json<DirectConversationResponse>, ApiError> {
+    let id = ConversationId(id.parse().map_err(|_| ApiError::InvalidRequest)?);
+    let row = service
+        .summary(caller.user_id, id)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(DirectConversationResponse {
+        conversation: summary(row)?,
     }))
 }
 async fn history<C: ConversationApi>(
@@ -408,6 +429,8 @@ mod tests {
             last_read_sequence: Some(1),
             peer_delivered_sequence: Some(2),
             peer_read_sequence: Some(0),
+            blocked_by_me: false,
+            ended_by_me: false,
             created_at: OffsetDateTime::UNIX_EPOCH,
             activity_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -437,6 +460,17 @@ mod tests {
                 conversations: vec![row()],
                 next_cursor: None,
             })
+        }
+        async fn summary(
+            &self,
+            _: UserId,
+            id: ConversationId,
+        ) -> Result<ConversationSummary, ConversationsError> {
+            if id == row().id {
+                Ok(row())
+            } else {
+                Err(ConversationsError::NotFound)
+            }
         }
         async fn history(
             &self,
@@ -498,6 +532,87 @@ mod tests {
             .trim_end_matches("/messages");
         history(extension, caller, Path(id.to_owned()), query).await
     }
+    async fn single_request(
+        extension: Extension<Arc<Chat>>,
+        caller: AuthenticatedCaller,
+        uri: axum::http::Uri,
+    ) -> Result<Json<DirectConversationResponse>, ApiError> {
+        let id = uri.path().trim_start_matches("/v1/conversations/");
+        single(extension, caller, Path(id.to_owned())).await
+    }
+
+    #[test]
+    fn single_summary_matches_protocol_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/protocol/fixtures/http/conversation_single_response.json"
+        ))
+        .unwrap();
+        let mut value = row();
+        value.id = ConversationId("019b0000-0000-7000-8000-000000000100".parse().unwrap());
+        value.peer_user_id = UserId("019b0000-0000-7000-8000-000000000010".parse().unwrap());
+        value.peer_handle = "peer_1".into();
+        value.last_sequence = 0;
+        value.last_read_sequence = None;
+        value.peer_delivered_sequence = None;
+        value.peer_read_sequence = None;
+        value.blocked_by_me = true;
+        value.created_at = OffsetDateTime::parse("2026-12-08T12:00:00Z", &Rfc3339).unwrap();
+        assert_eq!(
+            serde_json::to_value(DirectConversationResponse {
+                conversation: summary(value).unwrap()
+            })
+            .unwrap(),
+            fixture
+        );
+    }
+
+    #[tokio::test]
+    async fn single_route_validates_id_and_authentication() {
+        let (state, token, _) = auth_state();
+        let chat = Arc::new(Chat::default());
+        let path = format!("/v1/conversations/{}", row().id);
+        let response = single_request
+            .call(
+                request(chat.clone(), &path, Some(&token), ""),
+                state.clone(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json(response).await;
+        assert_eq!(
+            body["conversation"]["contact_state"],
+            serde_json::json!({"blocked_by_me":false,"ended_by_me":false,"can_block":false})
+        );
+        let mut errors = Vec::new();
+        for id in [Uuid::nil(), Uuid::from_u128(11)] {
+            let response = single_request
+                .call(
+                    request(
+                        chat.clone(),
+                        &format!("/v1/conversations/{id}"),
+                        Some(&token),
+                        "",
+                    ),
+                    state.clone(),
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            errors.push(json(response).await);
+        }
+        assert_eq!(errors[0], errors[1]);
+        let response = single_request
+            .call(
+                request(chat.clone(), "/v1/conversations/invalid", Some(&token), ""),
+                state.clone(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = single_request
+            .call(request(chat, &path, None, ""), state)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn http_statuses_peer_visibility_queries_and_parked_history() {
         let (state, token, _) = auth_state();
@@ -644,6 +759,12 @@ mod tests {
                 list::<Chat>
                     .call(
                         request(chat.clone(), "/v1/conversations", token, ""),
+                        state.clone(),
+                    )
+                    .await,
+                single_request
+                    .call(
+                        request(chat.clone(), "/v1/conversations/invalid", token, ""),
                         state.clone(),
                     )
                     .await,

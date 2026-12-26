@@ -41,6 +41,8 @@ pub struct ConversationSummary {
     pub last_read_sequence: Option<i64>,
     pub peer_delivered_sequence: Option<i64>,
     pub peer_read_sequence: Option<i64>,
+    pub blocked_by_me: bool,
+    pub ended_by_me: bool,
     pub created_at: OffsetDateTime,
 }
 

@@ -693,3 +693,65 @@ async fn page_reset_head_does_not_depend_on_events_pruned_after_detection() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn contact_changed_is_stored_in_owner_stream_between_events() {
+    let (_container, pool) = setup_db().await;
+    let owner = insert_user(&pool, "event_owner", "event_owner@example.com").await;
+    let other = insert_user(&pool, "event_other", "event_other@example.com").await;
+    let uow = PgUnitOfWork::new(pool.clone());
+    let sync = SyncService::new(uow.clone(), PgSyncRepository);
+    let conversation = ConversationId(Uuid::now_v7());
+    let mut tx = uow.begin().await.unwrap();
+    for event_type in [
+        EventType::ConversationCreated,
+        EventType::ContactChanged,
+        EventType::ConversationCreated,
+    ] {
+        sync.append(
+            &mut tx,
+            owner,
+            NewUserEvent {
+                event_type,
+                conversation_id: Some(conversation),
+                message_id: None,
+                sequence_number: None,
+                actor_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    uow.commit(tx).await.unwrap();
+    let page = sync.page(owner, EventSeq(0), 10).await.unwrap();
+    assert_eq!(
+        page.events
+            .iter()
+            .map(|event| event.event_type)
+            .collect::<Vec<_>>(),
+        vec![
+            EventType::ConversationCreated,
+            EventType::ContactChanged,
+            EventType::ConversationCreated
+        ]
+    );
+    let changed = &page.events[1];
+    assert_eq!(changed.event_seq, EventSeq(2));
+    assert_eq!(changed.conversation_id, conversation);
+    assert_eq!(
+        (
+            changed.message_id,
+            changed.sequence_number,
+            changed.actor_id
+        ),
+        (None, None, None)
+    );
+    assert!(
+        sync.page(other, EventSeq(0), 10)
+            .await
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    pool.close().await;
+}

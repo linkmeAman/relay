@@ -247,6 +247,9 @@ pub enum EventType {
     /// A parked message became readable again.
     #[serde(rename = "message.restored")]
     MessageRestored,
+    /// The caller’s contact state changed.
+    #[serde(rename = "contact.changed")]
+    ContactChanged,
     /// Event type this version does not model, tolerated for compatibility.
     #[serde(other)]
     Unknown,
@@ -352,6 +355,13 @@ mod tests {
         ));
         round_trip::<Event>(include_str!(
             "../../../docs/protocol/fixtures/event_message_new.json"
+        ));
+    }
+
+    #[test]
+    fn contact_changed_event_round_trips() {
+        round_trip::<Event>(include_str!(
+            "../../../docs/protocol/fixtures/ws/event_contact_changed.json"
         ));
     }
 

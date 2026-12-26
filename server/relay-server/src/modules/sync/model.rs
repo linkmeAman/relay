@@ -14,6 +14,7 @@ pub enum EventType {
     MessageDelivered,
     MessageRead,
     ConversationCreated,
+    ContactChanged,
 }
 
 impl EventType {
@@ -24,6 +25,7 @@ impl EventType {
             Self::MessageDelivered => "message.delivered",
             Self::MessageRead => "message.read",
             Self::ConversationCreated => "conversation.created",
+            Self::ContactChanged => "contact.changed",
         }
     }
 
@@ -34,6 +36,7 @@ impl EventType {
             "message.delivered" => Ok(Self::MessageDelivered),
             "message.read" => Ok(Self::MessageRead),
             "conversation.created" => Ok(Self::ConversationCreated),
+            "contact.changed" => Ok(Self::ContactChanged),
             _ => Err(UnrepresentableReason::UnknownEventType),
         }
     }
@@ -103,6 +106,7 @@ mod tests {
             (EventType::MessageDelivered, "message.delivered"),
             (EventType::MessageRead, "message.read"),
             (EventType::ConversationCreated, "conversation.created"),
+            (EventType::ContactChanged, "contact.changed"),
         ] {
             assert_eq!(variant.as_str(), wire);
             assert_eq!(variant.to_string(), wire);

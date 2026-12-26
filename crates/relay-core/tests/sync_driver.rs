@@ -280,6 +280,10 @@ async fn catch_up_live_peer_and_cancel() {
         handle.changes.recv().await.unwrap(),
         ChatChange::MessagesChanged(conversation)
     );
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        ChatChange::ConversationsChanged
+    );
     let stored = relay_storage::Store::open(path.clone(), &[3; 32]).unwrap();
     assert_eq!(stored.cursor().unwrap(), EventSeq(1));
     assert_eq!(
@@ -290,6 +294,27 @@ async fn catch_up_live_peer_and_cancel() {
     incoming_tx
         .send(ServerFrame::Event(Event {
             event_seq: EventSeq(2),
+            event_type: EventType::ContactChanged,
+            conversation_id: conversation,
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(sent.recv().await, Some(EventSeq(2)));
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert!(handle.changes.try_recv().is_err());
+    let stored = relay_storage::Store::open(path.clone(), &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(2));
+    assert_eq!(stored.page(conversation, None, 10).unwrap().len(), 1);
+    drop(stored);
+    incoming_tx
+        .send(ServerFrame::Event(Event {
+            event_seq: EventSeq(3),
             event_type: EventType::MessageNew,
             conversation_id: conversation,
             message_id: Some(live_message.id),
@@ -302,18 +327,18 @@ async fn catch_up_live_peer_and_cancel() {
         tokio::time::timeout(Duration::from_secs(2), sent.recv())
             .await
             .unwrap(),
-        Some(EventSeq(2))
-    );
-    assert_eq!(
-        handle.changes.recv().await.unwrap(),
-        ChatChange::ConversationsChanged
+        Some(EventSeq(3))
     );
     assert_eq!(
         handle.changes.recv().await.unwrap(),
         ChatChange::MessagesChanged(conversation)
     );
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        ChatChange::ConversationsChanged
+    );
     let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
-    assert_eq!(stored.cursor().unwrap(), EventSeq(2));
+    assert_eq!(stored.cursor().unwrap(), EventSeq(3));
     assert_eq!(
         stored.page(conversation, None, 10).unwrap()[0].body,
         b"live"
@@ -1025,6 +1050,7 @@ impl ChatApi for EmptyConversation {
                 last_read_sequence: None,
                 peer_delivered_sequence: None,
                 peer_read_sequence: None,
+                contact_state: None,
                 created_at: "2026-12-09T00:00:00Z".into(),
             }],
             next_cursor: None,
@@ -2137,6 +2163,7 @@ fn test_conversation(n: u8) -> ConversationSummary {
         last_read_sequence: None,
         peer_delivered_sequence: None,
         peer_read_sequence: None,
+        contact_state: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }

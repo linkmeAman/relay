@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,\n                   cc.last_sequence,\n                   own.last_read_sequence,\n                   peer.last_delivered_sequence AS peer_delivered_sequence,\n                   peer.last_read_sequence AS peer_read_sequence,\n                   c.created_at,\n                   COALESCE(latest.created_at, c.created_at) AS \"activity_at!\"\n            FROM conversations c\n            JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1\n            JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1\n            JOIN users u ON u.id = peer.user_id\n            JOIN conversation_counters cc ON cc.conversation_id = c.id\n            LEFT JOIN LATERAL (\n                SELECT created_at FROM messages WHERE conversation_id = c.id\n                ORDER BY sequence_number DESC LIMIT 1\n            ) latest ON true\n            WHERE c.kind = 'direct' AND ($5::uuid IS NULL OR c.id = $5)\n              AND ($3::timestamptz IS NULL OR\n                   (COALESCE(latest.created_at, c.created_at), c.id) <= ($3, $4::uuid))\n            ORDER BY COALESCE(latest.created_at, c.created_at) DESC, c.id DESC\n            LIMIT $2\n        ",
+  "query": "\n            SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,\n                   cc.last_sequence,\n                   own.last_read_sequence,\n                   peer.last_delivered_sequence AS peer_delivered_sequence,\n                   peer.last_read_sequence AS peer_read_sequence,\n                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'block') AS \"blocked_by_me!\",\n                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'ended') AS \"ended_by_me!\",\n                   c.created_at,\n                   COALESCE(latest.created_at, c.created_at) AS \"activity_at!\"\n            FROM conversations c\n            JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1\n            JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1\n            JOIN users u ON u.id = peer.user_id\n            JOIN conversation_counters cc ON cc.conversation_id = c.id\n            LEFT JOIN LATERAL (\n                SELECT created_at FROM messages WHERE conversation_id = c.id\n                ORDER BY sequence_number DESC LIMIT 1\n            ) latest ON true\n            WHERE c.kind = 'direct' AND ($5::uuid IS NULL OR c.id = $5)\n              AND ($3::timestamptz IS NULL OR\n                   (COALESCE(latest.created_at, c.created_at), c.id) <= ($3, $4::uuid))\n            ORDER BY COALESCE(latest.created_at, c.created_at) DESC, c.id DESC\n            LIMIT $2\n        ",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,18 @@
       },
       {
         "ordinal": 7,
+        "name": "blocked_by_me!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "ended_by_me!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +104,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "activity_at!",
         "type_info": "Timestamptz",
         "origin": "Expression"
@@ -115,9 +127,11 @@
       false,
       false,
       false,
+      null,
+      null,
       false,
       null
     ]
   },
-  "hash": "f78be481beef8fa2065da3926da55ecc23abb70c91bef88a5cdb20a173b4d79f"
+  "hash": "9f49494e313d9697b45cf8a647e0ec9814519ef57727827dfd1ecb89d22ca503"
 }

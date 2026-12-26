@@ -37,6 +37,7 @@ fn conversation() -> ConversationSummary {
         last_read_sequence: None,
         peer_delivered_sequence: None,
         peer_read_sequence: None,
+        contact_state: None,
         created_at: "2026-01-01T00:00:00Z".into(),
     }
 }

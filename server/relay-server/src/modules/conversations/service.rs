@@ -347,6 +347,21 @@ where
             next_cursor,
         })
     }
+    async fn summary(
+        &self,
+        caller: UserId,
+        id: ConversationId,
+    ) -> Result<ConversationSummary, ConversationsError> {
+        let svc = &self.conversations;
+        let mut tx = svc.uow.begin().await?;
+        let row = svc
+            .repo
+            .summary(&mut tx, id, caller)
+            .await?
+            .ok_or(ConversationsError::NotFound)?;
+        svc.uow.commit(tx).await?;
+        Ok(row)
+    }
     async fn history(
         &self,
         caller: UserId,
@@ -490,6 +505,8 @@ mod http_service_tests {
                 last_read_sequence: Some(0),
                 peer_delivered_sequence: Some(0),
                 peer_read_sequence: Some(0),
+                blocked_by_me: false,
+                ended_by_me: false,
                 created_at: row.created_at,
                 activity_at: row.created_at,
             }))

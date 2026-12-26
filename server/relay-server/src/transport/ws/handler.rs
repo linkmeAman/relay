@@ -378,6 +378,7 @@ where
 
         let prev_cursor = cursor;
         for ev in page.events {
+            let contact_changed = ev.event_type == SyncEventType::ContactChanged;
             let wire_event = Event {
                 event_seq: ev.event_seq,
                 event_type: match ev.event_type {
@@ -385,11 +386,16 @@ where
                     SyncEventType::MessageDelivered => WireEventType::MessageDelivered,
                     SyncEventType::MessageRead => WireEventType::MessageRead,
                     SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
+                    SyncEventType::ContactChanged => WireEventType::ContactChanged,
                 },
                 conversation_id: ev.conversation_id,
-                message_id: ev.message_id,
-                sequence_number: ev.sequence_number,
-                actor_id: ev.actor_id,
+                message_id: if contact_changed { None } else { ev.message_id },
+                sequence_number: if contact_changed {
+                    None
+                } else {
+                    ev.sequence_number
+                },
+                actor_id: if contact_changed { None } else { ev.actor_id },
             };
             let frame = encode_envelope(FrameType::Event, None, wire_event)?;
             if !self.send_outbound(frame) {
@@ -1455,6 +1461,19 @@ mod tests {
 
         for (raw, wire_event) in [
             (
+                include_str!("../../../../../docs/protocol/fixtures/ws/event_contact_changed.json"),
+                Event {
+                    event_seq: EventSeq(1),
+                    event_type: WireEventType::ContactChanged,
+                    conversation_id: ConversationId(
+                        Uuid::parse_str("019b0000-0000-7000-8000-000000000100").unwrap(),
+                    ),
+                    message_id: None,
+                    sequence_number: None,
+                    actor_id: None,
+                },
+            ),
+            (
                 include_str!(
                     "../../../../../docs/protocol/fixtures/ws/event_message_delivered.json"
                 ),
@@ -1795,6 +1814,56 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(h.out_rx.try_recv().is_err());
 
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn contact_changed_reaches_owner_between_events_as_pointer() {
+        let mut h = Harness::start();
+        h.sync
+            .push_event(msg_event(h.identity.user_id, 1, 10, 101, 1));
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(2),
+            event_type: SyncEventType::ContactChanged,
+            conversation_id: ConversationId(Uuid::from_u128(10)),
+            message_id: Some(MessageId(Uuid::from_u128(100))),
+            sequence_number: Some(SequenceNumber(99)),
+            actor_id: Some(h.identity.user_id),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        h.sync
+            .push_event(msg_event(h.identity.user_id, 3, 10, 102, 2));
+        let request_id = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": request_id,
+            "payload": {"cursor": 0}
+        }))
+        .await;
+        for (seq, kind) in [
+            (1, "message.new"),
+            (2, "contact.changed"),
+            (3, "message.new"),
+        ] {
+            let frame = h.recv_json().await;
+            assert_eq!(frame["type"], "event");
+            assert_eq!(frame["payload"]["event_seq"], seq);
+            assert_eq!(frame["payload"]["event_type"], kind);
+            if seq == 2 {
+                assert_eq!(
+                    frame["payload"]["conversation_id"],
+                    Uuid::from_u128(10).to_string()
+                );
+                assert!(frame["payload"].get("message_id").is_none());
+                assert!(frame["payload"].get("sequence_number").is_none());
+                assert!(frame["payload"].get("actor_id").is_none());
+            }
+        }
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["request_id"], request_id.to_string());
         h.shutdown().await;
     }
 

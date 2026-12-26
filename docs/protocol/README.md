@@ -194,3 +194,11 @@ either bound; a new invocation is the explicit retry. No wire format changes.
   `None` is omitted on serialization, so existing wire bytes stay identical. See
   [receipt-writers-rollout.md](../runbooks/receipt-writers-rollout.md) for
   deployment prerequisites.
+
+## Contact state and changes (ADR-063)
+
+`GET /v1/conversations/{id}` returns `{ "conversation": <summary> }` to a member; unknown conversations and non-members both receive `404 not_found`. Authentication and malformed IDs follow the history route.
+
+A capable server includes `contact_state` in each direct conversation summary. `blocked_by_me` and `ended_by_me` describe only the caller's stops; `can_block` says whether new blocks are available. When the object is absent, the server is older: show no controls and never overwrite stored state.
+
+The owner-only `contact.changed` event points to the conversation and carries no reason; the other person receives nothing. An app fetches the summary after receiving it. Older apps ignore the event.
