@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! End-to-end proof that the SEC-001 redaction layer strips secrets from JSON logs.
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::sync::{Arc, Mutex};
 
 use pasetors::{
@@ -44,10 +47,7 @@ use relay_server::{
 };
 
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -94,16 +94,7 @@ async fn insert_user(pool: &PgPool, handle: &str) -> UserId {
 
 #[tokio::test]
 async fn telemetry_redaction_end_to_end() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

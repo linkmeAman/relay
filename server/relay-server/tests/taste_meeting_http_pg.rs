@@ -2,6 +2,9 @@
 //! Pictures, introductions, replies and reports over HTTP, and the clean-up job
 //! (`ADR-064`, `ADR-065`, `ADR-066`, `ADR-069`; `TST-018`, `TST-020`).
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 #[path = "common/taste_meeting.rs"]
 mod taste_meeting;
@@ -50,10 +53,7 @@ use relay_server::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use taste_meeting::{card, introduce, member};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -78,7 +78,7 @@ impl EmailSender for UnusedEmail {
 type Auth = AuthService<PgAuthPorts<UnusedEmail, RegistryKicker>>;
 
 struct World {
-    _container: ContainerAsync<Postgres>,
+    _container: database::Guard,
     pool: PgPool,
     matching_pool: PgPool,
     keys: TokenKeyring,
@@ -90,16 +90,7 @@ struct World {
 
 impl World {
     async fn start() -> Self {
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            container.get_host().await.unwrap(),
-            container.get_host_port_ipv4(5432).await.unwrap()
-        );
+        let (container, url) = database::start().await;
         let config =
             DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
         let pool = postgres::connect_pool(&config).await.unwrap();

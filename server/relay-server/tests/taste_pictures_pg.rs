@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "common/database.rs"]
+mod database;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,10 +31,7 @@ use relay_server::{
     },
 };
 use sha2::{Digest, Sha256};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -97,21 +97,8 @@ fn card_json(
     })
 }
 
-async fn start_postgres() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
-    String,
-    sqlx::PgPool,
-) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+async fn start_postgres() -> (database::Guard, String, sqlx::PgPool) {
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -435,7 +422,7 @@ async fn import_pictures_swaps_withdrawals_answered_guards_and_cli() {
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 871234 AND NOT granted)").fetch_one(&pool).await.unwrap();
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND objid = 871234 AND NOT granted)").fetch_one(&pool).await.unwrap();
             if waiting { break; }
             tokio::task::yield_now().await;
         }
@@ -446,7 +433,7 @@ async fn import_pictures_swaps_withdrawals_answered_guards_and_cli() {
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'taste_cards'::regclass AND mode = 'ShareRowExclusiveLock' AND NOT granted) /* second import */").fetch_one(&pool).await.unwrap();
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE relation = 'taste_cards'::regclass AND mode = 'ShareRowExclusiveLock' AND NOT granted) /* second import */").fetch_one(&pool).await.unwrap();
             if waiting { break; }
             tokio::task::yield_now().await;
         }
@@ -500,7 +487,7 @@ async fn import_pictures_swaps_withdrawals_answered_guards_and_cli() {
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'taste_cards'::regclass AND mode = 'ShareRowExclusiveLock' AND NOT granted)").fetch_one(&pool).await.unwrap();
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE relation = 'taste_cards'::regclass AND mode = 'ShareRowExclusiveLock' AND NOT granted)").fetch_one(&pool).await.unwrap();
             if waiting { break; }
             tokio::task::yield_now().await;
         }

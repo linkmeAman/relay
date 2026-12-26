@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use relay_server::transport::http;
 
 use std::time::Duration;
@@ -56,22 +59,8 @@ async fn readiness_status(pool: sqlx::PgPool) -> String {
 
 #[tokio::test]
 async fn readiness_accepts_postgres() {
-    use testcontainers_modules::{
-        postgres::Postgres,
-        testcontainers::{ImageExt, runners::AsyncRunner},
-    };
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let pool = sqlx::PgPool::connect(&format!(
-        "postgres://postgres:postgres@{host}:{port}/postgres"
-    ))
-    .await
-    .unwrap();
+    let (_container, url) = database::start().await;
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
     let response = readiness_status(pool).await;
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
 }
@@ -118,10 +107,7 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
             ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
         },
     };
-    use testcontainers_modules::{
-        postgres::Postgres,
-        testcontainers::{ImageExt, runners::AsyncRunner},
-    };
+
     use time::OffsetDateTime;
     use tokio::sync::Notify;
     use tokio_tungstenite::{
@@ -148,16 +134,7 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
         response
     }
 
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

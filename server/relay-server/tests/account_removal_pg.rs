@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use relay_domain::UserId;
@@ -10,24 +13,12 @@ use relay_server::{
     modules::deletion::remove_events_in,
 };
 use sqlx::Row;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 #[tokio::test]
 async fn event_removal_is_bounded_repeatable_and_isolated() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -125,16 +116,7 @@ async fn access_removal_refuses_live_and_claimed_accounts_and_is_repeatable() {
     };
     use time::{Duration, OffsetDateTime};
 
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -324,16 +306,7 @@ async fn full_removal_preserves_the_peer() {
         modules::deletion::{ChatCleanupService, Remaining, nothing_left, remove_access_in},
     };
     use time::{Duration, OffsetDateTime};
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -563,16 +536,7 @@ async fn full_removal_preserves_the_peer() {
 #[tokio::test]
 async fn outbox_claim_and_removal_complete_in_either_order() {
     use relay_server::infrastructure::{outbox::OutboxStore, postgres::outbox::PgOutboxStore};
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

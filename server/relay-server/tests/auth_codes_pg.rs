@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use std::{
@@ -40,10 +43,7 @@ use relay_server::{
     transport::http::{self, state::AppState},
 };
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::JoinSet,
@@ -116,15 +116,8 @@ impl SessionKicker for RecordingKicker {
     }
 }
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, db_url) = database::start().await;
     let config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),
         _ => None,
@@ -929,7 +922,7 @@ async fn code_window_suppression_avoids_user_lock_and_eligible_races_recheck_pg(
         // Both must pass the first window read before either can obtain the user lock.
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let waiters: i64 = sqlx::query_scalar("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()")
+                let waiters: i64 = sqlx::query_scalar("SELECT count(DISTINCT pid) FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE NOT granted AND pid <> pg_backend_pid()")
                     .fetch_one(&pool).await.unwrap();
                 if waiters >= 2 { break; }
                 tokio::task::yield_now().await;

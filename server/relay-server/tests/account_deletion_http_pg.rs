@@ -3,6 +3,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/contact_stops.rs"]
 mod common_stops;
+#[path = "common/database.rs"]
+mod database;
 
 use common_stops::Fixture;
 use futures_util::{SinkExt, StreamExt};

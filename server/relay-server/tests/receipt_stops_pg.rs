@@ -3,6 +3,9 @@
 //! Every wait is a barrier seen in `pg_locks`. PostgreSQL ends a deadlock with an error, so
 //! unwrapping each result also proves that there was none.
 
+#[path = "common/database.rs"]
+mod database;
+
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
@@ -42,10 +45,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -63,10 +63,10 @@ const TRIGGERS: &str = "
 
 /// The waiter of a row lock queues on the row itself, which names the table.
 const WAITS_FOR_ROW: &str = "SELECT EXISTS (
-    SELECT 1 FROM pg_locks waiting JOIN pg_locks queued USING (pid)
+    SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) waiting JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) queued USING (pid)
     WHERE waiting.locktype = 'transactionid' AND NOT waiting.granted
       AND queued.locktype = 'tuple' AND queued.granted AND queued.relation = $1::text::regclass)";
-const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
 #[derive(Clone, Copy)]
 struct Person(UserId, DeviceId);
@@ -93,17 +93,8 @@ struct World {
 }
 
 impl World {
-    async fn start() -> (ContainerAsync<Postgres>, Self) {
-        let c = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            c.get_host().await.unwrap(),
-            c.get_host_port_ipv4(5432).await.unwrap()
-        );
+    async fn start() -> (database::Guard, Self) {
+        let (c, url) = database::start().await;
         let cfg =
             DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
         let pool = postgres::connect_pool(&cfg).await.unwrap();
@@ -519,7 +510,7 @@ async fn summary_snapshot_cannot_mix_a_new_stop_with_new_positions() {
     sqlx::query("UPDATE conversation_members SET last_delivered_sequence = 5, last_read_sequence = 4 WHERE conversation_id = $1 AND user_id = $2")
         .bind(chat.0).bind(a.0.0).execute(&mut *tx).await.unwrap();
     let reading = spawn!(world, w => summary(&w, chat, b));
-    world.until("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'relation' AND relation = $1::text::regclass AND NOT granted)", "conversation_members").await;
+    world.until("SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'relation' AND relation = $1::text::regclass AND NOT granted)", "conversation_members").await;
     tx.commit().await.unwrap();
     assert_eq!(done(reading).await, (3, 2, 0));
 }

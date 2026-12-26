@@ -3,6 +3,9 @@
 //! PostgreSQL, real sockets and the real outbox publisher (`BE-023`..`BE-026`, `PRO-040`,
 //! `SEC-001`, `SEC-011`, `SEC-014`, `SEC-015`, `SEC-037`, `TST-004`, `TST-009`).
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use std::{
@@ -65,10 +68,7 @@ use relay_server::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_tungstenite::{
@@ -88,15 +88,8 @@ impl EmailSender for UnusedEmail {
     }
 }
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, db_url) = database::start().await;
     let config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),
         _ => None,
@@ -395,7 +388,7 @@ async fn wait_for_tx_ended(pool: &PgPool, backend_pid: i32, initial_xact_start: 
             let row: Option<(Option<OffsetDateTime>,)> = sqlx::query_as(
                 "SELECT xact_start
                  FROM pg_stat_activity
-                 WHERE pid = $1",
+                 WHERE pid = $1 AND datname = current_database()",
             )
             .bind(backend_pid)
             .fetch_optional(pool)

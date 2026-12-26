@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -13,10 +16,7 @@ use relay_server::{
     },
 };
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 fn profile() -> Profile {
@@ -31,16 +31,7 @@ fn profile() -> Profile {
 
 #[tokio::test]
 async fn membership_periods_refusals_and_generations() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -648,16 +639,7 @@ async fn wait_for_row(pool: &sqlx::PgPool) {
 
 #[tokio::test]
 async fn validation_and_serialized_account_changes() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

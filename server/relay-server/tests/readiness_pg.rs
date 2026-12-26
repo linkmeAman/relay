@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{
     net::SocketAddr,
     sync::{
@@ -27,10 +30,6 @@ use relay_server::{
     },
 };
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -49,21 +48,10 @@ impl EmailSender for UnusedEmail {
     }
 }
 
-async fn start_postgres() -> (ContainerAsync<Postgres>, String, u16) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap().to_string();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    (container, host, port)
-}
-
-async fn connect_and_migrate(host: &str, port: u16) -> (DatabaseConfig, PgPool) {
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn connect_and_migrate(url: &str) -> (DatabaseConfig, PgPool) {
     let config =
-        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.to_owned()))
+            .unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
     postgres::run_migrations(&pool).await.unwrap();
     (config, pool)
@@ -353,8 +341,8 @@ async fn proxy_pg_connection(
 
 #[tokio::test]
 async fn repeated_timed_out_readiness_probes_do_not_exhaust_pool() {
-    let (_container, host, port) = start_postgres().await;
-    let (config, pool) = connect_and_migrate(&host, port).await;
+    let (_container, url) = database::start().await;
+    let (config, pool) = connect_and_migrate(&url).await;
     let (addr, token, server) = spawn_readiness_server(pool.clone());
 
     let initial = tokio::time::timeout(WATCHDOG_TIMEOUT, get(addr, "/readyz"))
@@ -409,9 +397,13 @@ async fn repeated_timed_out_readiness_probes_do_not_exhaust_pool() {
 
 #[tokio::test]
 async fn repeated_in_flight_readiness_query_cancellations_do_not_exhaust_pool() {
-    let (_container, host, port) = start_postgres().await;
-    let proxy = PgQueryStallProxy::start(host, port).await;
-    let (config, pool) = connect_and_migrate(&proxy.addr.ip().to_string(), proxy.addr.port()).await;
+    let (_container, url) = database::start().await;
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let proxy = PgQueryStallProxy::start(options.get_host().to_owned(), options.get_port()).await;
+    let (credentials, _) = url.rsplit_once('@').unwrap();
+    let (_, database) = url.rsplit_once('/').unwrap();
+    let proxy_url = format!("{credentials}@{}/{database}", proxy.addr);
+    let (config, pool) = connect_and_migrate(&proxy_url).await;
     let (addr, token, server) = spawn_readiness_server(pool.clone());
 
     let initial = tokio::time::timeout(WATCHDOG_TIMEOUT, get(addr, "/readyz"))

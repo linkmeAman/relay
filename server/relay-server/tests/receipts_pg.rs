@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use std::{
@@ -44,33 +47,23 @@ use relay_server::{
     },
 };
 use sqlx::{PgPool, migrate::Migrator};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::{
     sync::{Barrier, watch},
     task::JoinHandle,
 };
 use uuid::Uuid;
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let pool = connect_container(&container).await;
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, db_url) = database::start().await;
+    let pool = connect_container(&db_url).await;
     postgres::run_migrations(&pool).await.unwrap();
     (container, pool)
 }
 
-async fn connect_container(container: &ContainerAsync<Postgres>) -> PgPool {
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn connect_container(db_url: &str) -> PgPool {
     let config = DatabaseConfig::from_env(|key| match key {
-        "RELAY_DATABASE_URL" => Some(db_url.clone()),
+        "RELAY_DATABASE_URL" => Some(db_url.to_owned()),
         _ => None,
     })
     .unwrap();
@@ -655,12 +648,8 @@ async fn pruning_races_inside_window_past_cursor_and_with_zero_candidates() {
 
 #[tokio::test]
 async fn upgrade_baseline_repeated_lower_two_devices_revoked_and_several_senders() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let pool = connect_container(&container).await;
+    let (_container, db_url) = database::start().await;
+    let pool = connect_container(&db_url).await;
 
     // 1. Apply migrations through 0006 (N-1 schema), seed historical chats, then apply 0007.
     let mut migrator = Migrator::new(std::path::Path::new("migrations"))
@@ -1985,7 +1974,7 @@ async fn wait_for_row_waiters(pool: &PgPool, table: &str, count: i64) {
         loop {
             let waiting: i64 = sqlx::query_scalar(
                 "SELECT COUNT(DISTINCT l.pid)
-                 FROM pg_locks l
+                 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) l
                  JOIN pg_stat_activity a ON a.pid = l.pid AND a.wait_event_type = 'Lock'
                  WHERE l.locktype = 'tuple' AND l.relation = $1::text::regclass",
             )

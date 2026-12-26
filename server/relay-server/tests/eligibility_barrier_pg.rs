@@ -3,6 +3,9 @@
 //! Every wait is a barrier seen in `pg_locks`. PostgreSQL ends a deadlock with an error, so
 //! unwrapping each result also proves that there was none.
 
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{
     ClientMessageId, ConversationId, DeviceId, EventSeq, SequenceNumber, UserId, UuidV7Generator,
 };
@@ -24,10 +27,7 @@ use relay_server::{
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{future::Future, sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -39,10 +39,10 @@ const TRIGGERS: &str = "
     CREATE TRIGGER pause AFTER INSERT OR DELETE ON contact_stops
         FOR EACH ROW EXECUTE FUNCTION pause(771);";
 
-const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
 /// Pair locks carry the namespace 0x524c in their high bits; `$1` is whether the lock is held.
-const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21068 AND granted = $1::text::boolean)";
 
 #[derive(Clone, Copy)]
@@ -64,17 +64,8 @@ struct World {
 }
 
 impl World {
-    async fn start() -> (ContainerAsync<Postgres>, Self) {
-        let c = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            c.get_host().await.unwrap(),
-            c.get_host_port_ipv4(5432).await.unwrap()
-        );
+    async fn start() -> (database::Guard, Self) {
+        let (c, url) = database::start().await;
         let cfg =
             DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
         let pool = postgres::connect_pool(&cfg).await.unwrap();
@@ -234,7 +225,7 @@ macro_rules! spawn {
 }
 
 // The namespace distinguishes these waits from pair and test-trigger advisory locks.
-const BARRIER_WAIT: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const BARRIER_WAIT: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21069 AND NOT granted AND mode = $1::text)";
 
 async fn round(pool: PgPool) {
@@ -298,7 +289,7 @@ async fn stop_blocks_round_but_not_another_stop() {
     world.until(PAUSED, STOP_WRITTEN).await;
     // The second stop reaches the same trigger while the first still owns its locks.
     let second = spawn!(world, w => w.create(c, d));
-    world.until("SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint", STOP_WRITTEN).await;
+    world.until("SELECT count(*) >= 2 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint", STOP_WRITTEN).await;
     let saving = tokio::spawn(round(world.pool.clone()));
     world.until(BARRIER_WAIT, "ExclusiveLock").await;
     pause.commit().await.unwrap();

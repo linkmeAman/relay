@@ -5,6 +5,9 @@
 //! accepted. Browser/WebView clients are future desktop work (ADR-017), so the
 //! single-use ticket path is not exercised here.
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{net::SocketAddr, sync::Arc};
 
 use futures_util::{SinkExt, StreamExt};
@@ -46,10 +49,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -173,20 +173,11 @@ struct Harness {
     ws_url: String,
     alice_token: String,
     shutdown: CancellationToken,
-    _container: testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
+    _container: database::Guard,
 }
 
 async fn harness() -> Harness {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

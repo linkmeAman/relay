@@ -5,6 +5,9 @@
 //! `session_revocation_control_pg.rs` and `ws/upgrade/tests/refresh_tests.rs`.
 //! The server has no Redis code yet to cover.
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use std::{
@@ -66,10 +69,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::{
@@ -194,16 +194,7 @@ async fn recv_of_type(
 
 #[tokio::test]
 async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_auth() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();
@@ -611,16 +602,7 @@ async fn commit_event(pool: &PgPool, user: UserId, conversation_id: Option<Conve
 /// next hello.
 #[tokio::test]
 async fn unrepresentable_event_resets_catch_up_and_live_delivery_until_the_next_hello() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();
@@ -754,16 +736,7 @@ impl SafetyPollMetrics for PollMetrics {
 
 #[tokio::test]
 async fn safety_poll_pg_recovers_dropped_wakes_for_each_device() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -989,16 +962,7 @@ async fn recv_raw_text(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpSt
 
 #[tokio::test]
 async fn refused_send_error_frames_are_byte_identical_across_causes() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

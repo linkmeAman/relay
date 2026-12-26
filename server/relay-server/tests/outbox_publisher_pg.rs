@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used)]
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{EventSeq, UserId};
 use relay_server::{
     config::DatabaseConfig,
@@ -14,22 +17,12 @@ use relay_server::{
     },
 };
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn drains_written_rows_and_wakes_latest_head() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -79,14 +72,7 @@ async fn drains_written_rows_and_wakes_latest_head() {
 #[tokio::test]
 async fn purge_is_bounded_idempotent_and_keeps_dead_rows() {
     use relay_server::infrastructure::outbox::OutboxStore;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -123,14 +109,7 @@ async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_co
         }
     }
 
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -283,14 +262,7 @@ async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_co
 #[tokio::test]
 async fn lag_tracks_oldest_pending_row_and_clamps_future() {
     use relay_server::infrastructure::outbox::OutboxStore;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use common::races::{deadlock_count, wait_for_wait_event_count};
@@ -22,10 +25,7 @@ use relay_server::{
     },
 };
 use sqlx::{PgPool, Row};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -51,19 +51,12 @@ fn password(s: &str) -> Password {
 }
 
 async fn setup() -> (
-    ContainerAsync<Postgres>,
+    database::Guard,
     PgPool,
     Auth,
     relay_server::modules::auth::LoginResult,
 ) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

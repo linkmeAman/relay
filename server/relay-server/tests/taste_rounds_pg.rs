@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Reserving, computing and saving a Memes round, and its command (`ADR-065`, `ADR-069`).
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{UserId, UuidV7Generator};
 use relay_server::{
     config::{DatabaseConfig, MatchingAccess},
@@ -17,17 +20,14 @@ use relay_server::{
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 type Repo = PgRoundRepository<UuidV7Generator>;
 
 /// People 1 to `people` like cards 1 to `cards`, may all meet, and are the owner's accounts.
 struct World {
-    _container: ContainerAsync<Postgres>,
+    _container: database::Guard,
     url: String,
     pool: PgPool,
     repo: Arc<Repo>,
@@ -67,16 +67,7 @@ impl RoundRandom for FixedRandom {
 
 impl World {
     async fn start(people: u128, cards: i32) -> Self {
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            container.get_host().await.unwrap(),
-            container.get_host_port_ipv4(5432).await.unwrap()
-        );
+        let (container, url) = database::start().await;
         let config =
             DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone()))
                 .unwrap();
@@ -171,7 +162,7 @@ impl World {
 
     async fn until_barrier(&self, mode: &str, granted: bool) {
         tokio::time::timeout(Duration::from_secs(30), async {
-            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21069 AND mode = $1 AND granted = $2)")
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21069 AND mode = $1 AND granted = $2)")
                 .bind(mode)
                 .bind(granted)
                 .fetch_one(&self.pool)

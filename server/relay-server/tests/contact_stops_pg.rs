@@ -3,6 +3,9 @@
 //! Every wait is a barrier seen in `pg_locks`. PostgreSQL ends a deadlock with an error, so
 //! unwrapping each result also proves that there was none.
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use relay_domain::{
@@ -28,10 +31,7 @@ use relay_server::{
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use std::{future::Future, sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -49,13 +49,13 @@ const TRIGGERS: &str = "
 
 /// The waiter of a row lock queues on the row itself, which names the table.
 const WAITS_FOR_ROW: &str = "SELECT EXISTS (
-    SELECT 1 FROM pg_locks waiting JOIN pg_locks queued USING (pid)
+    SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) waiting JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) queued USING (pid)
     WHERE waiting.locktype = 'transactionid' AND NOT waiting.granted
       AND queued.locktype = 'tuple' AND queued.granted AND queued.relation = $1::text::regclass)";
-const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
 /// Pair locks carry the namespace 0x524c in their high bits; `$1` is whether the lock is held.
-const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21068 AND granted = $1::text::boolean)";
 
 #[derive(Clone, Copy)]
@@ -83,17 +83,8 @@ struct World {
 }
 
 impl World {
-    async fn start() -> (ContainerAsync<Postgres>, Self) {
-        let c = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            c.get_host().await.unwrap(),
-            c.get_host_port_ipv4(5432).await.unwrap()
-        );
+    async fn start() -> (database::Guard, Self) {
+        let (c, url) = database::start().await;
         let cfg =
             DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
         let pool = postgres::connect_pool(&cfg).await.unwrap();

@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{UserId, UuidV7Generator};
 use relay_protocol::taste::{NoIntroduction, Reply};
 use relay_server::{
@@ -17,10 +20,7 @@ use relay_server::{
     },
 };
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 type Service = IntroductionService<
@@ -34,23 +34,14 @@ type Service = IntroductionService<
 >;
 
 async fn setup() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
+    database::Guard,
     sqlx::PgPool,
     [UserId; 2],
     [Uuid; 2],
     Uuid,
     Arc<Service>,
 ) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -99,7 +90,7 @@ async fn setup() -> (
 async fn wait_for_pair_lock(pool: &sqlx::PgPool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21068 AND NOT granted)").fetch_one(pool).await.unwrap();
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21068 AND NOT granted)").fetch_one(pool).await.unwrap();
             if waiting { break; }
             tokio::task::yield_now().await;
         }

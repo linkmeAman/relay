@@ -1,26 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use relay_server::{config::DatabaseConfig, infrastructure::postgres};
 use serde_json::{Value, json};
 use sqlx::Row;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 #[tokio::test]
 async fn identity_migration_schema_constraints_and_idempotency() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, db_url) = database::start().await;
 
     let db_config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),
@@ -401,18 +394,8 @@ async fn identity_migration_schema_constraints_and_idempotency() {
     pool.close().await;
 }
 
-async fn start_postgres() -> (
-    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
-    sqlx::PgPool,
-) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn start_postgres() -> (database::Guard, sqlx::PgPool) {
+    let (container, db_url) = database::start().await;
     let db_config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),
         _ => None,
@@ -757,14 +740,7 @@ async fn outbox_dead_index_migration_applies_fresh_and_from_0004() {
 
 #[tokio::test]
 async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, db_url) = database::start().await;
 
     let bin = env!("CARGO_BIN_EXE_relay-server");
     let output = std::process::Command::new(bin)
