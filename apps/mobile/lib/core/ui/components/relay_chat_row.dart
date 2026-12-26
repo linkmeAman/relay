@@ -34,6 +34,7 @@ class RelayChatRow extends StatelessWidget {
   const RelayChatRow({
     super.key,
     required this.handle,
+    this.peerDeleted = false,
     required this.title,
     this.preview,
     this.previewKind = RelayPreviewKind.none,
@@ -46,6 +47,7 @@ class RelayChatRow extends StatelessWidget {
   });
 
   final String handle;
+  final bool peerDeleted;
   final String title;
   final String? preview;
   final RelayPreviewKind previewKind;
@@ -89,7 +91,10 @@ class RelayChatRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                RelayAvatar(handle: handle, size: RelayAvatarSize.xl),
+                RelayAvatar(
+                  handle: peerDeleted ? null : handle,
+                  size: RelayAvatarSize.xl,
+                ),
                 const SizedBox(width: RelaySpacing.md),
                 Expanded(
                   child: Column(

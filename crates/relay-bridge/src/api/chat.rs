@@ -23,6 +23,8 @@ pub struct ChatSummary {
     pub contact_state: Option<ChatContactState>,
     /// The other participant's verified handle.
     pub peer_handle: String,
+    /// Whether the peer account was deleted.
+    pub peer_deleted: bool,
     /// Server sequence number of the newest confirmed message.
     pub last_sequence: u64,
     /// Sort key for the chat list: local time of the newest activity.
@@ -87,6 +89,7 @@ impl From<ConversationOverview> for ChatSummary {
                 can_block: state.can_block,
             }),
             peer_handle: row.peer_handle,
+            peer_deleted: row.peer_deleted,
             last_sequence: row.last_sequence.0,
             last_activity: row.last_activity,
             created_at: row.created_at,
@@ -846,6 +849,10 @@ mod tests {
         undated.conversation.created_at = None;
         assert_eq!(ChatSummary::from(undated).created_at, None);
         assert_eq!(dto.unread_count, 3);
+        assert!(!dto.peer_deleted);
+        let mut deleted = overview.clone();
+        deleted.conversation.peer_deleted = true;
+        assert!(ChatSummary::from(deleted).peer_deleted);
         for (kind, state, kind_name, state_name) in [
             (PreviewKind::None, PreviewState::None, "none", "none"),
             (PreviewKind::Own, PreviewState::Pending, "self", "pending"),

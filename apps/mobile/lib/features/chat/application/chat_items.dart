@@ -14,6 +14,7 @@ class ConversationItem {
     required this.id,
     this.peerUserId = '',
     required this.peerHandle,
+    this.peerDeleted = false,
     required this.lastActivityAt,
     this.startedAt,
     this.lastMessagePreview,
@@ -30,6 +31,7 @@ class ConversationItem {
       id: summary.id,
       peerUserId: summary.peerUserId,
       peerHandle: summary.peerHandle,
+      peerDeleted: summary.peerDeleted,
       lastActivityAt: summary.lastActivityAt,
       startedAt: summary.startedAt,
       lastMessagePreview: summary.lastMessagePreview,
@@ -55,6 +57,7 @@ class ConversationItem {
   final String id;
   final String peerUserId;
   final String peerHandle;
+  final bool peerDeleted;
   final DateTime lastActivityAt;
 
   /// When the chat was created, in UTC; null when unknown.
@@ -81,6 +84,7 @@ class ConversationItem {
       other.id == id &&
       other.peerUserId == peerUserId &&
       other.peerHandle == peerHandle &&
+      other.peerDeleted == peerDeleted &&
       other.lastActivityAt == lastActivityAt &&
       other.startedAt == startedAt &&
       other.lastMessagePreview == lastMessagePreview &&
@@ -96,6 +100,7 @@ class ConversationItem {
     id,
     peerUserId,
     peerHandle,
+    peerDeleted,
     lastActivityAt,
     startedAt,
     lastMessagePreview,

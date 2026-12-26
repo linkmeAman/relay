@@ -4,14 +4,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_avatar.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/core/ui/components/relay_status_icon.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
@@ -31,6 +34,7 @@ Future<void> pumpChats(
   VoidCallback? onSignOut,
   TextScaler textScaler = TextScaler.noScaling,
   bool alwaysUse24HourFormat = false,
+  ThemeData? theme,
 }) async {
   await tester.pumpWidget(
     relayTestApp(
@@ -38,12 +42,127 @@ Future<void> pumpChats(
       overrides: overrides(repository),
       textScaler: textScaler,
       alwaysUse24HourFormat: alwaysUse24HourFormat,
+      theme: theme,
     ),
   );
   await tester.pumpAndSettle();
 }
 
 void main() {
+  // Some tests format a time before the app has loaded the date formats.
+  setUpAll(() => initializeDateFormatting('en'));
+
+  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+    testWidgets(
+      'deleted_message_semantics preview at 200% in ${theme.brightness}',
+      (tester) async {
+        final repository = FakeChatRepository()
+          ..conversations = [
+            conversation(
+              peerHandle: 'hidden',
+              peerDeleted: true,
+              preview: null,
+              kind: PreviewKind.parked,
+              unread: 1,
+            ),
+          ];
+        await pumpChats(
+          tester,
+          repository,
+          textScaler: doubleTextScaler,
+          theme: theme,
+        );
+        expect(find.text('Message deleted'), findsOneWidget);
+        expect(find.textContaining('hidden'), findsNothing);
+        final row = tester.widget<RelayChatRow>(find.byType(RelayChatRow));
+        expect(row.semanticsLabel, contains('Message deleted'));
+        expect(row.semanticsLabel, contains('1 unread message'));
+        expect(row.semanticsLabel, isNot(contains('hidden')));
+        expect(row.onLongPress, isNull);
+        final avatar = find.descendant(
+          of: find.byType(RelayChatRow),
+          matching: find.byType(RelayAvatar),
+        );
+        expect(tester.widget<RelayAvatar>(avatar).handle, isNull);
+      },
+    );
+  }
+
+  testWidgets('deleted_peer_menu keeps the open sheet for the old username', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository();
+    await pumpChats(tester, repository);
+    await tester.longPress(find.byType(RelayChatRow));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy username'), findsOneWidget);
+
+    repository.setConversations([
+      conversation(peerHandle: 'hidden', peerDeleted: true),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy username'), findsOneWidget);
+    expect(find.text('@alice'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Deleted user'), findsOneWidget);
+    expect(find.textContaining('hidden'), findsNothing);
+    expect(
+      tester.widget<RelayChatRow>(find.byType(RelayChatRow)).onLongPress,
+      isNull,
+    );
+  });
+
+  testWidgets('deleted_chat_list and stale_ui_after_event', (tester) async {
+    final repository = FakeChatRepository();
+    await pumpChats(tester, repository);
+    repository.setConversations([
+      conversation(
+        peerHandle: 'hidden',
+        peerDeleted: true,
+        preview: null,
+        kind: PreviewKind.parked,
+        unread: 2,
+      ),
+      conversation(
+        id: 'c-2',
+        peerHandle: 'hidden2',
+        peerDeleted: true,
+        preview: 'hello',
+        kind: PreviewKind.self,
+      ),
+      conversation(
+        id: 'c-3',
+        peerHandle: 'hidden3',
+        peerDeleted: true,
+        state: PreviewState.failed,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Deleted user'), findsNWidgets(3));
+    expect(find.text('Message deleted'), findsOneWidget);
+    expect(find.text('Not sent'), findsOneWidget);
+    expect(find.textContaining('hidden'), findsNothing);
+    final row = tester.widget<RelayChatRow>(find.byType(RelayChatRow).first);
+    expect(row.semanticsLabel, contains('Deleted user'));
+    expect(row.semanticsLabel, contains('2 unread messages'));
+    expect(row.semanticsLabel, contains('Message deleted'));
+    expect(row.onLongPress, isNull);
+    final rows = {
+      for (final item in tester.widgetList<RelayChatRow>(
+        find.byType(RelayChatRow),
+      ))
+        item.handle: item,
+    };
+    expect(rows['hidden2']!.semanticsLabel, contains('You: hello'));
+    expect(rows['hidden3']!.semanticsLabel, contains('Not sent'));
+    for (final item in rows.values) {
+      expect(item.semanticsLabel, contains('Deleted user'));
+      expect(item.semanticsLabel, isNot(contains(item.handle)));
+      expect(item.onLongPress, isNull);
+    }
+  });
+
   // Ported unchanged.
   testWidgets('chats show the unavailable state before the engine is wired', (
     tester,
@@ -216,7 +335,7 @@ void main() {
     expect(find.text('Not sent'), findsOneWidget);
     expect(find.text('never left'), findsNothing);
     expect(find.text('You: never left'), findsNothing);
-    expect(find.text('Message removed'), findsOneWidget);
+    expect(find.text('Message deleted'), findsOneWidget);
     expect(find.text('No messages yet'), findsOneWidget);
   });
 

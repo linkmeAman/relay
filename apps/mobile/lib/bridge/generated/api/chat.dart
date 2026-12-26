@@ -259,6 +259,8 @@ final String peerUserId;
 final ChatContactState? contactState;
 /// The other participant's verified handle.
 final String peerHandle;
+/// Whether the peer account was deleted.
+final bool peerDeleted;
 /// Server sequence number of the newest confirmed message.
 final BigInt lastSequence;
 /// Sort key for the chat list: local time of the newest activity.
@@ -284,14 +286,14 @@ final BigInt peerReadSequence;
 /// when the row shows it in place of `last_message_preview` (ADR-061).
 final String? draftPreview;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,this.contactState ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,this.contactState ,required this.peerHandle ,required this.peerDeleted ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^contactState.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^contactState.hashCode^peerHandle.hashCode^peerDeleted.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
 
 
 
@@ -300,7 +302,7 @@ final String? draftPreview;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& contactState == other.contactState&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
+                && id == other.id&& peerUserId == other.peerUserId&& contactState == other.contactState&& peerHandle == other.peerHandle&& peerDeleted == other.peerDeleted&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
 
             }
 

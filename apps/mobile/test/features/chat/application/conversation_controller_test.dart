@@ -4,7 +4,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/chat/application/chat_items.dart';
+import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/application/timeline_builder.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
@@ -86,6 +86,52 @@ void main() {
       ..messages = {
         'c-1': [peer(4), peer(3), peer(2), peer(1)],
       };
+  });
+
+  test(
+    'a new summary of the same peer does not notify peer listeners',
+    () async {
+      final providers = ProviderContainer(
+        overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(providers.dispose);
+      var notifications = 0;
+      final peer = providers.listen(chatPeerProvider('c-1'), (_, _) {
+        notifications += 1;
+      });
+      addTearDown(peer.close);
+      await pumpEventQueue();
+      final before = notifications;
+      repository.setConversations([conversation(lastRead: 3, unread: 1)]);
+      await pumpEventQueue();
+      expect(peer.read().value?.handle, 'alice');
+      expect(notifications, before);
+      repository.setConversations([conversation(peerDeleted: true)]);
+      await pumpEventQueue();
+      expect(peer.read().value?.deleted, isTrue);
+      expect(notifications, greaterThan(before));
+    },
+  );
+
+  test('stale_ui_after_event refreshes list and open conversation', () async {
+    final providers = ProviderContainer(
+      overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+    );
+    addTearDown(providers.dispose);
+    final list = providers.listen(conversationsProvider, (_, _) {});
+    final openPeer = providers.listen(chatPeerProvider('c-1'), (_, _) {});
+    addTearDown(list.close);
+    addTearDown(openPeer.close);
+    await pumpEventQueue();
+    expect(list.read().value!.single.peerDeleted, isFalse);
+    expect(openPeer.read().value!.deleted, isFalse);
+
+    repository.setConversations([
+      conversation(peerHandle: 'hidden', peerDeleted: true),
+    ]);
+    await pumpEventQueue();
+    expect(list.read().value!.single.peerDeleted, isTrue);
+    expect(openPeer.read().value!.deleted, isTrue);
   });
 
   test(
@@ -304,7 +350,7 @@ void main() {
         providers
           ..listen(chatPeerProvider('c-1'), (_, _) {})
           ..listen(conversationControllerProvider('c-1'), (_, _) {});
-        AsyncValue<String?> peer() => providers.read(chatPeerProvider('c-1'));
+        AsyncValue<ChatPeer?> peer() => providers.read(chatPeerProvider('c-1'));
 
         repository.watches.single.addError(RelayFailure(code));
         async.flushMicrotasks();
@@ -313,13 +359,13 @@ void main() {
         final chat = conversation(lastRead: 4);
         repository.watches.single.add(chat);
         async.flushMicrotasks();
-        expect(peer(), const AsyncData<String?>('alice'));
+        expect(peer().value?.handle, 'alice');
 
         async.elapse(const Duration(seconds: 1));
         expect(repository.watches, hasLength(tries));
         repository.watches.last.add(chat);
         async.elapse(const Duration(minutes: 1));
-        expect(peer(), const AsyncData<String?>('alice'));
+        expect(peer().value?.handle, 'alice');
         expect(repository.watches, hasLength(tries));
         // Decided by the failed read: no divider appears later.
         expect(
@@ -350,7 +396,7 @@ void main() {
         ..listen(chatPeerProvider('c-1'), (_, _) {})
         ..listen(chatStartProvider('c-1'), (_, _) {});
       await pumpEventQueue();
-      expect(providers.read(chatPeerProvider('c-1')).value, 'alice');
+      expect(providers.read(chatPeerProvider('c-1')).value?.handle, 'alice');
       expect(providers.read(chatStartProvider('c-1')), isNotNull);
 
       providers.read(_accountProvider.notifier).select('B');
@@ -363,7 +409,7 @@ void main() {
 
       next.summaryGate!.complete();
       await pumpEventQueue();
-      expect(providers.read(chatPeerProvider('c-1')).value, 'bob');
+      expect(providers.read(chatPeerProvider('c-1')).value?.handle, 'bob');
       expect(providers.read(chatStartProvider('c-1')), isNull);
     },
   );

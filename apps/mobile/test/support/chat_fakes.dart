@@ -10,6 +10,7 @@ import 'package:relay/features/chat/data/draft_models.dart';
 ConversationSummary conversation({
   String id = 'c-1',
   String peerHandle = 'alice',
+  bool peerDeleted = false,
   String? preview = 'See you at 12',
   int unread = 0,
   DateTime? at,
@@ -24,6 +25,7 @@ ConversationSummary conversation({
     id: id,
     peerUserId: 'u-$peerHandle',
     peerHandle: peerHandle,
+    peerDeleted: peerDeleted,
     lastMessagePreview: preview,
     lastActivityAt: at ?? DateTime(2026, 12, 9, 9, 41),
     startedAt: startedAt,
@@ -138,6 +140,7 @@ class FakeChatRepository implements ChatRepository {
     id: chat.id,
     peerUserId: chat.peerUserId,
     peerHandle: chat.peerHandle,
+    peerDeleted: chat.peerDeleted,
     lastActivityAt: chat.lastActivityAt,
     startedAt: chat.startedAt,
     lastMessagePreview: chat.lastMessagePreview,
@@ -157,6 +160,7 @@ class FakeChatRepository implements ChatRepository {
     id: chat.id,
     peerUserId: chat.peerUserId,
     peerHandle: chat.peerHandle,
+    peerDeleted: chat.peerDeleted,
     lastActivityAt: chat.lastActivityAt,
     startedAt: chat.startedAt,
     lastMessagePreview: switch (newest) {

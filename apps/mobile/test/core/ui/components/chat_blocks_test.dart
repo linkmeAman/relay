@@ -163,14 +163,14 @@ void main() {
       }
     });
 
-    testWidgets('parked previews say "Message removed" in italics', (
+    testWidgets('parked previews say "Message deleted" in italics', (
       tester,
     ) async {
       await tester.pumpWidget(
         harness(row(kind: RelayPreviewKind.parked, preview: null)),
       );
       expect(
-        textOf(tester, 'Message removed').style?.fontStyle,
+        textOf(tester, 'Message deleted').style?.fontStyle,
         FontStyle.italic,
       );
     });
@@ -281,7 +281,7 @@ void main() {
         status: status,
         statusLabel: status.name,
         retryLabel: 'Not sent · Tap for options',
-        removedLabel: 'Message removed',
+        removedLabel: 'Message deleted',
         senderLabel: senderLabel ?? (outgoing ? 'You' : '@asha'),
         parked: parked,
         position: position,
@@ -474,14 +474,14 @@ void main() {
       expect(retries, 0);
     });
 
-    testWidgets('parked says "Message removed" with no status icon', (
+    testWidgets('parked says "Message deleted" with no status icon', (
       tester,
     ) async {
       await tester.pumpWidget(
         harness(bubble(parked: true, status: RelayMessageStatus.read)),
       );
       final scheme = schemeOf(tester, find.byType(RelayMessageBubble));
-      final text = tester.widget<Text>(find.text('Message removed'));
+      final text = tester.widget<Text>(find.text('Message deleted'));
       expect(text.style?.fontStyle, FontStyle.italic);
       expect(text.style?.color, scheme.onSurfaceVariant);
       final icon = tester.widget<Icon>(find.byIcon(Icons.block_rounded));

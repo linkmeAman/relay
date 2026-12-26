@@ -20,6 +20,7 @@ import '../../../support/pump.dart';
 bridge_chat.ChatSummary summary({
   String id = 'c-1',
   String peerHandle = 'alice',
+  bool peerDeleted = false,
   int lastSequence = 5,
   String lastActivity = '2026-12-08T10:05:00Z',
   String? createdAt,
@@ -31,6 +32,7 @@ bridge_chat.ChatSummary summary({
   String? draft,
 }) {
   return bridge_chat.ChatSummary(
+    peerDeleted: peerDeleted,
     id: id,
     peerUserId: 'u-2',
     peerHandle: peerHandle,
@@ -520,6 +522,14 @@ void main() {
   });
 
   tearDown(() => api.dispose());
+
+  test('maps the deleted peer flag', () async {
+    api.summaries = [summary(peerDeleted: true)];
+    expect(
+      (await repository.watchConversations().first).single.peerDeleted,
+      isTrue,
+    );
+  });
 
   test('conversation list coalesces changes during its first read', () async {
     api.summaries = [summary(peerHandle: 'old')];

@@ -130,6 +130,76 @@ void _smallPhone(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets(
+    'deleted_chat_open_and_info keeps a saving draft and disables send',
+    (tester) async {
+      final app = _App();
+      await app.pump(tester);
+      await tester.enterText(_box, 'keep this draft');
+      final gate = app.chats.draftGate = Completer<void>();
+      app.chats.setConversations([
+        conversation(peerDeleted: true, contact: blocked),
+      ]);
+      await _frames(tester);
+      expect(_box, findsOneWidget);
+      expect(find.text("You can't message this user."), findsOneWidget);
+      final button = tester.widget<IconButton>(
+        find.ancestor(
+          of: find.byTooltip('Send'),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(button.onPressed, isNull);
+      expect(app.chats.sentTexts, isEmpty);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(app.chats.drafts['c-1'], 'keep this draft');
+      expect(_box, findsNothing);
+      expect(find.text("You can't message this user."), findsOneWidget);
+      expect(_row, findsNothing);
+      expect(_unblock, findsNothing);
+    },
+  );
+
+  testWidgets('confirming after deletion does not block', (tester) async {
+    final app = _App();
+    await app.pump(tester);
+    await _openMenu(tester);
+    await tester.tap(_block);
+    await tester.pumpAndSettle();
+    expect(_question, findsOneWidget);
+    app.chats.setConversations([
+      conversation(peerDeleted: true, contact: mayBlock),
+    ]);
+    await tester.pumpAndSettle();
+    expect(_question, findsOneWidget);
+    await tester.tap(_block.last);
+    await tester.pumpAndSettle();
+    expect(_question, findsNothing);
+    expect(app.contacts.changes, isEmpty);
+  });
+
+  testWidgets('deletion ends a pending block without an error', (tester) async {
+    final app = _App();
+    final gate = app.contacts.changeGate = Completer<void>();
+    app.contacts.changeFailure = _notFound;
+    await app.pump(tester);
+    await _blockFromMenu(tester);
+    final providers = ProviderScope.containerOf(tester.element(_box));
+    expect(providers.read(contactActionProvider('c-1')), isTrue);
+    app.chats.setConversations([
+      conversation(peerDeleted: true, contact: mayBlock),
+    ]);
+    await _frames(tester);
+    expect(_pending, findsNothing);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(providers.read(contactActionProvider('c-1')), isFalse);
+    expect(_pending, findsNothing);
+    expect(find.text(_unconfirmed), findsNothing);
+    expect(find.textContaining("Couldn't block"), findsNothing);
+  });
+
   group('the control in the menu and in chat info', () {
     for (final (name, contact, control) in <(String, ContactState?, Finder?)>[
       ('an older server: none', null, null),

@@ -39,6 +39,7 @@ import '../widgets/chat_connection_banner.dart';
 import '../widgets/chat_header.dart';
 import '../widgets/composer_area.dart';
 import '../widgets/credentials_unsaved_banner.dart';
+import '../widgets/peer_name.dart';
 
 /// Scroll offset under which the newest message counts as in view, so the
 /// chat is marked read (`design/14` §3.2).
@@ -625,17 +626,21 @@ class _Empty extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final handle = ref.watch(
+    final peer = ref.watch(
       chatPeerProvider(conversationId).select((peer) => peer.value),
     );
     return Center(
       child: SingleChildScrollView(
         child: RelayEmptyView(
           illustration: RelayIllustrationKind.handoff,
-          title: handle == null
+          title: peer == null
               ? l10n.conversationFallbackTitle
-              : l10n.conversationEmptyTitle(handle),
-          message: l10n.conversationEmptyBody,
+              : peer.deleted
+              ? peerName(l10n, peer.handle, deleted: true)
+              : l10n.conversationEmptyTitle(peer.handle),
+          message: peer?.deleted == true
+              ? l10n.deletedCannotMessage
+              : l10n.conversationEmptyBody,
         ),
       ),
     );
@@ -875,12 +880,16 @@ class _Bubble extends ConsumerWidget {
           removedLabel: l10n.uiMessageRemoved,
           senderLabel: item.senderIsMe
               ? l10n.messageSenderYou
-              : (peer == null ? null : '@$peer'),
+              : (peer == null
+                    ? null
+                    : peerName(l10n, peer.handle, deleted: peer.deleted)),
           onRetry: failed ? () => _showOptions(context, ref) : null,
-          onLongPress: () {
-            RelayHaptics.selection();
-            _showOptions(context, ref);
-          },
+          onLongPress: item.parked
+              ? null
+              : () {
+                  RelayHaptics.selection();
+                  _showOptions(context, ref);
+                },
         ),
       ),
     );

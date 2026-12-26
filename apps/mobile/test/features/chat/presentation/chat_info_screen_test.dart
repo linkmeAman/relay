@@ -76,6 +76,26 @@ class _Travelling implements DateTime {
 final Finder _copy = find.text('Copy username');
 
 void main() {
+  testWidgets('deleted_peer_menu on chat info', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [
+        conversation(
+          peerHandle: 'hidden',
+          peerDeleted: true,
+          startedAt: _start,
+        ),
+      ];
+    await _pump(tester, repository, textScaler: doubleTextScaler);
+    expect(find.text('Deleted user'), findsOneWidget);
+    expect(find.text("You can't message this user."), findsOneWidget);
+    expect(_date, findsOneWidget);
+    expect(_copy, findsNothing);
+    expect(find.text('Block'), findsNothing);
+    expect(find.text('Unblock'), findsNothing);
+    expect(find.textContaining('hidden'), findsNothing);
+    expect(tester.widget<RelayAvatar>(find.byType(RelayAvatar)).handle, isNull);
+  });
+
   group('states (UID-017)', () {
     testWidgets('CI-58, CI-59, CI-65 it shows who it is and Copy username, '
         'and nothing else', (tester) async {

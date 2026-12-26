@@ -55,7 +55,7 @@
   |---|---|
   | `self` | "You: " + preview, plus a status icon (pending / sent / failed) |
   | `peer` | the preview |
-  | `parked` | italic `messageRemoved` "Message removed" |
+  | `parked` | italic `messageRemoved` "Message deleted" |
   | `none` | `chatRowNoMessages` "No messages yet" |
   | failed | `chatRowNotSent` "Not sent" with an error icon (replaces the preview) |
   | draft | `uiDraft` "Draft:" and the unsent text, no status icon (replaces the preview) |
@@ -147,7 +147,8 @@
 
 ### 3.1 Header
 - `ChatRepository.watchConversation(id)` provides `peerHandle` and follows the stored summary while the chat is open. So the header, the options and Chat info (§3.6) change together. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
-- **Header button** (`ChatHeader`): avatar, name and a 20 dp chevron are one button, at least 48 dp high, that opens Chat info (§3.6). A long name is shortened. Screen readers hear one node, `chatInfoFor` "Chat info for @{username}". The empty bar next to it does nothing.
+- **Header button** (`ChatHeader`): avatar, name and a 20 dp chevron are one button, at least 48 dp high, that opens Chat info (§3.6). A long name is shortened. Screen readers hear one node, `chatInfoForName` "Chat info for {name}". The empty bar next to it does nothing.
+- **Deleted person (ADR-062):** list, header and Chat info show `deletedUser` "Deleted user" and a neutral avatar, never the stored handle. The row has no long-press, the options offer only Chat info, and Chat info has no actions. `deletedCannotMessage` "You can't message this user." stands in place of the message box, as for a blocked person, once the box has nothing left to save.
 - **Options** (`ChatOptionsButton`): `more_vert_rounded`, tooltip `moreChatOptions` "More chat options". It opens a `RelaySheet` titled `chatOptionsTitle` "Chat options" with "Chat info" (`chatInfoTitle`) and "Copy username" (`actionCopyUsername`), in this order. Only options that work are listed; none is greyed out.
 - While the name loads, the title is empty. If the chat is not found or can't be read, the title is "Chat" (`conversationFallbackTitle`); a storage failure shows at once. In all three cases there is neither a header button nor an options button: they would lead to an empty page. Both appear as soon as the phone stores the chat.
 - After an account change the old name is never shown, also when the new one can't be read.

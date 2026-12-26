@@ -17,6 +17,7 @@ import '../../application/contact_action_controller.dart';
 import '../../application/conversation_controller.dart';
 import 'block_actions.dart';
 import 'copy_username.dart';
+import 'peer_name.dart';
 
 /// The peer's avatar and "@handle", one button that opens the info page of the
 /// chat (`design/14` §3.1). Empty while the name loads. Only the title "Chat"
@@ -32,15 +33,17 @@ class ChatHeader extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final peer = ref.watch(chatPeerProvider(conversationId));
     if (peer.isLoading) return const SizedBox.shrink();
-    final handle = peer.value;
-    if (handle == null) return Text(l10n.conversationFallbackTitle);
+    final identity = peer.value;
+    if (identity == null) return Text(l10n.conversationFallbackTitle);
     return Align(
       // The rest of the bar stays free of taps.
       alignment: AlignmentDirectional.centerStart,
       child: Semantics(
         container: true,
         button: true,
-        label: l10n.chatInfoFor(handle),
+        label: l10n.chatInfoForName(
+          peerName(l10n, identity.handle, deleted: identity.deleted),
+        ),
         child: InkWell(
           onTap: () => _openInfo(context, conversationId),
           borderRadius: BorderRadius.circular(RelayRadius.pill),
@@ -55,11 +58,18 @@ class ChatHeader extends ConsumerWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    RelayAvatar(handle: handle, size: RelayAvatarSize.md),
+                    RelayAvatar(
+                      handle: identity.deleted ? null : identity.handle,
+                      size: RelayAvatarSize.md,
+                    ),
                     const SizedBox(width: RelaySpacing.md),
                     Flexible(
                       child: Text(
-                        '@$handle',
+                        peerName(
+                          l10n,
+                          identity.handle,
+                          deleted: identity.deleted,
+                        ),
                         // The `@` stays in front in right-to-left languages.
                         textDirection: TextDirection.ltr,
                       ),
@@ -109,6 +119,9 @@ class ChatOptionsButton extends ConsumerWidget {
       title: l10n.chatOptionsTitle,
       child: Consumer(
         builder: (sheet, ref, _) {
+          final deleted =
+              ref.watch(chatPeerProvider(conversationId)).value?.deleted ??
+              false;
           final contact = ref.watch(chatContactProvider(conversationId));
           final busy = ref.watch(contactActionProvider(conversationId));
           return Column(
@@ -120,11 +133,12 @@ class ChatOptionsButton extends ConsumerWidget {
                 icon: Icons.info_outline_rounded,
                 onTap: () => _choose(sheet, _ChatOption.info),
               ),
-              RelaySettingsRow(
-                title: l10n.actionCopyUsername,
-                icon: Icons.content_copy_rounded,
-                onTap: () => _choose(sheet, _ChatOption.copyUsername),
-              ),
+              if (!deleted)
+                RelaySettingsRow(
+                  title: l10n.actionCopyUsername,
+                  icon: Icons.content_copy_rounded,
+                  onTap: () => _choose(sheet, _ChatOption.copyUsername),
+                ),
               if (contact != null && contact.canChange)
                 ContactBlockRow(
                   blockedByMe: contact.blockedByMe,

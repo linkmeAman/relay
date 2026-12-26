@@ -23,7 +23,11 @@ Future<void> changeBlocked(
 ) async {
   final l10n = AppLocalizations.of(context);
   final app = Navigator.of(context, rootNavigator: true).context;
+  final container = ProviderScope.containerOf(context, listen: false);
   final block = !contact.blockedByMe;
+  if (ref.read(chatPeerProvider(conversationId)).value?.deleted ?? false) {
+    return;
+  }
   if (block) {
     final confirmed = await RelayDialog.confirm(
       context,
@@ -33,12 +37,21 @@ Future<void> changeBlocked(
       cancelLabel: l10n.actionCancel,
       destructive: true,
     );
-    if (!confirmed || !context.mounted) return;
+    if (!confirmed ||
+        !context.mounted ||
+        (ref.read(chatPeerProvider(conversationId)).value?.deleted ?? false)) {
+      return;
+    }
   }
   final failure = await ref
       .read(contactActionProvider(conversationId).notifier)
       .setBlocked(userId: contact.userId, blocked: block);
-  if (failure == null || !app.mounted) return;
+  if (failure == null ||
+      !app.mounted ||
+      (container.read(chatPeerProvider(conversationId)).value?.deleted ??
+          false)) {
+    return;
+  }
   RelayHaptics.error();
   RelaySnackbar.show(
     app,

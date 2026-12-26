@@ -12,6 +12,7 @@ import 'package:relay/services/secure_storage/database_key_store.dart';
 
 bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
   return bridge_chat.ChatSummary(
+    peerDeleted: false,
     id: 'c-1',
     peerUserId: 'u-2',
     peerHandle: peerHandle,

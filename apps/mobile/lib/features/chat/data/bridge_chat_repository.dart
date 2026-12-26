@@ -1194,6 +1194,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
       id: dto.id,
       peerUserId: dto.peerUserId,
       peerHandle: dto.peerHandle,
+      peerDeleted: dto.peerDeleted,
       lastActivityAt: _localTimestamp(dto.lastActivity),
       startedAt: _startedAt(dto.createdAt),
       lastMessagePreview: dto.lastMessagePreview,

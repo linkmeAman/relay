@@ -74,6 +74,18 @@ void main() {
       chat: _longName,
       views: [ScreenView.smallText200],
     ),
+    // The other person deleted their account.
+    'chats_deleted': const ScreenScene(chat: _deleted),
+    'conversation_deleted': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _deleted,
+      views: [ScreenView.phone, ScreenView.smallText200],
+    ),
+    'chat_info_deleted': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _deleted,
+      views: [ScreenView.phone, ScreenView.smallText200],
+    ),
   });
 }
 
@@ -165,6 +177,47 @@ FakeChatRepository _longName() => FakeChatRepository()
 /// A chat whose start this phone has not learned yet.
 FakeChatRepository _noDate() =>
     FakeChatRepository()..conversations = [conversation(peerHandle: 'asha')];
+
+/// A chat with a deleted account, above one with a live person.
+FakeChatRepository _deleted() => FakeChatRepository()
+  ..myHandle = 'meera'
+  ..conversations = [
+    conversation(
+      peerHandle: 'placeholder',
+      peerDeleted: true,
+      preview: null,
+      kind: PreviewKind.parked,
+      lastSequence: 2,
+      lastRead: 2,
+      at: sampleTime(11, 2),
+      startedAt: sampleTime(18, 20, month: 9, day: 27),
+    ),
+    conversation(
+      id: 'c-2',
+      peerHandle: 'rohan',
+      preview: 'See you tomorrow then',
+      at: sampleTime(10, 20),
+    ),
+  ]
+  ..messages = {
+    'c-1': [
+      message(
+        id: 'm-2',
+        mine: false,
+        text: null,
+        parked: true,
+        sequence: 2,
+        at: sampleTime(11, 2),
+      ),
+      message(
+        id: 'm-1',
+        text: 'Are you coming on Saturday?',
+        status: ChatMessageStatus.read,
+        sequence: 1,
+        at: sampleTime(10, 44),
+      ),
+    ],
+  };
 
 FakeChatRepository _chats() => FakeChatRepository()
   ..myHandle = 'meera'

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_avatar.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
@@ -13,6 +14,7 @@ import 'package:relay/core/ui/components/relay_settings_row.dart';
 import 'package:relay/core/ui/components/relay_sheet.dart';
 import 'package:relay/core/ui/components/relay_unread_divider.dart';
 import 'package:relay/core/ui/motion/relay_enter.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/tokens/relay_layout.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
@@ -34,6 +36,7 @@ Future<void> pumpChat(
   TextScaler textScaler = TextScaler.noScaling,
   bool reducedMotion = false,
   bool alwaysUse24HourFormat = false,
+  ThemeData? theme,
 }) async {
   await tester.pumpWidget(
     relayTestApp(
@@ -47,6 +50,7 @@ Future<void> pumpChat(
       overrides: overrides(repository),
       textScaler: textScaler,
       alwaysUse24HourFormat: alwaysUse24HourFormat,
+      theme: theme,
     ),
   );
   await tester.pumpAndSettle();
@@ -74,6 +78,93 @@ List<ChatMessage> history(int count) {
 }
 
 void main() {
+  testWidgets('deleted_chat_open_and_info retains draft and disables sending', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository();
+    await pumpChat(tester, repository);
+    await tester.enterText(composerField, 'keep this draft');
+    repository.setConversations([
+      conversation(peerHandle: 'hidden', peerDeleted: true),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Deleted user'), findsOneWidget);
+    final avatar = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.byType(RelayAvatar),
+    );
+    expect(tester.widget<RelayAvatar>(avatar).handle, isNull);
+    expect(find.textContaining('hidden'), findsNothing);
+    expect(find.text("You can't message this user."), findsOneWidget);
+    expect(repository.drafts['c-1'], 'keep this draft');
+    expect(repository.sentTexts, isEmpty);
+  });
+
+  testWidgets('an empty deleted chat names the deleted user', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(peerHandle: 'hidden', peerDeleted: true)]
+      ..messages = {'c-1': []};
+    await pumpChat(tester, repository);
+    expect(find.text('Deleted user'), findsNWidgets(2));
+    expect(find.textContaining('hidden'), findsNothing);
+  });
+
+  testWidgets('deleted_peer_menu only offers chat info', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(peerHandle: 'hidden', peerDeleted: true)];
+    await pumpChat(tester, repository);
+    await tester.tap(find.byTooltip('More chat options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat info'), findsOneWidget);
+    expect(find.text('Copy username'), findsNothing);
+    expect(find.text('Block'), findsNothing);
+    expect(find.text('Unblock'), findsNothing);
+  });
+
+  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+    testWidgets('deleted_message_semantics at 200% in ${theme.brightness}', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final repository = FakeChatRepository()
+        ..conversations = [
+          conversation(peerHandle: 'hidden', peerDeleted: true),
+        ]
+        ..messages = {
+          'c-1': [message(mine: false, text: 'hidden body', parked: true)],
+        };
+      await pumpChat(
+        tester,
+        repository,
+        textScaler: doubleTextScaler,
+        theme: theme,
+      );
+      expect(find.text('Message deleted'), findsOneWidget);
+      expect(find.text('hidden body'), findsNothing);
+      expect(
+        find.bySemanticsLabel('Chat info for Deleted user'),
+        findsOneWidget,
+      );
+      final labels = [
+        for (final node in tester.semantics.simulatedAccessibilityTraversal())
+          node.label,
+      ];
+      expect(
+        labels.where(
+          (label) =>
+              label.startsWith('Deleted user, ') &&
+              label.endsWith('. Message deleted'),
+        ),
+        hasLength(1),
+      );
+      expect(labels.where((label) => label.contains('hidden')), isEmpty);
+      await tester.longPress(find.text('Message deleted'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsNothing);
+      semantics.dispose();
+    });
+  }
+
   // Ported: "conversation shows its loading state".
   testWidgets('conversation shows its loading state', (tester) async {
     await tester.pumpWidget(

@@ -207,7 +207,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
     - Line 1: the title in titleMedium (`@asha`).
     - Line 2: the preview in bodyMedium `onSurfaceVariant`, 1 line, ellipsized.
       - `self` preview: prefix "You: " and show a 16 dp status icon before the text when the status is pending, sent or failed.
-      - `parked`: italic "Message removed".
+      - `parked`: italic "Message deleted".
       - `failed`: an `error_rounded` icon plus "Not sent" in `error`.
       - `draft`: "Draft:" in `secondary` at weight 600, then the unsent text. Two texts, each with its own reading direction. Only the unsent text is cut, also at 200 % text; the word is cut only if it has no room even alone. No status icon.
   - Right column, top-aligned: the time (labelMedium tabular).
@@ -227,7 +227,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
   - Incoming uses `bubbleIncoming`.
   - Failed outgoing uses `bubbleFailed`, with a status line under the text: `error_rounded` + "Not sent · Tap for options".
 - **Shape:** the baton corners from `design/10` §5, chosen by `position` and direction.
-- **Parked:** italic "Message removed" with `block_rounded`, `onSurfaceVariant`, no status icon.
+- **Parked:** italic "Message deleted" with `block_rounded`, `onSurfaceVariant`, no status icon.
 - **Spacing:** `xs` (4) between bubbles in a group and `md` (12) between groups. Only the UID-004 scale is allowed; there are no 2 dp gaps.
 - **Semantics:** see `design/10` §12. Exclude the inner icons from semantics.
 - **Goldens:**
