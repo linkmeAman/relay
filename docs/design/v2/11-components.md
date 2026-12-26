@@ -199,7 +199,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
     RelayPreviewKind previewKind = none, RelayMessageStatus? previewStatus, String? time,
     int unreadCount = 0, required String semanticsLabel, VoidCallback? onTap, VoidCallback? onLongPress})
   ```
-  with `enum RelayPreviewKind { none, self, peer, parked, failed }`.
+  with `enum RelayPreviewKind { none, self, peer, parked, failed, draft }`.
 - **Layout:**
   - 76 dp minimum height, `lg` horizontal padding.
   - A 56 dp avatar on the left.
@@ -209,11 +209,12 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
       - `self` preview: prefix "You: " and show a 16 dp status icon before the text when the status is pending, sent or failed.
       - `parked`: italic "Message removed".
       - `failed`: an `error_rounded` icon plus "Not sent" in `error`.
+      - `draft`: "Draft:" in `secondary` at weight 600, then the unsent text. Two texts, each with its own reading direction. Only the unsent text is cut, also at 200 % text; the word is cut only if it has no room even alone. No status icon.
   - Right column, top-aligned: the time (labelMedium tabular).
   - Below the time: a `RelayBadge` when `unreadCount > 0`.
 - **Unread:** the title and preview switch to `onSurface` at weight 600, and the time turns `primary`. Paired with the badge, so it is not color alone.
 - **Semantics:** one merged node with `semanticsLabel` (built by the screen from ARB plurals), plus button semantics.
-- **Goldens:** `chat_row` (read), `chat_row_unread`, `chat_row_self_pending`, `chat_row_failed`, `chat_row_parked`.
+- **Goldens:** `chat_row` (read), `chat_row_unread`, `chat_row_self_pending`, `chat_row_failed`, `chat_row_draft`, `chat_row_parked`.
 
 ### RelayMessageBubble (Upd)
 - **Added params:** `RelayBubblePosition position = single` (`single | first | middle | last`), `VoidCallback? onLongPress`. Removed: the internal "Tap to retry" row moves into a status line (see below). `retryLabel` stays as the text of that line.

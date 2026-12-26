@@ -529,6 +529,18 @@ abstract class AppLocalizations {
   /// **'Not sent'**
   String get uiNotSent;
 
+  /// Word before your unsent text in a chat row; the text follows on its own.
+  ///
+  /// In en, this message translates to:
+  /// **'Draft:'**
+  String get uiDraft;
+
+  /// What a screen reader says for your unsent text in a chat row.
+  ///
+  /// In en, this message translates to:
+  /// **'Draft: {preview}'**
+  String uiPreviewDraft(String preview);
+
   /// Day chip in a chat for messages sent today (design/11 §8).
   ///
   /// In en, this message translates to:

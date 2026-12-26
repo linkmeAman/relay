@@ -17,6 +17,7 @@ ConversationSummary conversation({
   PreviewState state = PreviewState.sent,
   int lastSequence = 0,
   int lastRead = 0,
+  String? draft,
 }) {
   return ConversationSummary(
     id: id,
@@ -29,6 +30,7 @@ ConversationSummary conversation({
     unreadCount: unread,
     lastSequence: lastSequence,
     lastReadSequence: lastRead,
+    draftPreview: draft,
   );
 }
 

@@ -13,6 +13,7 @@ import '../../../../support/screen_goldens.dart';
 void main() {
   screenGoldens({
     'chats': const ScreenScene(chat: _chats),
+    'chats_draft': const ScreenScene(chat: _drafts, views: criticalViews),
     'chats_empty': const ScreenScene(chat: _noChats),
     'new_chat': const ScreenScene(
       location: AppRoutes.newChat,
@@ -118,6 +119,37 @@ FakeChatRepository _notSaved() =>
 
 FakeChatRepository _tooLong() =>
     _chats()..saveAnswers.add(DraftSaveResult.tooLong);
+
+/// Unsent text in two chats, between one with unread messages, which go first,
+/// and one without a draft.
+FakeChatRepository _drafts() => FakeChatRepository()
+  ..myHandle = 'meera'
+  ..conversations = [
+    conversation(
+      peerHandle: 'asha',
+      preview: 'Meet at the gate at five',
+      unread: 2,
+      at: sampleTime(11, 2),
+    ),
+    conversation(
+      id: 'c-2',
+      peerHandle: 'rohan',
+      draft: 'I will bring the tickets, so you only have to come',
+      at: sampleTime(10, 20),
+    ),
+    conversation(
+      id: 'c-3',
+      peerHandle: 'wilhelmina_montgomery_waterhouse',
+      draft: 'Yes',
+      at: sampleTime(10, 5),
+    ),
+    conversation(
+      id: 'c-4',
+      peerHandle: 'reena',
+      preview: 'Thanks a lot!',
+      at: sampleTime(9, 15, month: 11, day: 28),
+    ),
+  ];
 
 FakeChatRepository _noChats() => FakeChatRepository()
   ..myHandle = 'meera'

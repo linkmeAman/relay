@@ -342,6 +342,20 @@
   "@uiNotSent": {
     "description": "Chat-row preview when your last message failed to send."
   },
+  "uiDraft": "Draft:",
+  "@uiDraft": {
+    "description": "Word before your unsent text in a chat row; the text follows on its own."
+  },
+  "uiPreviewDraft": "Draft: {preview}",
+  "@uiPreviewDraft": {
+    "description": "What a screen reader says for your unsent text in a chat row.",
+    "placeholders": {
+      "preview": {
+        "type": "String",
+        "example": "See you at 12"
+      }
+    }
+  },
   "uiToday": "Today",
   "@uiToday": {
     "description": "Day chip in a chat for messages sent today (design/11 §8)."

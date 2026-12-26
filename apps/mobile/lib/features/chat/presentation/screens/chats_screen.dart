@@ -360,11 +360,12 @@ class _ChatRowItem extends ConsumerWidget {
       yesterdayLabel: l10n.uiYesterday,
     );
     final kind = _kindOf(item);
-    final preview = item.lastMessagePreview ?? '';
+    final preview = item.draftPreview ?? item.lastMessagePreview ?? '';
     final spokenPreview = switch (kind) {
       RelayPreviewKind.self => l10n.uiPreviewSelf(preview),
       RelayPreviewKind.parked => l10n.uiMessageRemoved,
       RelayPreviewKind.failed => l10n.uiNotSent,
+      RelayPreviewKind.draft => l10n.uiPreviewDraft(preview),
       RelayPreviewKind.none => l10n.chatRowNoMessages,
       RelayPreviewKind.peer => preview,
     };
@@ -395,8 +396,10 @@ class _ChatRowItem extends ConsumerWidget {
     );
   }
 
-  /// A failed send replaces the preview, whoever's message it previews.
+  /// A draft is there only when the engine wants it shown (ADR-061). A failed
+  /// send replaces the preview, whoever's message it previews.
   static RelayPreviewKind _kindOf(ConversationItem item) {
+    if (item.draftPreview != null) return RelayPreviewKind.draft;
     if (item.previewState == ChatPreviewState.failed) {
       return RelayPreviewKind.failed;
     }

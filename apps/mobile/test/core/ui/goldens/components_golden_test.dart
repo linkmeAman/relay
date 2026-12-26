@@ -613,6 +613,17 @@ final Map<String, GoldenCase> components = {
       onTap: _noop,
     ),
   ),
+  'chat_row_draft': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'bob',
+      title: '@bob',
+      preview: 'I will bring the tickets, so you only have to come',
+      previewKind: RelayPreviewKind.draft,
+      time: '09:42',
+      semanticsLabel: '@bob, 09:42, Draft: I will bring the tickets',
+      onTap: _noop,
+    ),
+  ),
   'chat_row_parked': GoldenCase(
     () => const RelayChatRow(
       handle: 'carol_w',

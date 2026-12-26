@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:intl/intl.dart' show Bidi;
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_localizations.dart';
@@ -8,7 +11,17 @@ import 'relay_badge.dart';
 import 'relay_status_icon.dart';
 
 /// What the preview line of a chat row shows.
-enum RelayPreviewKind { none, self, peer, parked, failed }
+enum RelayPreviewKind { none, self, peer, parked, failed, draft }
+
+final RegExp _letter = RegExp(r'\p{L}', unicode: true);
+
+/// The reading direction of [text] on its own, by its first letter; null leaves
+/// it to the surroundings.
+TextDirection? _directionOf(String text) {
+  final letter = _letter.stringMatch(text);
+  if (letter == null) return null;
+  return Bidi.startsWithRtl(letter) ? TextDirection.rtl : TextDirection.ltr;
+}
 
 /// One chat in the chats list (`design/11` §5): a 56 dp avatar, the title and
 /// a one-line preview, the time and an unread badge.
@@ -134,9 +147,15 @@ class RelayChatRow extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final preview = this.preview ?? '';
-    Widget line(String text, {TextStyle? override, Widget? lead}) {
+    Widget line(
+      String text, {
+      TextStyle? override,
+      Widget? lead,
+      TextDirection? direction,
+    }) {
       final label = Text(
         text,
+        textDirection: direction,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: override ?? style,
@@ -184,6 +203,30 @@ class RelayChatRow extends StatelessWidget {
                       : scheme.onSurfaceVariant,
                 )
               : null,
+        );
+      case RelayPreviewKind.draft:
+        // Two texts, so that only the second is cut and each has its own
+        // reading direction. The word gives way only when it has no room alone.
+        return LayoutBuilder(
+          builder: (context, box) => line(
+            preview,
+            direction: _directionOf(preview),
+            lead: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: math.max(0, box.maxWidth - RelaySpacing.xs),
+              ),
+              child: Text(
+                l10n.uiDraft,
+                textDirection: _directionOf(l10n.uiDraft),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style?.copyWith(
+                  color: scheme.secondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
         );
       case RelayPreviewKind.peer:
       case RelayPreviewKind.none:
