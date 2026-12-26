@@ -122,7 +122,14 @@ impl World {
     async fn chat(&self, me: Person, peer: Person) -> ConversationId {
         let uow = PgUnitOfWork::new(self.pool.clone());
         let chats = ConversationsService::new(uow, PgConversationRepository, UuidV7Generator);
-        let (chat, _) = chats.open_direct(me.0, peer.0).await.unwrap();
+        let (chat, _) = chats
+            .open_direct(
+                me.0,
+                peer.0,
+                &UserService::new(PgUserRepository::new(self.pool.clone())),
+            )
+            .await
+            .unwrap();
         self.send(peer, chat.id, 3).await;
         self.ack(me).await;
         self.read(me, chat.id, 2).await;

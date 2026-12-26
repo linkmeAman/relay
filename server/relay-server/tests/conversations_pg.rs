@@ -3,7 +3,9 @@
 use relay_domain::{SequenceNumber, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
-    infrastructure::postgres::{self, PgUnitOfWork, conversations::PgConversationRepository},
+    infrastructure::postgres::{
+        self, PgUnitOfWork, conversations::PgConversationRepository, users::PgUserRepository,
+    },
     modules::{
         conversations::{
             ContactStop,
@@ -12,6 +14,7 @@ use relay_server::{
             DirectKey,
         },
         uow::UnitOfWork,
+        users::UserService,
     },
 };
 use sqlx::PgPool;
@@ -112,9 +115,16 @@ async fn wait_for_advisory_lock(pool: &PgPool, pid: i32) {
 async fn direct_conversation_is_unique_and_lists_members() {
     let (_c, pool, uow, repo, a, b) = stop_fixture().await;
     let service = ConversationsService::new(uow.clone(), repo, UuidV7Generator);
-    let (first, created) = service.open_direct(a, b).await.unwrap();
+    sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = $1 OR id = $2")
+        .bind(a.0)
+        .bind(b.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let users = UserService::new(PgUserRepository::new(pool.clone()));
+    let (first, created) = service.open_direct(a, b, &users).await.unwrap();
     assert!(created);
-    let (second, created) = service.open_direct(b, a).await.unwrap();
+    let (second, created) = service.open_direct(b, a, &users).await.unwrap();
     assert!(!created);
     assert_eq!(first.id, second.id);
     let mut tx = uow.begin().await.unwrap();
