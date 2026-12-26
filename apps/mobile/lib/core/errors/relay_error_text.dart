@@ -77,6 +77,8 @@ String relayFailureText(
     case RelayErrorCode.invalidInput:
     case RelayErrorCode.invalidRequest:
       return l10n.errorInvalidInput;
+    case RelayErrorCode.stale:
+      return l10n.errorStale;
     case RelayErrorCode.storage:
       return l10n.errorStorage;
     // The server no longer sends this code (ADR-050).
@@ -120,6 +122,7 @@ bool relayFailureRetryable(Object error) {
     RelayErrorCode.storage ||
     RelayErrorCode.internal ||
     RelayErrorCode.rateLimited ||
+    RelayErrorCode.stale ||
     RelayErrorCode.unknown => true,
     _ => false,
   };

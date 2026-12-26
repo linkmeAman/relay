@@ -55,6 +55,17 @@ void main() {
     );
   });
 
+  test('stale has its own code and text, and reading again helps', () {
+    const failure = RelayFailure(RelayErrorCode.stale);
+    expect(RelayErrorCode.fromWire('stale'), RelayErrorCode.stale);
+    expect(
+      relayFailureText(l10n, failure),
+      'This was changed in the meantime, maybe on another phone. '
+      'Here is how it is now.',
+    );
+    expect(relayFailureRetryable(failure), isTrue);
+  });
+
   test('chat_not_configured parses to its own transient code', () {
     expect(
       RelayErrorCode.fromWire('chat_not_configured'),

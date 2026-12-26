@@ -1613,6 +1613,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Memes is not open right now. Your chats work as always.'**
   String get tasteUnavailable;
+
+  /// A change was made for an old state; the screen shows the newest one (UID-041, ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'This was changed in the meantime, maybe on another phone. Here is how it is now.'**
+  String get errorStale;
 }
 
 class _AppLocalizationsDelegate

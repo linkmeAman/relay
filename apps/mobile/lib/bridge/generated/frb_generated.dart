@@ -8,6 +8,7 @@ import 'api/account.dart';
 import 'api/chat.dart';
 import 'api/draft.dart';
 import 'api/engine.dart';
+import 'api/taste.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -72,7 +73,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => 880038329;
+                  int get rustContentHash => 611644317;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -163,6 +164,36 @@ ShutdownStatus crateApiEngineEngineShutdownStatus();
 void crateApiEngineEngineStart({required EngineConfig config });
 
 Stream<SessionEvent> crateApiAccountSessionStream();
+
+Future<TasteAccessRow> crateApiTasteTasteAccess();
+
+Future<void> crateApiTasteTasteAnswer({required String membershipId , required TasteAnswerRow entered });
+
+Future<List<TasteAnswerRow>> crateApiTasteTasteAnswers({required String membershipId });
+
+Future<List<TasteCardRow>> crateApiTasteTasteDeck({required String membershipId });
+
+Future<void> crateApiTasteTasteFlush();
+
+Future<TasteIntroductionAnswer> crateApiTasteTasteIntroduction();
+
+Future<TasteAccessRow> crateApiTasteTasteJoin({String? after , required bool adult , required String consentVersion , required bool introductions , TasteProfileRow? entered });
+
+Future<void> crateApiTasteTasteLeave({required String membershipId });
+
+Future<Uint8List> crateApiTasteTastePicture({required String hash });
+
+Future<String?> crateApiTasteTasteReply({required String introductionId , required String reply });
+
+Future<void> crateApiTasteTasteReport({required String introductionId , required String reason });
+
+Future<TasteMembershipRow> crateApiTasteTasteSetIntroductions({required String membershipId , required PlatformInt64 generation , required bool introductions });
+
+Future<TasteMembershipRow> crateApiTasteTasteSetPaused({required String membershipId , required PlatformInt64 generation , required bool paused });
+
+Stream<bool> crateApiTasteTasteUnsentStream();
+
+Future<TasteMembershipRow> crateApiTasteTasteUpdateProfile({required String membershipId , required PlatformInt64 generation , required TasteProfileRow entered });
 
 
                 }
@@ -1211,10 +1242,405 @@ sse_encode_String(text, serializer);
         );
         
 
+@override Future<TasteAccessRow> crateApiTasteTasteAccess()  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_access_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteAccessConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteAccessConstMeta => const TaskConstMeta(
+            debugName: "taste_access",
+            argNames: [],
+        );
+        
+
+@override Future<void> crateApiTasteTasteAnswer({required String membershipId , required TasteAnswerRow entered })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+sse_encode_box_autoadd_taste_answer_row(entered, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteAnswerConstMeta,
+            argValues: [membershipId, entered],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteAnswerConstMeta => const TaskConstMeta(
+            debugName: "taste_answer",
+            argNames: ["membershipId", "entered"],
+        );
+        
+
+@override Future<List<TasteAnswerRow>> crateApiTasteTasteAnswers({required String membershipId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_list_taste_answer_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteAnswersConstMeta,
+            argValues: [membershipId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteAnswersConstMeta => const TaskConstMeta(
+            debugName: "taste_answers",
+            argNames: ["membershipId"],
+        );
+        
+
+@override Future<List<TasteCardRow>> crateApiTasteTasteDeck({required String membershipId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_list_taste_card_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteDeckConstMeta,
+            argValues: [membershipId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteDeckConstMeta => const TaskConstMeta(
+            debugName: "taste_deck",
+            argNames: ["membershipId"],
+        );
+        
+
+@override Future<void> crateApiTasteTasteFlush()  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteFlushConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteFlushConstMeta => const TaskConstMeta(
+            debugName: "taste_flush",
+            argNames: [],
+        );
+        
+
+@override Future<TasteIntroductionAnswer> crateApiTasteTasteIntroduction()  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_introduction_answer,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteIntroductionConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteIntroductionConstMeta => const TaskConstMeta(
+            debugName: "taste_introduction",
+            argNames: [],
+        );
+        
+
+@override Future<TasteAccessRow> crateApiTasteTasteJoin({String? after , required bool adult , required String consentVersion , required bool introductions , TasteProfileRow? entered })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_opt_String(after, serializer);
+sse_encode_bool(adult, serializer);
+sse_encode_String(consentVersion, serializer);
+sse_encode_bool(introductions, serializer);
+sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_access_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteJoinConstMeta,
+            argValues: [after, adult, consentVersion, introductions, entered],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteJoinConstMeta => const TaskConstMeta(
+            debugName: "taste_join",
+            argNames: ["after", "adult", "consentVersion", "introductions", "entered"],
+        );
+        
+
+@override Future<void> crateApiTasteTasteLeave({required String membershipId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteLeaveConstMeta,
+            argValues: [membershipId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteLeaveConstMeta => const TaskConstMeta(
+            debugName: "taste_leave",
+            argNames: ["membershipId"],
+        );
+        
+
+@override Future<Uint8List> crateApiTasteTastePicture({required String hash })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(hash, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTastePictureConstMeta,
+            argValues: [hash],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTastePictureConstMeta => const TaskConstMeta(
+            debugName: "taste_picture",
+            argNames: ["hash"],
+        );
+        
+
+@override Future<String?> crateApiTasteTasteReply({required String introductionId , required String reply })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
+sse_encode_String(reply, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteReplyConstMeta,
+            argValues: [introductionId, reply],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteReplyConstMeta => const TaskConstMeta(
+            debugName: "taste_reply",
+            argNames: ["introductionId", "reply"],
+        );
+        
+
+@override Future<void> crateApiTasteTasteReport({required String introductionId , required String reason })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
+sse_encode_String(reason, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteReportConstMeta,
+            argValues: [introductionId, reason],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteReportConstMeta => const TaskConstMeta(
+            debugName: "taste_report",
+            argNames: ["introductionId", "reason"],
+        );
+        
+
+@override Future<TasteMembershipRow> crateApiTasteTasteSetIntroductions({required String membershipId , required PlatformInt64 generation , required bool introductions })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+sse_encode_i_64(generation, serializer);
+sse_encode_bool(introductions, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_membership_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteSetIntroductionsConstMeta,
+            argValues: [membershipId, generation, introductions],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteSetIntroductionsConstMeta => const TaskConstMeta(
+            debugName: "taste_set_introductions",
+            argNames: ["membershipId", "generation", "introductions"],
+        );
+        
+
+@override Future<TasteMembershipRow> crateApiTasteTasteSetPaused({required String membershipId , required PlatformInt64 generation , required bool paused })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+sse_encode_i_64(generation, serializer);
+sse_encode_bool(paused, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_membership_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteSetPausedConstMeta,
+            argValues: [membershipId, generation, paused],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteSetPausedConstMeta => const TaskConstMeta(
+            debugName: "taste_set_paused",
+            argNames: ["membershipId", "generation", "paused"],
+        );
+        
+
+@override Stream<bool> crateApiTasteTasteUnsentStream()  { 
+            final sink = RustStreamSink<bool>();
+            unawaited(handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_bool_Sse(sink, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteUnsentStreamConstMeta,
+            argValues: [sink],
+            apiImpl: this,
+        )));
+            return sink.stream;
+             }
+
+
+        TaskConstMeta get kCrateApiTasteTasteUnsentStreamConstMeta => const TaskConstMeta(
+            debugName: "taste_unsent_stream",
+            argNames: ["sink"],
+        );
+        
+
+@override Future<TasteMembershipRow> crateApiTasteTasteUpdateProfile({required String membershipId , required PlatformInt64 generation , required TasteProfileRow entered })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
+sse_encode_i_64(generation, serializer);
+sse_encode_box_autoadd_taste_profile_row(entered, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_taste_membership_row,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTasteTasteUpdateProfileConstMeta,
+            argValues: [membershipId, generation, entered],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTasteTasteUpdateProfileConstMeta => const TaskConstMeta(
+            debugName: "taste_update_profile",
+            argNames: ["membershipId", "generation", "entered"],
+        );
+        
+
 
 
                   @protected AnyhowException dco_decode_AnyhowException(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return AnyhowException(raw as String); }
+
+@protected RustStreamSink<bool> dco_decode_StreamSink_bool_Sse(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+throw UnimplementedError(); }
 
 @protected RustStreamSink<ChatChangeEvent> dco_decode_StreamSink_chat_change_event_Sse(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 throw UnimplementedError(); }
@@ -1257,6 +1683,18 @@ return dco_decode_me(raw); }
 
 @protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return dco_decode_stored_session(raw); }
+
+@protected TasteAnswerRow dco_decode_box_autoadd_taste_answer_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_taste_answer_row(raw); }
+
+@protected TasteIntroductionRow dco_decode_box_autoadd_taste_introduction_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_taste_introduction_row(raw); }
+
+@protected TasteMembershipRow dco_decode_box_autoadd_taste_membership_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_taste_membership_row(raw); }
+
+@protected TasteProfileRow dco_decode_box_autoadd_taste_profile_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_taste_profile_row(raw); }
 
 @protected BigInt dco_decode_box_autoadd_u_64(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return dco_decode_u_64(raw); }
@@ -1357,12 +1795,18 @@ deviceName: dco_decode_opt_String(arr[2]),); }
 @protected int dco_decode_i_32(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw as int; }
 
+@protected PlatformInt64 dco_decode_i_64(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dcoDecodeI64(raw); }
+
 @protected Identity dco_decode_identity(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
                 if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
                 return Identity(userId: dco_decode_String(arr[0]),
 deviceId: dco_decode_String(arr[1]),
 sessionId: dco_decode_String(arr[2]),); }
+
+@protected List<String> dco_decode_list_String(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return (raw as List<dynamic>).map(dco_decode_String).toList(); }
 
 @protected List<BlockedPersonRow> dco_decode_list_blocked_person_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return (raw as List<dynamic>).map(dco_decode_blocked_person_row).toList(); }
@@ -1384,6 +1828,12 @@ return raw as List<int>; }
 
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw as Uint8List; }
+
+@protected List<TasteAnswerRow> dco_decode_list_taste_answer_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return (raw as List<dynamic>).map(dco_decode_taste_answer_row).toList(); }
+
+@protected List<TasteCardRow> dco_decode_list_taste_card_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return (raw as List<dynamic>).map(dco_decode_taste_card_row).toList(); }
 
 @protected Me dco_decode_me(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1413,6 +1863,15 @@ return raw == null ? null : dco_decode_box_autoadd_me(raw); }
 
 @protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_box_autoadd_stored_session(raw); }
+
+@protected TasteIntroductionRow? dco_decode_opt_box_autoadd_taste_introduction_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return raw == null ? null : dco_decode_box_autoadd_taste_introduction_row(raw); }
+
+@protected TasteMembershipRow? dco_decode_opt_box_autoadd_taste_membership_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return raw == null ? null : dco_decode_box_autoadd_taste_membership_row(raw); }
+
+@protected TasteProfileRow? dco_decode_opt_box_autoadd_taste_profile_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return raw == null ? null : dco_decode_box_autoadd_taste_profile_row(raw); }
 
 @protected BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_box_autoadd_u_64(raw); }
@@ -1447,6 +1906,66 @@ deviceId: dco_decode_String(arr[1]),
 sessionId: dco_decode_String(arr[2]),
 refreshToken: dco_decode_String(arr[3]),); }
 
+@protected TasteAccessRow dco_decode_taste_access_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 7) throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+                return TasteAccessRow(available: dco_decode_bool(arr[0]),
+leaveId: dco_decode_opt_String(arr[1]),
+introductionId: dco_decode_opt_String(arr[2]),
+membership: dco_decode_opt_box_autoadd_taste_membership_row(arr[3]),
+refused: dco_decode_bool(arr[4]),
+newest: dco_decode_opt_String(arr[5]),
+answered: dco_decode_u_32(arr[6]),); }
+
+@protected TasteAnswerRow dco_decode_taste_answer_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+                return TasteAnswerRow(cardId: dco_decode_String(arr[0]),
+answer: dco_decode_String(arr[1]),
+tone: dco_decode_opt_String(arr[2]),); }
+
+@protected TasteCardRow dco_decode_taste_card_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+                return TasteCardRow(id: dco_decode_String(arr[0]),
+position: dco_decode_i_32(arr[1]),
+description: dco_decode_String(arr[2]),
+picture: dco_decode_String(arr[3]),); }
+
+@protected TasteIntroductionAnswer dco_decode_taste_introduction_answer(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+                return TasteIntroductionAnswer(introduction: dco_decode_opt_box_autoadd_taste_introduction_row(arr[0]),
+reason: dco_decode_opt_String(arr[1]),); }
+
+@protected TasteIntroductionRow dco_decode_taste_introduction_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+                return TasteIntroductionRow(id: dco_decode_String(arr[0]),
+nickname: dco_decode_String(arr[1]),
+shared: dco_decode_list_taste_card_row(arr[2]),
+closesAt: dco_decode_String(arr[3]),
+reply: dco_decode_opt_String(arr[4]),
+conversationId: dco_decode_opt_String(arr[5]),); }
+
+@protected TasteMembershipRow dco_decode_taste_membership_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 5) throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+                return TasteMembershipRow(id: dco_decode_String(arr[0]),
+profile: dco_decode_taste_profile_row(arr[1]),
+introductions: dco_decode_bool(arr[2]),
+paused: dco_decode_bool(arr[3]),
+generation: dco_decode_i_64(arr[4]),); }
+
+@protected TasteProfileRow dco_decode_taste_profile_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 5) throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+                return TasteProfileRow(nickname: dco_decode_String(arr[0]),
+city: dco_decode_String(arr[1]),
+language: dco_decode_String(arr[2]),
+intent: dco_decode_String(arr[3]),
+humourTags: dco_decode_list_String(arr[4]),); }
+
 @protected int dco_decode_u_32(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw as int; }
 
@@ -1468,6 +1987,9 @@ handle: dco_decode_String(arr[1]),); }
 @protected AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var inner = sse_decode_String(deserializer);
         return AnyhowException(inner); }
+
+@protected RustStreamSink<bool> sse_decode_StreamSink_bool_Sse(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+throw UnimplementedError('Unreachable ()'); }
 
 @protected RustStreamSink<ChatChangeEvent> sse_decode_StreamSink_chat_change_event_Sse(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 throw UnimplementedError('Unreachable ()'); }
@@ -1509,6 +2031,18 @@ return (sse_decode_me(deserializer)); }
 
 @protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return (sse_decode_stored_session(deserializer)); }
+
+@protected TasteAnswerRow sse_decode_box_autoadd_taste_answer_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_taste_answer_row(deserializer)); }
+
+@protected TasteIntroductionRow sse_decode_box_autoadd_taste_introduction_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_taste_introduction_row(deserializer)); }
+
+@protected TasteMembershipRow sse_decode_box_autoadd_taste_membership_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_taste_membership_row(deserializer)); }
+
+@protected TasteProfileRow sse_decode_box_autoadd_taste_profile_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_taste_profile_row(deserializer)); }
 
 @protected BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return (sse_decode_u_64(deserializer)); }
@@ -1601,11 +2135,22 @@ return EngineConfig(serverUrl: var_serverUrl, platform: var_platform, deviceName
 @protected int sse_decode_i_32(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return deserializer.buffer.getInt32(); }
 
+@protected PlatformInt64 sse_decode_i_64(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return deserializer.buffer.getPlatformInt64(); }
+
 @protected Identity sse_decode_identity(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_userId = sse_decode_String(deserializer);
 var var_deviceId = sse_decode_String(deserializer);
 var var_sessionId = sse_decode_String(deserializer);
 return Identity(userId: var_userId, deviceId: var_deviceId, sessionId: var_sessionId); }
+
+@protected List<String> sse_decode_list_String(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+        var len_ = sse_decode_i_32(deserializer);
+        var ans_ = <String>[];
+        for (var idx_ = 0; idx_ < len_; ++idx_) { ans_.add(sse_decode_String(deserializer)); }
+        return ans_;
+         }
 
 @protected List<BlockedPersonRow> sse_decode_list_blocked_person_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -1654,6 +2199,22 @@ var len_ = sse_decode_i_32(deserializer);
 @protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var len_ = sse_decode_i_32(deserializer);
                 return deserializer.buffer.getUint8List(len_); }
+
+@protected List<TasteAnswerRow> sse_decode_list_taste_answer_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+        var len_ = sse_decode_i_32(deserializer);
+        var ans_ = <TasteAnswerRow>[];
+        for (var idx_ = 0; idx_ < len_; ++idx_) { ans_.add(sse_decode_taste_answer_row(deserializer)); }
+        return ans_;
+         }
+
+@protected List<TasteCardRow> sse_decode_list_taste_card_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+        var len_ = sse_decode_i_32(deserializer);
+        var ans_ = <TasteCardRow>[];
+        for (var idx_ = 0; idx_ < len_; ++idx_) { ans_.add(sse_decode_taste_card_row(deserializer)); }
+        return ans_;
+         }
 
 @protected Me sse_decode_me(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_userId = sse_decode_String(deserializer);
@@ -1712,6 +2273,33 @@ return OpenedDraft(ticket: var_ticket, text: var_text, sendId: var_sendId); }
             }
              }
 
+@protected TasteIntroductionRow? sse_decode_opt_box_autoadd_taste_introduction_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+            if (sse_decode_bool(deserializer)) {
+                return (sse_decode_box_autoadd_taste_introduction_row(deserializer));
+            } else {
+                return null;
+            }
+             }
+
+@protected TasteMembershipRow? sse_decode_opt_box_autoadd_taste_membership_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+            if (sse_decode_bool(deserializer)) {
+                return (sse_decode_box_autoadd_taste_membership_row(deserializer));
+            } else {
+                return null;
+            }
+             }
+
+@protected TasteProfileRow? sse_decode_opt_box_autoadd_taste_profile_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+            if (sse_decode_bool(deserializer)) {
+                return (sse_decode_box_autoadd_taste_profile_row(deserializer));
+            } else {
+                return null;
+            }
+             }
+
 @protected BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
             if (sse_decode_bool(deserializer)) {
@@ -1750,6 +2338,59 @@ var var_sessionId = sse_decode_String(deserializer);
 var var_refreshToken = sse_decode_String(deserializer);
 return StoredSession(userId: var_userId, deviceId: var_deviceId, sessionId: var_sessionId, refreshToken: var_refreshToken); }
 
+@protected TasteAccessRow sse_decode_taste_access_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_available = sse_decode_bool(deserializer);
+var var_leaveId = sse_decode_opt_String(deserializer);
+var var_introductionId = sse_decode_opt_String(deserializer);
+var var_membership = sse_decode_opt_box_autoadd_taste_membership_row(deserializer);
+var var_refused = sse_decode_bool(deserializer);
+var var_newest = sse_decode_opt_String(deserializer);
+var var_answered = sse_decode_u_32(deserializer);
+return TasteAccessRow(available: var_available, leaveId: var_leaveId, introductionId: var_introductionId, membership: var_membership, refused: var_refused, newest: var_newest, answered: var_answered); }
+
+@protected TasteAnswerRow sse_decode_taste_answer_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_cardId = sse_decode_String(deserializer);
+var var_answer = sse_decode_String(deserializer);
+var var_tone = sse_decode_opt_String(deserializer);
+return TasteAnswerRow(cardId: var_cardId, answer: var_answer, tone: var_tone); }
+
+@protected TasteCardRow sse_decode_taste_card_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_id = sse_decode_String(deserializer);
+var var_position = sse_decode_i_32(deserializer);
+var var_description = sse_decode_String(deserializer);
+var var_picture = sse_decode_String(deserializer);
+return TasteCardRow(id: var_id, position: var_position, description: var_description, picture: var_picture); }
+
+@protected TasteIntroductionAnswer sse_decode_taste_introduction_answer(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_introduction = sse_decode_opt_box_autoadd_taste_introduction_row(deserializer);
+var var_reason = sse_decode_opt_String(deserializer);
+return TasteIntroductionAnswer(introduction: var_introduction, reason: var_reason); }
+
+@protected TasteIntroductionRow sse_decode_taste_introduction_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_id = sse_decode_String(deserializer);
+var var_nickname = sse_decode_String(deserializer);
+var var_shared = sse_decode_list_taste_card_row(deserializer);
+var var_closesAt = sse_decode_String(deserializer);
+var var_reply = sse_decode_opt_String(deserializer);
+var var_conversationId = sse_decode_opt_String(deserializer);
+return TasteIntroductionRow(id: var_id, nickname: var_nickname, shared: var_shared, closesAt: var_closesAt, reply: var_reply, conversationId: var_conversationId); }
+
+@protected TasteMembershipRow sse_decode_taste_membership_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_id = sse_decode_String(deserializer);
+var var_profile = sse_decode_taste_profile_row(deserializer);
+var var_introductions = sse_decode_bool(deserializer);
+var var_paused = sse_decode_bool(deserializer);
+var var_generation = sse_decode_i_64(deserializer);
+return TasteMembershipRow(id: var_id, profile: var_profile, introductions: var_introductions, paused: var_paused, generation: var_generation); }
+
+@protected TasteProfileRow sse_decode_taste_profile_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_nickname = sse_decode_String(deserializer);
+var var_city = sse_decode_String(deserializer);
+var var_language = sse_decode_String(deserializer);
+var var_intent = sse_decode_String(deserializer);
+var var_humourTags = sse_decode_list_String(deserializer);
+return TasteProfileRow(nickname: var_nickname, city: var_city, language: var_language, intent: var_intent, humourTags: var_humourTags); }
+
 @protected int sse_decode_u_32(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return deserializer.buffer.getUint32(); }
 
@@ -1769,6 +2410,12 @@ return User(userId: var_userId, handle: var_handle); }
 
 @protected void sse_encode_AnyhowException(AnyhowException self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.message, serializer); }
+
+@protected void sse_encode_StreamSink_bool_Sse(RustStreamSink<bool> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.setupAndSerialize(codec: SseCodec(
+            decodeSuccessData: sse_decode_bool,
+            decodeErrorData: sse_decode_AnyhowException,
+        )), serializer); }
 
 @protected void sse_encode_StreamSink_chat_change_event_Sse(RustStreamSink<ChatChangeEvent> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.setupAndSerialize(codec: SseCodec(
@@ -1818,6 +2465,18 @@ sse_encode_me(self, serializer); }
 
 @protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_stored_session(self, serializer); }
+
+@protected void sse_encode_box_autoadd_taste_answer_row(TasteAnswerRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_taste_answer_row(self, serializer); }
+
+@protected void sse_encode_box_autoadd_taste_introduction_row(TasteIntroductionRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_taste_introduction_row(self, serializer); }
+
+@protected void sse_encode_box_autoadd_taste_membership_row(TasteMembershipRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_taste_membership_row(self, serializer); }
+
+@protected void sse_encode_box_autoadd_taste_profile_row(TasteProfileRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_taste_profile_row(self, serializer); }
 
 @protected void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_u_64(self, serializer); }
@@ -1908,11 +2567,18 @@ sse_encode_opt_String(self.deviceName, serializer);
 @protected void sse_encode_i_32(int self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 serializer.buffer.putInt32(self); }
 
+@protected void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+serializer.buffer.putPlatformInt64(self); }
+
 @protected void sse_encode_identity(Identity self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.userId, serializer);
 sse_encode_String(self.deviceId, serializer);
 sse_encode_String(self.sessionId, serializer);
  }
+
+@protected void sse_encode_list_String(List<String> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.length, serializer);
+        for (final item in self) { sse_encode_String(item, serializer); } }
 
 @protected void sse_encode_list_blocked_person_row(List<BlockedPersonRow> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_i_32(self.length, serializer);
@@ -1941,6 +2607,14 @@ sse_encode_i_32(self.length, serializer);
 @protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_i_32(self.length, serializer);
                     serializer.buffer.putUint8List(self); }
+
+@protected void sse_encode_list_taste_answer_row(List<TasteAnswerRow> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.length, serializer);
+        for (final item in self) { sse_encode_taste_answer_row(item, serializer); } }
+
+@protected void sse_encode_list_taste_card_row(List<TasteCardRow> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.length, serializer);
+        for (final item in self) { sse_encode_taste_card_row(item, serializer); } }
 
 @protected void sse_encode_me(Me self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.userId, serializer);
@@ -1994,6 +2668,30 @@ sse_encode_String(self.sendId, serializer);
                 }
                  }
 
+@protected void sse_encode_opt_box_autoadd_taste_introduction_row(TasteIntroductionRow? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+                sse_encode_bool(self != null, serializer);
+                if (self != null) {
+                    sse_encode_box_autoadd_taste_introduction_row(self, serializer);
+                }
+                 }
+
+@protected void sse_encode_opt_box_autoadd_taste_membership_row(TasteMembershipRow? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+                sse_encode_bool(self != null, serializer);
+                if (self != null) {
+                    sse_encode_box_autoadd_taste_membership_row(self, serializer);
+                }
+                 }
+
+@protected void sse_encode_opt_box_autoadd_taste_profile_row(TasteProfileRow? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+                sse_encode_bool(self != null, serializer);
+                if (self != null) {
+                    sse_encode_box_autoadd_taste_profile_row(self, serializer);
+                }
+                 }
+
 @protected void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
                 sse_encode_bool(self != null, serializer);
@@ -2027,6 +2725,59 @@ sse_encode_String(self.userId, serializer);
 sse_encode_String(self.deviceId, serializer);
 sse_encode_String(self.sessionId, serializer);
 sse_encode_String(self.refreshToken, serializer);
+ }
+
+@protected void sse_encode_taste_access_row(TasteAccessRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_bool(self.available, serializer);
+sse_encode_opt_String(self.leaveId, serializer);
+sse_encode_opt_String(self.introductionId, serializer);
+sse_encode_opt_box_autoadd_taste_membership_row(self.membership, serializer);
+sse_encode_bool(self.refused, serializer);
+sse_encode_opt_String(self.newest, serializer);
+sse_encode_u_32(self.answered, serializer);
+ }
+
+@protected void sse_encode_taste_answer_row(TasteAnswerRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.cardId, serializer);
+sse_encode_String(self.answer, serializer);
+sse_encode_opt_String(self.tone, serializer);
+ }
+
+@protected void sse_encode_taste_card_row(TasteCardRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.id, serializer);
+sse_encode_i_32(self.position, serializer);
+sse_encode_String(self.description, serializer);
+sse_encode_String(self.picture, serializer);
+ }
+
+@protected void sse_encode_taste_introduction_answer(TasteIntroductionAnswer self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_opt_box_autoadd_taste_introduction_row(self.introduction, serializer);
+sse_encode_opt_String(self.reason, serializer);
+ }
+
+@protected void sse_encode_taste_introduction_row(TasteIntroductionRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.id, serializer);
+sse_encode_String(self.nickname, serializer);
+sse_encode_list_taste_card_row(self.shared, serializer);
+sse_encode_String(self.closesAt, serializer);
+sse_encode_opt_String(self.reply, serializer);
+sse_encode_opt_String(self.conversationId, serializer);
+ }
+
+@protected void sse_encode_taste_membership_row(TasteMembershipRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.id, serializer);
+sse_encode_taste_profile_row(self.profile, serializer);
+sse_encode_bool(self.introductions, serializer);
+sse_encode_bool(self.paused, serializer);
+sse_encode_i_64(self.generation, serializer);
+ }
+
+@protected void sse_encode_taste_profile_row(TasteProfileRow self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.nickname, serializer);
+sse_encode_String(self.city, serializer);
+sse_encode_String(self.language, serializer);
+sse_encode_String(self.intent, serializer);
+sse_encode_list_String(self.humourTags, serializer);
  }
 
 @protected void sse_encode_u_32(int self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs

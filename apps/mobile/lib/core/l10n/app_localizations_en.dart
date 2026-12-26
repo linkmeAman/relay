@@ -930,4 +930,8 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get tasteUnavailable =>
       'Memes is not open right now. Your chats work as always.';
+
+  @override
+  String get errorStale =>
+      'This was changed in the meantime, maybe on another phone. Here is how it is now.';
 }

@@ -5,12 +5,11 @@ use crate::{
     account::{run_cancellable, session::SessionStamp},
     chat::supervisor::Forwarder,
 };
-use relay_network::Uuid;
 use relay_network::{ApiClient, ws::Reconnector};
-use relay_protocol::{
-    http::{HttpErrorCode, MatchingStatusResponse},
-    taste::*,
-};
+use relay_protocol::http::{HttpErrorCode, MatchingStatusResponse};
+
+pub use relay_network::Uuid;
+pub use relay_protocol::taste::*;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -24,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 /// Availability and, when available, the server's membership state.
 pub struct TasteAccess {
-    /// What the server said. `None` when it gave no status: it was not reached, refused the
-    /// account or is too old. The area is then not available.
+    /// What the server said. `None` when it gave no status: it refused the account or is too
+    /// old. The area is then not available.
     pub status: Option<MatchingStatusResponse>,
     /// Membership state, absent while unavailable.
     pub membership: Option<MembershipResponse>,
@@ -37,7 +36,7 @@ pub struct TasteService<A: AccountApi> {
     account: Arc<AccountService<A>>,
     store: StoreHandle,
     stamp: SessionStamp,
-    /// Cancelled when the engine stops.
+    /// Cancelled when the engine stops or this service is closed.
     cancel: CancellationToken,
     wake: Arc<Notify>,
     unsent: watch::Sender<bool>,
@@ -152,6 +151,16 @@ impl<A: AccountApi> TasteService<A> {
                 _ = next => {}
             }
         }
+    }
+
+    /// Ends the sender and cuts off what is on its way; the account or its store has gone.
+    pub(crate) fn close(&self) {
+        self.cancel.cancel();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     /// Runs one request. It doesn't start, and its answer doesn't count, once the sign-out
@@ -322,16 +331,8 @@ impl<A: AccountApi> TasteService<A> {
             Ok(Some(status)) => status,
             Ok(None) => return unavailable(None),
             Err(error) if kept_out(error) => return unavailable(None),
-            Err(
-                CoreError::Network
-                | CoreError::Internal
-                | CoreError::Api(HttpErrorCode::Internal | HttpErrorCode::RateLimited),
-            ) => {
-                return Ok(TasteAccess {
-                    status: None,
-                    membership: None,
-                });
-            }
+            // A failure is never "not available": the app then keeps what it can still
+            // offer, such as leaving.
             Err(error) => return Err(error),
         };
         if !status.available {
