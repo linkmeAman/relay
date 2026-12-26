@@ -263,3 +263,59 @@ fn summary_paths_report_new_mark() {
         assert!(message.parked && message.body.is_empty());
     }
 }
+
+#[test]
+fn wrong_events_do_not_stop_batch() {
+    for actor in [own(), uuid(0).parse().unwrap(), uuid(9).parse().unwrap()] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("db"), &[7; 32]).unwrap();
+        store.upsert_conversation(&row()).unwrap();
+        let wrong = DeletedAuthor {
+            conversation_id: chat(),
+            actor_id: actor,
+        };
+        let mut wrong_summary = row();
+        wrong_summary.peer_deleted = true;
+        wrong_summary.peer_user_id = actor;
+        let effects = store
+            .apply_batch_with_effects(
+                &[wrong_summary],
+                &[message(1, peer())],
+                &[],
+                &[],
+                &[wrong, deleted()],
+                EventSeq(2),
+                own(),
+            )
+            .unwrap();
+        assert_eq!(store.cursor().unwrap(), EventSeq(2));
+        assert_eq!(effects.affected_conversations, vec![chat()]);
+        assert_eq!(store.conversations().unwrap()[0].peer_user_id, peer());
+        assert!(store.page(chat(), None, 10).unwrap()[0].parked);
+    }
+}
+
+#[test]
+fn park_event_commits_before_ack_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut store = Store::open(&path, &[8; 32]).unwrap();
+    store.upsert_conversation(&row()).unwrap();
+    store
+        .apply_batch(&[message(1, peer())], EventSeq(1), own())
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "key", format!("x'{}'", "08".repeat(32)))
+        .unwrap();
+    conn.execute_batch("CREATE TRIGGER fail_cursor BEFORE UPDATE ON sync_state BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+    assert!(apply(&mut store, &[deleted()], 2).is_err());
+    conn.execute_batch("DROP TRIGGER fail_cursor").unwrap();
+    drop(conn);
+    drop(store);
+    let mut store = Store::open(&path, &[8; 32]).unwrap();
+    assert_eq!(store.cursor().unwrap(), EventSeq(1));
+    assert!(!store.page(chat(), None, 10).unwrap()[0].parked);
+    apply(&mut store, &[deleted()], 2).unwrap();
+    assert_eq!(store.cursor().unwrap(), EventSeq(2));
+    assert!(store.page(chat(), None, 10).unwrap()[0].parked);
+}

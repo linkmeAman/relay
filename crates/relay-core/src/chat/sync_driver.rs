@@ -16,8 +16,8 @@ use relay_protocol::{
     http::{ConversationListResponse, HistoryQuery},
 };
 use relay_storage::{
-    CommittedConversation, ConfirmedMessage, ConversationRow, PendingStatus, ReceiptEvent,
-    ReceiptKind,
+    CommittedConversation, ConfirmedMessage, ConversationRow, DeletedAuthor, PendingStatus,
+    ReceiptEvent, ReceiptKind,
 };
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
@@ -999,6 +999,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let mut messages = Vec::new();
                         let mut receipts = Vec::new();
                         let mut contacts = Vec::new();
+                        let mut deleted_authors = Vec::new();
                         for event in events {
                             match event.event_type {
                                 EventType::MessageNew => {
@@ -1029,6 +1030,15 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     });
                                 }
                                 EventType::ContactChanged => contacts.push(event.conversation_id),
+                                EventType::MessageParked if event.message_id.is_none() => {
+                                    // Without an actor there is nobody to mark; the sync goes on.
+                                    if let Some(actor_id) = event.actor_id {
+                                        deleted_authors.push(DeletedAuthor {
+                                            conversation_id: event.conversation_id,
+                                            actor_id,
+                                        });
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -1071,7 +1081,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                             &messages,
                                             &receipts,
                                             &contacts,
-                                            &[],
+                                            &deleted_authors,
                                             new_cursor,
                                             own,
                                         )?;

@@ -121,7 +121,7 @@ fn pending_send(
 /// same fields (ADR-053 §2).
 fn conversation_row(summary: ConversationSummary) -> ConversationRow {
     ConversationRow {
-        peer_deleted: false,
+        peer_deleted: summary.peer.deleted,
         id: summary.id,
         peer_user_id: summary.peer.user_id,
         peer_handle: summary.peer.handle,

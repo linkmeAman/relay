@@ -652,6 +652,7 @@ impl Store {
                 // The one place that chooses the line of a row (ADR-061, "Chat list"; ADR-063).
                 let draft: Option<Vec<u8>> = if state == PreviewState::Failed
                     || unread_count > 0
+                    || conversation.peer_deleted
                     || conversation.contact_state.is_some_and(|s| s.blocked_by_me)
                 {
                     None
@@ -989,6 +990,18 @@ impl Store {
             }
         };
         for conversation in conversations {
+            if conversation.peer_deleted
+                && !valid_deleted_author(
+                    &tx,
+                    DeletedAuthor {
+                        conversation_id: conversation.id,
+                        actor_id: conversation.peer_user_id,
+                    },
+                    Some(self_user_id),
+                )?
+            {
+                continue;
+            }
             track_ref(conversation.id);
             let prev = committed_with_contact_tx(&tx, conversation.id)?;
             upsert_conversation(&tx, conversation, true)?;
@@ -1000,10 +1013,8 @@ impl Store {
             }
         }
         for deleted in deleted_authors {
-            if deleted.actor_id == self_user_id
-                || deleted.actor_id.to_string() == "00000000-0000-0000-0000-000000000000"
-            {
-                return Err(StorageError::Database);
+            if !valid_deleted_author(&tx, *deleted, Some(self_user_id))? {
+                continue;
             }
             track_ref(deleted.conversation_id);
             park_author(&tx, *deleted)?;
@@ -1504,7 +1515,11 @@ fn apply_receipt(
         Ok(changed)
     }
 }
-fn park_author(conn: &Connection, deleted: DeletedAuthor) -> Result<(), StorageError> {
+fn valid_deleted_author(
+    conn: &Connection,
+    deleted: DeletedAuthor,
+    own: Option<UserId>,
+) -> Result<bool, StorageError> {
     let chat = deleted.conversation_id.to_string();
     let actor = deleted.actor_id.to_string();
     let peer: Option<String> = conn
@@ -1514,9 +1529,17 @@ fn park_author(conn: &Connection, deleted: DeletedAuthor) -> Result<(), StorageE
             |r| r.get(0),
         )
         .optional()?;
-    if actor == "00000000-0000-0000-0000-000000000000" || peer.is_some_and(|peer| peer != actor) {
+    Ok(Some(deleted.actor_id) != own
+        && actor != "00000000-0000-0000-0000-000000000000"
+        && peer.is_none_or(|peer| peer == actor))
+}
+
+fn park_author(conn: &Connection, deleted: DeletedAuthor) -> Result<(), StorageError> {
+    if !valid_deleted_author(conn, deleted, None)? {
         return Err(StorageError::Database);
     }
+    let chat = deleted.conversation_id.to_string();
+    let actor = deleted.actor_id.to_string();
     conn.execute(
         "INSERT OR IGNORE INTO deleted_authors (conversation_id, actor_id) VALUES (?1, ?2)",
         params![chat, actor],
