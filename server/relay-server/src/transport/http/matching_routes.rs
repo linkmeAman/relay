@@ -27,7 +27,8 @@ fn taste_data_route(method: &axum::http::Method, path: &str) -> bool {
     if *method == axum::http::Method::GET && path == "/v1/matching/test-taste/{id}" {
         return true;
     }
-    *method == axum::http::Method::DELETE && path == taste_paths::MEMBERSHIP_BY_ID
+    (*method == axum::http::Method::DELETE && path == taste_paths::MEMBERSHIP_BY_ID)
+        || (*method == axum::http::Method::POST && path == taste_paths::REPORT)
 }
 
 async fn gate<P: AuthPorts>(
@@ -79,10 +80,18 @@ async fn status<P: AuthPorts>(
     } else {
         None
     };
+    // An introduction is open only within an open membership.
+    let introduction_id = match (&state.introductions, membership_id) {
+        (Some(introductions), Some(_)) => introductions
+            .open_introduction_id(caller.user_id)
+            .await
+            .map_err(taste_routes::map_error)?,
+        _ => None,
+    };
     Ok(Json(MatchingStatusResponse {
         available: state.matching.may_use_memes(caller.user_id),
         membership_id,
-        introduction_id: None,
+        introduction_id,
     }))
 }
 
@@ -90,6 +99,13 @@ async fn status<P: AuthPorts>(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_report_is_a_taste_data_route_for_introductions() {
+        use axum::http::Method;
+        assert!(taste_data_route(&Method::POST, taste_paths::REPORT));
+        assert!(!taste_data_route(&Method::PUT, taste_paths::REPORT));
+        assert!(!taste_data_route(&Method::PUT, taste_paths::REPLY));
+    }
     use crate::{
         config::MatchingAccess,
         modules::{
@@ -99,7 +115,11 @@ mod tests {
             uow::StorageError,
             users::{Email, Handle, Password},
         },
-        transport::http::{rate_limit::tests::serve_as, router, state::TasteStatusLookup},
+        transport::http::{
+            rate_limit::tests::serve_as,
+            router,
+            state::{IntroductionStatusLookup, TasteStatusLookup},
+        },
     };
     use relay_domain::UserId;
     use sqlx::types::Uuid;
@@ -110,6 +130,17 @@ mod tests {
     struct StubTaste(Result<Option<Uuid>, TasteError>);
     impl TasteStatusLookup for StubTaste {
         fn open_membership_id(
+            &self,
+            _: UserId,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, TasteError>> + Send + '_>> {
+            let result = self.0;
+            Box::pin(async move { result })
+        }
+    }
+
+    struct StubIntroduction(Result<Option<Uuid>, TasteError>);
+    impl IntroductionStatusLookup for StubIntroduction {
+        fn open_introduction_id(
             &self,
             _: UserId,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, TasteError>> + Send + '_>> {
@@ -145,6 +176,15 @@ mod tests {
             head.to_owned(),
             body.to_owned(),
         )
+    }
+
+    async fn serve_status(state: AppState<impl AuthPorts>, stop: &CancellationToken) -> SocketAddr {
+        serve_as(
+            apply_gate(router(state.clone()), state),
+            [127, 0, 0, 1],
+            stop,
+        )
+        .await
     }
 
     fn access(enabled: bool, own: &str, tester: &str) -> MatchingAccess {
@@ -247,6 +287,29 @@ mod tests {
             &stop,
         )
         .await;
+        let with_introduction = |taste, introduction| {
+            state
+                .clone()
+                .with_taste(Arc::new(StubTaste(Ok(taste))))
+                .with_introductions(Arc::new(StubIntroduction(introduction)))
+        };
+        let introduction_id = Uuid::from_u128(98);
+        let introduced = serve_status(
+            with_introduction(Some(open_id), Ok(Some(introduction_id))),
+            &stop,
+        )
+        .await;
+        let not_introduced = serve_status(with_introduction(Some(open_id), Ok(None)), &stop).await;
+        let no_member =
+            serve_status(with_introduction(None, Ok(Some(introduction_id))), &stop).await;
+        let failing_introduction = serve_status(
+            with_introduction(Some(open_id), Err(TasteError::Storage(StorageError))),
+            &stop,
+        )
+        .await;
+        let mut switched_off = with_introduction(Some(open_id), Ok(Some(introduction_id)));
+        switched_off.matching = access(false, &owner, &tester);
+        let introduced_off = serve_status(switched_off, &stop).await;
         state.matching = access(false, &owner, &tester);
         let off = serve_as(
             apply_gate(
@@ -293,6 +356,25 @@ mod tests {
                 2,
                 serde_json::json!({"available": false, "membership_id": open_id}),
             ),
+            (
+                introduced,
+                2,
+                serde_json::json!({"available": false, "membership_id": open_id,
+                    "introduction_id": introduction_id}),
+            ),
+            (
+                introduced,
+                1,
+                serde_json::json!({"available": true, "membership_id": open_id,
+                    "introduction_id": introduction_id}),
+            ),
+            (
+                not_introduced,
+                2,
+                serde_json::json!({"available": false, "membership_id": open_id}),
+            ),
+            (no_member, 2, serde_json::json!({"available": false})),
+            (introduced_off, 1, serde_json::json!({"available": false})),
         ] {
             let (status, _, body) =
                 request(addr, "GET", paths::MATCHING_STATUS, token(index)).await;
@@ -304,6 +386,18 @@ mod tests {
         }
         let (status, _, body) =
             request(failing_status, "GET", paths::MATCHING_STATUS, token(0)).await;
+        assert_eq!(status, 500);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            "internal"
+        );
+        let (status, _, body) = request(
+            failing_introduction,
+            "GET",
+            paths::MATCHING_STATUS,
+            token(2),
+        )
+        .await;
         assert_eq!(status, 500);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],

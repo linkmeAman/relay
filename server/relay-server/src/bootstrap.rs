@@ -172,12 +172,15 @@ pub async fn run() -> anyhow::Result<()> {
     let mut state = AppState::new(auth.clone());
     state.contact_stops_enabled = contact_stops_enabled;
     state.matching = matching;
-    let (matching_pool, taste_service) = match start_matching(&state.matching, &db_config).await {
-        Ok(Some((matching_pool, taste_service))) => {
-            state = state.with_taste(taste_service.clone());
-            (Some(matching_pool), Some(taste_service))
+    let matching_services = match start_matching(&state.matching, &db_config).await {
+        Ok(Some((matching_pool, taste))) => {
+            let introductions = introduction_service(&matching_pool, state.matching.clone());
+            state = state
+                .with_taste(taste.clone())
+                .with_introductions(introductions.clone());
+            Some((matching_pool, taste, introductions))
         }
-        Ok(None) => (None, None),
+        Ok(None) => None,
         Err(err) => {
             pool.close().await;
             return Err(err);
@@ -244,6 +247,16 @@ pub async fn run() -> anyhow::Result<()> {
         relay_domain::SystemClock,
     );
     background_tasks.spawn(code_pruner.run(background_token.clone()));
+    // Taste data can remain after the matching switch is turned off.
+    let taste_pruner =
+        crate::modules::taste::TastePruner::new(crate::modules::taste::TasteRemoval::new(
+            postgres::PgUnitOfWork::new(pool.clone()),
+            postgres::taste::PgTasteRepository,
+            postgres::conversations::PgConversationRepository,
+            postgres::users::PgUserRepository::new(pool.clone()),
+            relay_domain::SystemClock,
+        ));
+    background_tasks.spawn(taste_pruner.run(background_token.clone()));
     if let Some((metrics_addr, metrics_listener)) = metrics_listener {
         tracing::info!(metrics_addr = %metrics_addr, "metrics listener starting");
         spawn_metrics_server(
@@ -264,10 +277,35 @@ pub async fn run() -> anyhow::Result<()> {
     .with_close_metrics(Arc::new(metrics.ws_close()))
     .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
     let mut app = http::router_with_chat_unchecked(state.clone(), conversations, ws_state.clone())
-        .merge(http::contact_stops_router(state.clone(), contact_stops))
+        .merge(http::contact_stops_router(
+            state.clone(),
+            Arc::clone(&contact_stops),
+        ))
         .merge(http::readiness_router_with_state(readiness.clone()));
-    if let Some(taste) = taste_service {
-        app = app.merge(http::taste_router(state.clone(), taste));
+    if let Some((matching_pool, taste, introductions)) = &matching_services {
+        let pictures = Arc::new(crate::modules::taste::PictureService::new(
+            postgres::PgUnitOfWork::new(matching_pool.clone()),
+            postgres::taste::PgTasteRepository,
+        ));
+        // Replies and reports write ordinary chats and blocks and wait for locks: ordinary pool.
+        let replies = introduction_service(&pool, state.matching.clone());
+        let reports = Arc::new(crate::modules::taste::ReportService::new(
+            postgres::PgUnitOfWork::new(pool.clone()),
+            postgres::taste::PgTasteRepository,
+            postgres::conversations::PgConversationRepository,
+            contact_stops,
+            relay_domain::UuidV7Generator,
+            contact_stops_enabled,
+        ));
+        app = app
+            .merge(http::taste_router(state.clone(), Arc::clone(taste)))
+            .merge(http::picture_router(state.clone(), pictures))
+            .merge(http::meeting_router(
+                state.clone(),
+                Arc::clone(introductions),
+                replies,
+                reports,
+            ));
     }
     let serve_result = serve_with_ordered_drain(
         listener,
@@ -287,7 +325,7 @@ pub async fn run() -> anyhow::Result<()> {
     auth.shutdown_email().await;
     background_token.cancel();
     shutdown_tasks(background_tasks).await;
-    if let Some(matching_pool) = matching_pool {
+    if let Some((matching_pool, ..)) = matching_services {
         matching_pool.close().await;
     }
     pool.close().await;
@@ -302,6 +340,39 @@ type MatchingTasteService = crate::modules::taste::TasteService<
     postgres::users::PgUserRepository,
     relay_domain::UuidV7Generator,
 >;
+
+type MatchingIntroductionService = crate::modules::taste::IntroductionService<
+    postgres::PgUnitOfWork,
+    postgres::taste_introductions::PgIntroductionRepository,
+    postgres::conversations::PgConversationRepository,
+    postgres::users::PgUserRepository,
+    relay_domain::UuidV7Generator,
+    postgres::sync::PgSyncRepository,
+    postgres::outbox::PgOutboxWriter,
+>;
+
+fn introduction_service(
+    pool: &sqlx::PgPool,
+    access: MatchingAccess,
+) -> Arc<MatchingIntroductionService> {
+    let uow = postgres::PgUnitOfWork::new(pool.clone());
+    Arc::new(crate::modules::taste::IntroductionService::new(
+        uow.clone(),
+        postgres::taste_introductions::PgIntroductionRepository,
+        postgres::conversations::PgConversationRepository,
+        crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
+            pool.clone(),
+        )),
+        crate::modules::conversations::ConversationsService::new(
+            uow.clone(),
+            postgres::conversations::PgConversationRepository,
+            relay_domain::UuidV7Generator,
+        ),
+        crate::modules::sync::SyncService::new(uow, postgres::sync::PgSyncRepository),
+        postgres::outbox::PgOutboxWriter,
+        access,
+    ))
+}
 
 async fn start_matching(
     matching: &MatchingAccess,

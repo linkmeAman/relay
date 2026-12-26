@@ -39,7 +39,7 @@ use crate::modules::{
     users::UserRepository,
 };
 
-const BODY_LIMIT_BYTES: usize = 32 * 1024;
+pub(super) const BODY_LIMIT_BYTES: usize = 32 * 1024;
 
 pub trait TasteApi: Send + Sync + 'static {
     fn membership(
@@ -231,6 +231,10 @@ const LIMIT_CHANGE: u8 = 1;
 const LIMIT_ANSWER: u8 = 2;
 const LIMIT_JOIN: u8 = 3;
 const LIMIT_LEAVE: u8 = 4;
+pub(super) const LIMIT_PICTURE: u8 = 5;
+pub(super) const LIMIT_INTRODUCTION: u8 = 6;
+pub(super) const LIMIT_REPLY: u8 = 7;
+pub(super) const LIMIT_REPORT: u8 = 8;
 
 pub(super) fn router<P: AuthPorts, T: TasteApi>(state: AppState<P>, service: Arc<T>) -> Router {
     let reads = Router::new()
@@ -279,7 +283,7 @@ pub(super) fn router<P: AuthPorts, T: TasteApi>(state: AppState<P>, service: Arc
         .with_state(state)
 }
 
-async fn limit_route<P: AuthPorts, const KIND: u8>(
+pub(super) async fn limit_route<P: AuthPorts, const KIND: u8>(
     State(state): State<AppState<P>>,
     request: Request,
     next: Next,
@@ -304,10 +308,14 @@ async fn limit_route<P: AuthPorts, const KIND: u8>(
 
 fn check_limit(limits: &HttpRateLimits, kind: u8, user: UserId) -> Result<(), ApiError> {
     match kind {
-        0 => limits.check_taste_read(user),
-        1 => limits.check_taste_change(user),
-        2 => limits.check_taste_answer(user),
+        LIMIT_READ => limits.check_taste_read(user),
+        LIMIT_CHANGE => limits.check_taste_change(user),
+        LIMIT_ANSWER => limits.check_taste_answer(user),
         LIMIT_LEAVE => limits.check_taste_leave(user),
+        LIMIT_PICTURE => limits.check_taste_picture(user),
+        LIMIT_INTRODUCTION => limits.check_taste_introduction(user),
+        LIMIT_REPLY => limits.check_taste_reply(user),
+        LIMIT_REPORT => limits.check_taste_report(user),
         _ => limits.check_taste_join(user),
     }
 }
@@ -325,7 +333,7 @@ pub(super) fn map_error(error: TasteError) -> ApiError {
     }
 }
 
-fn parse_id(id: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiError> {
+pub(super) fn parse_id(id: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiError> {
     let Path(raw) = id.map_err(|_| ApiError::InvalidRequest)?;
     raw.parse().map_err(|_| ApiError::InvalidRequest)
 }
@@ -380,6 +388,15 @@ fn hex_lower(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+pub(super) fn wire_card(card: taste::Card) -> wire::Card {
+    wire::Card {
+        id: card.id,
+        position: card.position,
+        description: card.description,
+        picture: hex_lower(&card.picture_hash),
+    }
 }
 
 async fn get_membership<T: TasteApi>(
@@ -528,16 +545,7 @@ async fn get_cards<T: TasteApi>(
         .deck(caller.user_id, id, after, limit)
         .await
         .map_err(map_error)?;
-    let cards = page
-        .cards
-        .into_iter()
-        .map(|card| wire::Card {
-            id: card.id,
-            position: card.position,
-            description: card.description,
-            picture: hex_lower(&card.picture_hash),
-        })
-        .collect();
+    let cards = page.cards.into_iter().map(wire_card).collect();
     Ok(Json(CardsResponse {
         cards,
         next_after: page.next_after,

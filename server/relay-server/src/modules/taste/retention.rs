@@ -164,4 +164,31 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn background_pruner_logs_only_counts() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "background_pruner_logs_only_counts",
+        ) {
+            return;
+        }
+        let (logs, _guard) = crate::telemetry::capture_logs();
+        let job = FakeCleanup::with_counts([Ok(5)]);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(TastePruner::new(job.clone()).run(cancel.clone()));
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let line: serde_json::Value = serde_json::from_str(logs.lines().next().unwrap()).unwrap();
+        assert_eq!(logs.lines().count(), 1);
+        assert_eq!(
+            line["fields"],
+            serde_json::json!({"message": "cleaned up left taste periods", "removed": 5, "failures": 0})
+        );
+    }
 }

@@ -15,6 +15,14 @@ pub trait TasteStatusLookup: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, TasteError>> + Send + '_>>;
 }
 
+/// The caller's open introduction, so that it can be reported after leaving the list (`ADR-069`).
+pub trait IntroductionStatusLookup: Send + Sync {
+    fn open_introduction_id(
+        &self,
+        user: UserId,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, TasteError>> + Send + '_>>;
+}
+
 pub struct AppState<P: AuthPorts> {
     pub auth: Arc<AuthService<P>>,
     /// Login, registration and WebSocket-connect limits (`SEC-018`, `SEC-019`, `SEC-021`).
@@ -22,6 +30,7 @@ pub struct AppState<P: AuthPorts> {
     pub contact_stops_enabled: bool,
     pub matching: MatchingAccess,
     pub taste: Option<Arc<dyn TasteStatusLookup>>,
+    pub introductions: Option<Arc<dyn IntroductionStatusLookup>>,
 }
 
 impl<P: AuthPorts> AppState<P> {
@@ -33,6 +42,7 @@ impl<P: AuthPorts> AppState<P> {
             contact_stops_enabled: false,
             matching: MatchingAccess::default(),
             taste: None,
+            introductions: None,
         }
     }
 
@@ -47,6 +57,12 @@ impl<P: AuthPorts> AppState<P> {
         self.taste = Some(taste);
         self
     }
+
+    /// Sets the introduction lookup used by `GET /v1/matching/status`.
+    pub fn with_introductions(mut self, introductions: Arc<dyn IntroductionStatusLookup>) -> Self {
+        self.introductions = Some(introductions);
+        self
+    }
 }
 
 impl<P: AuthPorts> Clone for AppState<P> {
@@ -57,6 +73,7 @@ impl<P: AuthPorts> Clone for AppState<P> {
             contact_stops_enabled: self.contact_stops_enabled,
             matching: self.matching.clone(),
             taste: self.taste.clone(),
+            introductions: self.introductions.clone(),
         }
     }
 }
