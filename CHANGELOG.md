@@ -16,6 +16,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Signing out from the page that says your local data couldn't be opened now asks first. Every sign-out question, and the one for resetting local data, says that unsent text on this phone is removed.
 
 ### Fixed
+- The app now warns you if removing sign-in details from this phone takes too long.
 - Signing out no longer gets stuck when the app gets no answer, and old sign-in data is cleared even if the next sign-in fails.
 - On very short windows, the main button scrolls with the form so its full touch target remains reachable.
 - On small phones, with large text and in landscape, the field you type in no longer hides behind the button at the bottom or the keyboard on the sign-in, sign-up, code and password screens. Its error text shows too, as far as the screen has room. Where the button has no room over the keyboard, as in landscape, it comes back when the keyboard closes.

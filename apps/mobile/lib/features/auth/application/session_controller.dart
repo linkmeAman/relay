@@ -33,6 +33,11 @@ class SessionController extends Notifier<SessionState> {
   // Three server requests can take up to 30 seconds after the local report.
   static const Duration signOutAnswerLimit = Duration(seconds: 35);
 
+  // Warn if clearing or a preceding storage write takes this long.
+  static const Duration clearNoticeLimit = Duration(seconds: 10);
+
+  final Set<Timer> _clearTimers = {};
+
   bool _clearOwed = false;
   int _clearGeneration = 0;
 
@@ -106,6 +111,12 @@ class SessionController extends Notifier<SessionState> {
 
   @override
   SessionState build() {
+    ref.onDispose(() {
+      for (final timer in _clearTimers) {
+        timer.cancel();
+      }
+      _clearTimers.clear();
+    });
     final engine = ref.watch(engineServiceProvider);
     if (engine != null) {
       final sub = engine.signedOutStream.listen((revision) {
@@ -542,20 +553,44 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  Future<void> _clearOwedSession(int run) async {
+  Future<void> _queueClear(int run) async {
+    final timer = Timer(clearNoticeLimit, () {
+      if (ref.mounted &&
+          run == _restoreRun &&
+          state.status == SessionStatus.signedOut) {
+        state = state.copyWith(credentialsNotCleared: true);
+      }
+    });
+    _clearTimers.add(timer);
     try {
       await _enqueueStorage(() async {
         if (run != _restoreRun || !_clearOwed) return;
         final generation = _clearGeneration;
         await _clearSession();
         if (generation == _clearGeneration) _clearOwed = false;
+        if (ref.mounted &&
+            run == _restoreRun &&
+            state.status == SessionStatus.signedOut) {
+          state = state.copyWith(credentialsNotCleared: false);
+        }
       });
+    } finally {
+      timer.cancel();
+      _clearTimers.remove(timer);
+    }
+  }
+
+  Future<void> _clearOwedSession(int run) async {
+    try {
+      await _queueClear(run);
     } on Object catch (error) {
       debugPrint(
         'SessionController.logout: clearSession failed (${error.runtimeType})',
       );
       // Nobody waits for this, so the controller can be gone by now.
-      if (run == _restoreRun && ref.mounted) {
+      if (ref.mounted &&
+          run == _restoreRun &&
+          state.status == SessionStatus.signedOut) {
         state = state.copyWith(credentialsNotCleared: true);
       }
     }
@@ -668,12 +703,7 @@ class SessionController extends Notifier<SessionState> {
       );
       _logoutRun = null;
       try {
-        await _enqueueStorage(() async {
-          if (run != _restoreRun) return;
-          final generation = _clearGeneration;
-          await _clearSession();
-          if (generation == _clearGeneration) _clearOwed = false;
-        });
+        await _queueClear(run);
       } on Object catch (error) {
         // Keep main's behavior after a failed clear; the notice tells the user.
         if (run == _restoreRun) _clearOwed = false;
@@ -682,7 +712,7 @@ class SessionController extends Notifier<SessionState> {
           'SessionController.logout: clearSession failed (${error.runtimeType})',
         );
       }
-      if (run != _restoreRun) return;
+      if (!ref.mounted || run != _restoreRun) return;
       state = SessionState(
         status: SessionStatus.signedOut,
         serverConfigured: state.serverConfigured,

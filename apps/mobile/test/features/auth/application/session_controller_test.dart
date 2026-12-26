@@ -34,6 +34,7 @@ ProviderContainer _container(
 }
 
 void main() {
+  _clearNoticeTests();
   _sessionStorageRegressions();
   test('restore on start refreshes and persists the session', () async {
     final auth = FakeAuthRepository()
@@ -2488,6 +2489,238 @@ void _sessionStorageRegressions() {
       expect(timedOut.credentialsNotCleared, isTrue);
     },
   );
+}
+
+void _clearNoticeTests() {
+  const url = 'http://127.0.0.1:8080';
+  const limit = SessionController.clearNoticeLimit;
+
+  for (final fails in [false, true]) {
+    testWidgets('slow sign-out clear ${fails ? 'fails' : 'succeeds'}', (
+      tester,
+    ) async {
+      final store = _NoticeStore()
+        ..session = sampleSession()
+        ..serverUrl = url;
+      final container = _container(FakeAuthRepository(), store);
+      final controller = container.read(sessionControllerProvider.notifier);
+      final gate = store.clearGate = Completer<void>();
+      var finished = false;
+      unawaited(controller.logout().then((_) => finished = true));
+      await tester.pump();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isFalse,
+      );
+      await tester.pump(limit - const Duration(milliseconds: 1));
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isFalse,
+      );
+      expect(finished, isFalse);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isTrue,
+      );
+      expect(finished, isFalse);
+      if (fails) {
+        gate.completeError(StateError('clear failed'));
+      } else {
+        gate.complete();
+      }
+      await tester.pump();
+      expect(finished, isTrue);
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        fails,
+      );
+      expect(store.session == null, !fails);
+    });
+  }
+
+  testWidgets('clear just before the limit never shows a notice', (
+    tester,
+  ) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(FakeAuthRepository(), store);
+    final gate = store.clearGate = Completer<void>();
+    unawaited(container.read(sessionControllerProvider.notifier).logout());
+    await tester.pump();
+    await tester.pump(limit - const Duration(milliseconds: 1));
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+    expect(store.session, isNull);
+  });
+
+  testWidgets('old clear cannot change a newer sign-in', (tester) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(FakeAuthRepository(), store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    final gate = store.clearGate = Completer<void>();
+    unawaited(controller.logout());
+    await tester.pump();
+    final login = controller.login(
+      serverUrl: url,
+      handle: 'new',
+      password: 'password',
+    );
+    await tester.pump(limit);
+    expect(container.read(sessionControllerProvider).busy, isTrue);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+    gate.complete();
+    await tester.pump();
+    expect(await login, isTrue);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+  });
+
+  testWidgets('owed clear after failed login warns while hanging', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository();
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    final first = store.clearGate = Completer<void>();
+    unawaited(controller.logout());
+    await tester.pump();
+    auth.failures['login'] = failure(RelayErrorCode.invalidCredentials);
+    final owed = store.clearGate = Completer<void>();
+    expect(
+      await controller.login(serverUrl: url, handle: 'new', password: 'wrong'),
+      isFalse,
+    );
+    first.completeError(StateError('first clear failed'));
+    await tester.pump();
+    await tester.pump(limit);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+    owed.complete();
+    await tester.pump();
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+    expect(store.session, isNull);
+  });
+
+  for (final owed in [false, true]) {
+    testWidgets(
+      'dispose during ${owed ? 'owed clear failure' : 'hanging clear'}',
+      (tester) async {
+        final auth = FakeAuthRepository();
+        final store = _NoticeStore()
+          ..session = sampleSession()
+          ..serverUrl = url;
+        final container = _container(auth, store);
+        final controller = container.read(sessionControllerProvider.notifier);
+        final first = store.clearGate = Completer<void>();
+        unawaited(controller.logout());
+        await tester.pump();
+        var pending = first;
+        if (owed) {
+          auth.failures['login'] = failure(RelayErrorCode.invalidCredentials);
+          pending = store.clearGate = Completer<void>();
+          expect(
+            await controller.login(
+              serverUrl: url,
+              handle: 'new',
+              password: 'wrong',
+            ),
+            isFalse,
+          );
+          first.completeError(StateError('first clear failed'));
+          await tester.pump();
+        }
+        container.dispose();
+        await tester.pump(limit);
+        if (owed) {
+          pending.completeError(StateError('clear failed'));
+        } else {
+          pending.complete();
+        }
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('a stuck preceding write starts the clear notice clock', (
+    tester,
+  ) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(FakeAuthRepository(), store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    final write = store.writeSessionGate = Completer<void>();
+    final login = controller.login(
+      serverUrl: url,
+      handle: 'first',
+      password: 'password',
+    );
+    await tester.pump();
+    expect(store.writeAttempts, 1);
+    unawaited(controller.logout());
+    await tester.pump();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedOut,
+    );
+    await tester.pump(limit);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+    expect(store.clearCalls, 0);
+    write.complete();
+    await tester.pump();
+    expect(await login, isFalse);
+    expect(store.session, isNull);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+  });
+}
+
+class _NoticeStore extends FakeSessionStore {
+  Completer<void>? clearGate;
+
+  @override
+  Future<void> clearSession() async {
+    final gate = clearGate;
+    clearGate = null;
+    await gate?.future;
+    await super.clearSession();
+  }
 }
 
 /// Reports the session the engine held, then lets the engine sign it out
