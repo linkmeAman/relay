@@ -721,3 +721,20 @@ async fn listen_transient_refresh_failures_exhaust_five_backoff_attempts() {
     assert_eq!(refreshes.load(Ordering::SeqCst), 6);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn formats_contact_changed_event_line() {
+    let conversation_id = "019b0000-0000-7000-8000-000000000100".parse().unwrap();
+    let event = Event {
+        event_seq: EventSeq(7),
+        event_type: EventType::ContactChanged,
+        conversation_id,
+        message_id: None,
+        sequence_number: None,
+        actor_id: None,
+    };
+    assert_eq!(
+        format_event_line(&event),
+        format!("event\t7\tcontact.changed\t{conversation_id}\t#-")
+    );
+}

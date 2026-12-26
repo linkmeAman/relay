@@ -551,10 +551,10 @@ mod tests {
         value.id = ConversationId("019b0000-0000-7000-8000-000000000100".parse().unwrap());
         value.peer_user_id = UserId("019b0000-0000-7000-8000-000000000010".parse().unwrap());
         value.peer_handle = "peer_1".into();
-        value.last_sequence = 0;
-        value.last_read_sequence = None;
-        value.peer_delivered_sequence = None;
-        value.peer_read_sequence = None;
+        value.last_sequence = 5;
+        value.last_read_sequence = Some(2);
+        value.peer_delivered_sequence = Some(4);
+        value.peer_read_sequence = Some(3);
         value.blocked_by_me = true;
         value.created_at = OffsetDateTime::parse("2026-12-08T12:00:00Z", &Rfc3339).unwrap();
         assert_eq!(
