@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record)\n         VALUES ($1, 1, 'en', 'meme', '\\x01', 'rights') /* cleanup card */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f44aef48ed9bf5931f2b9e79706944a70df95fe55d6551b5aa3482fa32ab1a6"
+}

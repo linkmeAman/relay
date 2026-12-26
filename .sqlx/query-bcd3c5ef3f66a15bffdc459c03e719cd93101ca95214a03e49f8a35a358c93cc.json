@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', $2) /* removal chat */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bcd3c5ef3f66a15bffdc459c03e719cd93101ca95214a03e49f8a35a358c93cc"
+}

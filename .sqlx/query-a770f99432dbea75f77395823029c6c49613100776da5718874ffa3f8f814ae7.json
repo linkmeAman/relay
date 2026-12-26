@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT own.other_user_id,\n            (other.reply = 'interested') AS \"peer_interested?\",\n            COALESCE((ma.id IS NOT NULL AND mb.id IS NOT NULL AND NOT ma.paused AND NOT mb.paused\n             AND ma.introductions_enabled AND mb.introductions_enabled\n             AND sa.membership_id = i.membership_a AND sb.membership_id = i.membership_b), false) AS \"eligible!\",\n            tm.conversation_id\n            FROM taste_introductions i\n            JOIN taste_introduction_sides own ON own.introduction_id = i.id AND own.user_id = $1\n            JOIN taste_memberships mine ON mine.id = own.membership_id AND mine.left_at IS NULL\n            LEFT JOIN taste_introduction_sides other ON other.introduction_id = i.id AND other.user_id = own.other_user_id\n            LEFT JOIN taste_introduction_sides sa ON sa.introduction_id = i.id AND sa.user_id = i.user_a\n            LEFT JOIN taste_introduction_sides sb ON sb.introduction_id = i.id AND sb.user_id = i.user_b\n            LEFT JOIN taste_memberships ma ON ma.id = i.membership_a AND ma.user_id = i.user_a AND ma.left_at IS NULL\n            LEFT JOIN taste_memberships mb ON mb.id = i.membership_b AND mb.user_id = i.user_b AND mb.left_at IS NULL\n            LEFT JOIN taste_matches tm ON tm.user_a = i.user_a AND tm.user_b = i.user_b\n            WHERE i.id = $2 AND i.closes_at > clock_timestamp()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "other_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_introduction_sides",
+            "name": "other_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "peer_interested?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "eligible!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "conversation_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_matches",
+            "name": "conversation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "a770f99432dbea75f77395823029c6c49613100776da5718874ffa3f8f814ae7"
+}

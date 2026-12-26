@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_memberships\n            (id, user_id, nickname, city, language, intent, humour_tags, consent_version, consented_at, introductions_enabled, paused, generation, joined_at, left_at)\n         VALUES ($1, $2, 'C', 'NYC', 'en', 'open', ARRAY[]::text[], '1', now() - interval '1 day', true, false, 1, now() - interval '1 day', now() - interval '1 hour') /* barrier period */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "414dc4c3cf347b992f7146c238b16ef2079b0cf44d2bfbc0ad92255d48c43300"
+}

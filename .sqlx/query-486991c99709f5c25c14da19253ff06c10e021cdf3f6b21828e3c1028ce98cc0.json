@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios') /* taste removal fixture */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "486991c99709f5c25c14da19253ff06c10e021cdf3f6b21828e3c1028ce98cc0"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_memberships (id, user_id, nickname, city, language, intent, humour_tags, consent_version, consented_at, introductions_enabled, paused, generation, joined_at) VALUES ($1, $2, 'nickname', 'city', 'en', 'open', '{}', '1', now(), true, false, 0, now()) /* rejoin */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c53b20babd97eeac25e8456a76f8752a42f088d6220b02a4d6bd8e98d88bacb"
+}

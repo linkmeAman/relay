@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record, withdrawn_at) VALUES ($1, $2, 'en', 'card', '\\x00', 'test', CASE WHEN $2 = 2 THEN now() END)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "634b3d3783a848d5d5c5d22c448d0f06015beb75a4fd1be29eec5e9f69d5bddd"
+}

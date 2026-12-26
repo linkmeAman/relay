@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contact_stops (from_user, to_user, reason) VALUES ($1, $2, 'block') /* reverse */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "541733a57d7af64b6014a0ff7c09ab725499721cd8a9f7f239026f985b6f522e"
+}

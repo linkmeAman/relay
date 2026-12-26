@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_introduction_likes (introduction_id, position, card_id)\n         VALUES ($1, 1, $2) /* cleanup open likes */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "090a1ed4ed7d7accbacebd3155d012c58c67ebc392e0dc35eb4106083241cce6"
+}

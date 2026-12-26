@@ -17,8 +17,8 @@ pub use model::{
     BlockedPeoplePage, BlockedPerson, BlockedPersonCursor, ConversationCursor, ConversationPage,
 };
 pub use ports::{
-    AdvancingMember, BlockedPeopleReader, ContactStop, ContactStopReason, ContactStopRepository,
-    ConversationApi, ConversationDeliveryRepository, ConversationListing,
+    AdvancingMember, BlockedPeopleReader, ContactStop, ContactStopReason, ContactStopRemoval,
+    ContactStopRepository, ConversationApi, ConversationDeliveryRepository, ConversationListing,
     ConversationReadRepository, ReceiptPositions,
 };
 pub use service::ConversationHttpService;

@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id, m.user_id, m.left_at AS \"left_at!\"\n             FROM taste_memberships m\n             WHERE m.left_at IS NOT NULL\n               AND (\n                   $2::timestamptz IS NULL\n                   OR m.left_at > $2\n                   OR (m.left_at = $2 AND m.id > $3::uuid)\n               )\n               AND NOT (\n                   m.nickname = ''\n                   AND EXISTS (\n                       SELECT 1 FROM taste_introductions i\n                       WHERE (i.membership_a = m.id OR i.membership_b = m.id)\n                         AND i.closes_at > $1\n                   )\n                   AND NOT EXISTS (\n                       SELECT 1 FROM taste_introductions i\n                       WHERE (i.membership_a = m.id OR i.membership_b = m.id)\n                         AND i.closes_at <= $1\n                   )\n               )\n             ORDER BY m.left_at ASC, m.id ASC\n             LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "left_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "left_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a0de5984b5d2e63e0e348ada0530fe8ddf42034350f20a4820d4e7019d91b3f0"
+}

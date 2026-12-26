@@ -72,18 +72,8 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
             {
                 return Err(ConversationsError::NotFound);
             }
-            match self
-                .repo
-                .create_direct(
-                    &mut tx,
-                    ConversationId(self.ids.new_id()),
-                    &key,
-                    caller,
-                    peer,
-                )
-                .await
-            {
-                Ok(created) => (created, true),
+            match self.open_locked(&mut tx, caller, peer).await {
+                Ok(result) => result,
                 // A writer bypassing the pair lock can still win the unique-key race.
                 Err(CreateDirectError::AlreadyExists) => {
                     drop(tx);
@@ -100,6 +90,23 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
             }
         };
         Ok((tx, result.0, result.1))
+    }
+    /// Reuses or creates a direct chat after the caller holds the pair and user locks.
+    pub async fn open_locked(
+        &self,
+        tx: &mut U::Tx,
+        caller: UserId,
+        peer: UserId,
+    ) -> Result<(Conversation, bool), CreateDirectError> {
+        let key = DirectKey::new(caller, peer).map_err(|_| StorageError)?;
+        if let Some(found) = self.repo.find_direct(tx, &key).await? {
+            return Ok((found, false));
+        }
+        let created = self
+            .repo
+            .create_direct(tx, ConversationId(self.ids.new_id()), &key, caller, peer)
+            .await?;
+        Ok((created, true))
     }
     pub async fn list(
         &self,

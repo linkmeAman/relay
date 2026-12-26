@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_adult_answers (user_id, answer, answered_at)\n         VALUES ($1, 'confirmed', now()), ($2, 'confirmed', now()), ($3, 'confirmed', now()) /* removal adult */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e81a8814203414f748bdccd8da2346b1d93790f6e0effbd9f1f98334c553f4bf"
+}

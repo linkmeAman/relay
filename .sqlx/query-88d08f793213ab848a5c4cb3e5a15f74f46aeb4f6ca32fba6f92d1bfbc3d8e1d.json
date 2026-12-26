@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_introduction_sides WHERE introduction_id = $1 /* open pair */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "88d08f793213ab848a5c4cb3e5a15f74f46aeb4f6ca32fba6f92d1bfbc3d8e1d"
+}

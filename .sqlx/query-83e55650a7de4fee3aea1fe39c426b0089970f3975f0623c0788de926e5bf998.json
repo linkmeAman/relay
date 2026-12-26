@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_introduction_sides SET reply = NULL WHERE introduction_id = $1 /* reuse */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "83e55650a7de4fee3aea1fe39c426b0089970f3975f0623c0788de926e5bf998"
+}

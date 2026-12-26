@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.other_user_id FROM taste_introduction_sides s\n            JOIN taste_introductions i ON i.id = s.introduction_id\n            JOIN taste_memberships m ON m.id = s.membership_id AND m.left_at IS NULL\n            WHERE s.user_id = $1 AND i.id = $2 AND i.closes_at > clock_timestamp()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "other_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_introduction_sides",
+            "name": "other_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0810b0099939f20652697688a26e823e15b577de8c9b87953c452069a12b7404"
+}

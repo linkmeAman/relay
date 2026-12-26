@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM contact_stops WHERE from_user = $1 AND to_user = $2 /* reverse */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "efa658096aadb2ef9156b3ee43da0f3c908ca28c0512bc44554385b031e32bd3"
+}

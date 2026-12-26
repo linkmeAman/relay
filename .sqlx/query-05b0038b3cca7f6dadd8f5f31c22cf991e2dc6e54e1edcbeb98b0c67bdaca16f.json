@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                 (m_a.id IS NOT NULL AND m_a.left_at IS NULL\n                  AND m_b.id IS NOT NULL AND m_b.left_at IS NULL) AS \"both_open!\"\n             FROM taste_introductions i\n             LEFT JOIN taste_memberships m_a ON m_a.id = i.membership_a\n             LEFT JOIN taste_memberships m_b ON m_b.id = i.membership_b\n             WHERE i.id = $1\n               AND i.closes_at <= $2\n               AND NOT EXISTS (\n                   SELECT 1 FROM taste_matches m\n                   WHERE m.user_a = i.user_a AND m.user_b = i.user_b\n               )\n             FOR UPDATE OF i",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "both_open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "05b0038b3cca7f6dadd8f5f31c22cf991e2dc6e54e1edcbeb98b0c67bdaca16f"
+}

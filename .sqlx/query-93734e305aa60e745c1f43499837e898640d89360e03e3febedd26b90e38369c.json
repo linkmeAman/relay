@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (\n            (SELECT count(*) FROM taste_introductions WHERE id = $1)\n            + (SELECT count(*) FROM taste_memberships WHERE id = $2)\n            + (SELECT count(*) FROM taste_adult_answers WHERE user_id = $3)\n         ) AS \"count!\" /* alice gone after close */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "93734e305aa60e745c1f43499837e898640d89360e03e3febedd26b90e38369c"
+}

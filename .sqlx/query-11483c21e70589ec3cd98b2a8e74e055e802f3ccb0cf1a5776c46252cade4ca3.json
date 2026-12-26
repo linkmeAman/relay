@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_introduction_sides SET reply = $3 WHERE introduction_id = $1 AND user_id = $2 AND EXISTS (SELECT 1 FROM taste_introductions i WHERE i.id = $1 AND i.closes_at > clock_timestamp())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "11483c21e70589ec3cd98b2a8e74e055e802f3ccb0cf1a5776c46252cade4ca3"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_memberships\n             SET nickname = '',\n                 city = '',\n                 language = '',\n                 intent = '',\n                 humour_tags = '{}'\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa562a89d5eafbf283a88070ed2be1823175f22fbee4047d37c8456b089a938e"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_introduction_sides (introduction_id, round_number, membership_id, user_id, other_user_id, other_nickname, reply) VALUES ($1, 1, $2, $3, $4, 'nickname', 'interested')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d23f85c4ee4bd6eb89dc73692ef3c7b3d8e84f69d8568872061a98f5e2ef55d7"
+}

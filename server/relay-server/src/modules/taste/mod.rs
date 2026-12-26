@@ -1,8 +1,11 @@
 mod answers;
 mod error;
+mod introductions;
 mod model;
 mod pictures;
 mod ports;
+mod removal;
+mod retention;
 mod service;
 
 pub use answers::{
@@ -10,6 +13,10 @@ pub use answers::{
     TasteAnswersReader, TasteAnswersWriter,
 };
 pub use error::TasteError;
+pub use introductions::{
+    Current, Introduction, IntroductionRepository, IntroductionService, IntroductionState,
+    ReplyOutcome,
+};
 pub use model::{
     AdultAnswer, CONSENT_VERSION, JoinOutcome, Membership, MembershipOverview, Profile,
 };
@@ -18,4 +25,9 @@ pub use pictures::{
     PictureService, TasteCardStore, TastePictures,
 };
 pub use ports::{TasteReader, TasteWriter};
+pub use removal::{
+    CleanupResult, ExpiredIntroduction, LeftPeriod, LeftPeriodCursor, TasteRemoval,
+    TasteRemovalRepository,
+};
+pub use retention::{TASTE_CLEANUP_BATCH, TASTE_CLEANUP_INTERVAL, TasteCleanup, TastePruner};
 pub use service::TasteService;

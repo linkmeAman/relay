@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_adult_answers (user_id, answer, answered_at) VALUES ($1, 'confirmed', now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27ed171684c1cd953370572c0646998a4a6c0e9cfe0a9f51f3435c0db87975d4"
+}

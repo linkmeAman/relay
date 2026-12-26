@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (\n                (SELECT count(*) FROM taste_adult_answers WHERE user_id = $1)\n                + (SELECT count(*) FROM taste_memberships WHERE user_id = $1)\n                + (SELECT count(*) FROM taste_answers\n                   WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_answer_revisions\n                   WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1)\n                      OR device_id IN (SELECT id FROM devices WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_round_snapshot\n                   WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_waits\n                   WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_introductions WHERE user_a = $1 OR user_b = $1)\n                + (SELECT count(*) FROM taste_introduction_sides\n                   WHERE user_id = $1\n                      OR other_user_id = $1\n                      OR membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_introduction_scores\n                   WHERE introduction_id IN (SELECT id FROM taste_introductions WHERE user_a = $1 OR user_b = $1)\n                      OR membership_a IN (SELECT id FROM taste_memberships WHERE user_id = $1)\n                      OR membership_b IN (SELECT id FROM taste_memberships WHERE user_id = $1))\n                + (SELECT count(*) FROM taste_introduction_likes\n                   WHERE introduction_id IN (SELECT id FROM taste_introductions WHERE user_a = $1 OR user_b = $1))\n                + (SELECT count(*) FROM taste_matches WHERE user_a = $1 OR user_b = $1)\n            ) AS \"count!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3421e5a776dedfa8047b7ae045da969f0360f8adfe570a4f3f703d426fa283cf"
+}

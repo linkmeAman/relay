@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_matches WHERE user_a = $1 AND user_b = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7bf5c5b2c1b200c26294a0bfc954d91e0c2bb71733647a3912338cebf3e2bcdf"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH target AS MATERIALIZED (\n                SELECT id\n                FROM taste_introductions\n                WHERE user_a = $1 OR user_b = $1\n                ORDER BY id\n                FOR UPDATE\n            )\n            DELETE FROM taste_introductions i\n            USING target t\n            WHERE i.id = t.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b0342c4257950ea2b775654e523d413b81c7b07346afae9733ad4a65b770234"
+}

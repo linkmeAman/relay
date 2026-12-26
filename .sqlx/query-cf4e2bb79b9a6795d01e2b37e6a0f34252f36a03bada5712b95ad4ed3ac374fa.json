@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_introduction_scores (introduction_id, membership_a, membership_b, trial_group, score)\n         VALUES ($1, $2, $3, 'random', 0) /* cleanup expired score */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf4e2bb79b9a6795d01e2b37e6a0f34252f36a03bada5712b95ad4ed3ac374fa"
+}
