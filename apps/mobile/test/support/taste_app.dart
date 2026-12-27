@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -144,8 +145,8 @@ class TasteApp {
         container: container,
         child: MaterialApp.router(
           theme: brightness == Brightness.light
-              ? AppTheme.light()
-              : AppTheme.dark(),
+              ? AppTheme.forLook(RelayLook.fresh)
+              : AppTheme.forLook(RelayLook.pop),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           builder: (context, inner) => MediaQuery(

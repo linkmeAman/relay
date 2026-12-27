@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/ui/brand/relay_illustration.dart';
 import 'package:relay/core/ui/brand/relay_mark.dart';
+import 'package:relay/core/ui/brand/relay_meme_icon.dart';
 import 'package:relay/core/ui/brand/relay_wordmark.dart';
 import 'package:relay/core/ui/components/relay_app_bar.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
@@ -20,6 +21,7 @@ import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/core/ui/components/relay_icon_button.dart';
 import 'package:relay/core/ui/components/relay_loading_view.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
+import 'package:relay/core/ui/components/relay_nav_bar.dart';
 import 'package:relay/core/ui/components/relay_search_field.dart';
 import 'package:relay/core/ui/components/relay_section.dart';
 import 'package:relay/core/ui/components/relay_settings_row.dart';
@@ -82,6 +84,42 @@ Widget _opener(void Function(BuildContext context) open) => Builder(
 
 /// Every `design/11` component, as it appears on a screen (UIA-040, UID-040).
 final Map<String, GoldenCase> components = {
+  'navigation_bar': GoldenCase(
+    () => Builder(
+      builder: (context) {
+        final colors = RelaySemanticColors.of(context);
+        RelayNavBar bar(int selected, int count) => RelayNavBar(
+          selectedIndex: selected,
+          onSelected: (_) {},
+          items: [
+            RelayNavItem(
+              icon: const Icon(Icons.chat_bubble_outline_rounded),
+              selectedIcon: const Icon(Icons.chat_bubble_rounded),
+              label: 'Chats',
+              semantics: 'Chats',
+              area: colors.areaChats,
+              count: count,
+            ),
+            RelayNavItem(
+              icon: const RelayMemeIcon(),
+              selectedIcon: const RelayMemeIcon(filled: true),
+              label: 'Memes',
+              semantics: 'Memes',
+              area: colors.areaMemes,
+            ),
+            RelayNavItem(
+              icon: const Icon(Icons.person_outline_rounded),
+              selectedIcon: const Icon(Icons.person_rounded),
+              label: 'You',
+              semantics: 'You',
+              area: colors.areaYou,
+            ),
+          ],
+        );
+        return _column([bar(1, 3), bar(0, 100)]);
+      },
+    ),
+  ),
   // §1 Actions
   'button_primary': GoldenCase(
     () => RelayButton(label: 'Continue', onPressed: _noop),

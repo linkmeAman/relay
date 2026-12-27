@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../tokens/relay_semantic_colors.dart';
+
 /// The outlined or filled Memes destination icon.
 class RelayMemeIcon extends StatelessWidget {
   const RelayMemeIcon({super.key, this.filled = false});
@@ -15,7 +17,7 @@ class RelayMemeIcon extends StatelessWidget {
       size: Size.square(theme.size ?? 24),
       painter: _MemePainter(
         theme.color ?? Theme.of(context).colorScheme.onSurface,
-        Theme.of(context).colorScheme.primaryContainer,
+        RelaySemanticColors.of(context).areaMemes.fill,
         filled,
       ),
     );

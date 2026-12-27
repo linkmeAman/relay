@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -52,7 +54,10 @@ void main() {
   // Some tests format a time before the app has loaded the date formats.
   setUpAll(() => initializeDateFormatting('en'));
 
-  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+  for (final theme in [
+    AppTheme.forLook(RelayLook.fresh),
+    AppTheme.forLook(RelayLook.pop),
+  ]) {
     testWidgets(
       'deleted_message_semantics preview at 200% in ${theme.brightness}',
       (tester) async {

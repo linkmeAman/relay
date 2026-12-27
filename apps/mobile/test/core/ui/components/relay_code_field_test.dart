@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,7 +14,7 @@ Widget _app(
   double width = 400,
 }) {
   return MaterialApp(
-    theme: AppTheme.light(),
+    theme: AppTheme.forLook(RelayLook.fresh),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, inner) => MediaQuery(
@@ -237,7 +238,7 @@ void main() {
       await tester.pumpWidget(_app(harness.field()));
       await tester.enterText(_input, '12');
       await tester.pump();
-      final scheme = AppTheme.light().colorScheme;
+      final scheme = AppTheme.forLook(RelayLook.fresh).colorScheme;
       final borders = _boxes(tester)
           .map((box) => (box.border! as Border).top)
           .toList();
@@ -251,7 +252,7 @@ void main() {
     testWidgets('an error outlines every box in error', (tester) async {
       final harness = _Harness();
       await tester.pumpWidget(_app(harness.field(error: 'Wrong code')));
-      final scheme = AppTheme.light().colorScheme;
+      final scheme = AppTheme.forLook(RelayLook.fresh).colorScheme;
       for (final box in _boxes(tester)) {
         expect((box.border! as Border).top.color, scheme.error);
       }
@@ -280,7 +281,7 @@ void main() {
       await tester.pump();
       final shake = tester.state<RelayShakeState>(find.byType(RelayShake));
       expect(shake.isShaking, isFalse);
-      final scheme = AppTheme.light().colorScheme;
+      final scheme = AppTheme.forLook(RelayLook.fresh).colorScheme;
       expect((_boxes(tester).first.border! as Border).top.color, scheme.error);
     });
 

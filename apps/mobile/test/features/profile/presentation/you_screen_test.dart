@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter/semantics.dart';
@@ -89,7 +91,7 @@ Future<GoRouter> _pumpRouted(
     ProviderScope(
       overrides: _overrides(profile ?? FakeProfileRepository()),
       child: MaterialApp.router(
-        theme: AppTheme.light(),
+        theme: AppTheme.forLook(RelayLook.fresh),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         routerConfig: router,

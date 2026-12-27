@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -81,7 +83,7 @@ class _App {
           contactsRepositoryProvider.overrideWithValue(contacts),
         ],
         child: MaterialApp.router(
-          theme: AppTheme.light(),
+          theme: AppTheme.forLook(RelayLook.fresh),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           routerConfig: router,

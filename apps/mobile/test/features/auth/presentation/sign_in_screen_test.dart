@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -78,8 +80,8 @@ class _App {
           if (session != null) sessionControllerProvider.overrideWith(session!),
         ],
         child: MaterialApp.router(
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
+          theme: AppTheme.forLook(RelayLook.fresh),
+          darkTheme: AppTheme.forLook(RelayLook.pop),
           themeMode: themeMode,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,

@@ -10,6 +10,7 @@ import 'package:relay/core/ui/components/relay_sheet.dart';
 import 'package:relay/core/ui/components/relay_step_header.dart';
 import 'package:relay/core/ui/components/relay_step_progress.dart';
 import 'package:relay/core/ui/tokens/relay_radius.dart';
+import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 
 import 'harness.dart';
 
@@ -524,7 +525,7 @@ void main() {
       expect(tester.getSize(find.byKey(const Key('sub'))).height, 72);
     });
 
-    testWidgets('a 24 dp icon, bodyLarge title, bodyMedium subtitle', (
+    testWidgets('a 20 dp icon, bodyLarge title, bodyMedium subtitle', (
       tester,
     ) async {
       await tester.pumpWidget(
@@ -538,8 +539,13 @@ void main() {
       );
       final theme = Theme.of(tester.element(find.byType(RelaySettingsRow)));
       final icon = tester.widget<Icon>(find.byIcon(Icons.devices_rounded));
-      expect(icon.size, 24);
-      expect(icon.color, theme.colorScheme.onSurfaceVariant);
+      expect(icon.size, 20);
+      expect(
+        icon.color,
+        RelaySemanticColors.of(tester.element(find.byType(RelaySettingsRow)))
+            .iconTile
+            .on,
+      );
       final title = tester.widget<Text>(find.text('Devices'));
       expect(title.style?.fontSize, theme.textTheme.bodyLarge?.fontSize);
       expect(title.style?.color, theme.colorScheme.onSurface);
@@ -561,7 +567,7 @@ void main() {
       final scheme = schemeOf(tester, find.byType(RelaySettingsRow));
       expect(
         tester.widget<Icon>(find.byIcon(Icons.logout_rounded)).color,
-        scheme.error,
+        scheme.onError,
       );
       expect(
         tester.widget<Text>(find.text('Sign out')).style?.color,
@@ -569,7 +575,7 @@ void main() {
       );
     });
 
-    testWidgets('tone draws a 34 dp colored tile around a 20 dp icon', (
+    testWidgets('draws a 34 dp colored tile around a 20 dp icon', (
       tester,
     ) async {
       await tester.pumpWidget(
@@ -580,29 +586,29 @@ void main() {
                 key: Key('accent'),
                 title: 'Devices',
                 icon: Icons.devices_rounded,
-                tone: RelaySettingsTone.accent,
               ),
               RelaySettingsRow(
                 key: Key('brand'),
                 title: 'Settings',
                 icon: Icons.settings_rounded,
-                tone: RelaySettingsTone.brand,
               ),
               RelaySettingsRow(
                 key: Key('error'),
                 title: 'Sign out',
                 icon: Icons.logout_rounded,
                 destructive: true,
-                tone: RelaySettingsTone.brand,
               ),
             ],
           ),
         ),
       );
       final scheme = schemeOf(tester, find.byType(Column).first);
+      final tile = RelaySemanticColors.of(
+        tester.element(find.byType(RelaySettingsRow).first),
+      ).iconTile;
       for (final (key, iconData, bg, fg) in [
-        ('accent', Icons.devices_rounded, scheme.secondary, scheme.onSecondary),
-        ('brand', Icons.settings_rounded, scheme.primary, scheme.onPrimary),
+        ('accent', Icons.devices_rounded, tile.fill, tile.on),
+        ('brand', Icons.settings_rounded, tile.fill, tile.on),
         ('error', Icons.logout_rounded, scheme.error, scheme.onError),
       ]) {
         final iconFinder = find.descendant(

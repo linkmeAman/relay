@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,8 +52,8 @@ void main() {
     usePhone(tester, size: size);
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
+        theme: AppTheme.forLook(RelayLook.fresh),
+        darkTheme: AppTheme.forLook(RelayLook.pop),
         themeMode: brightness == Brightness.dark
             ? ThemeMode.dark
             : ThemeMode.light,

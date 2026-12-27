@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_colors.dart';
@@ -6,15 +7,28 @@ import '../tokens/relay_semantic_colors.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import '../tokens/relay_typography.dart';
+import 'relay_look.dart';
 
-/// Light and dark Material 3 themes of "Baton", built only from tokens
-/// (ADR-030, UID-001, UID-003). The app follows the system brightness; there
-/// is no in-app toggle and no dynamic color.
+/// Material themes for the available looks.
 abstract final class AppTheme {
-  static ThemeData light() =>
-      _build(RelayColors.light, RelayColors.lightSemantic);
+  static ThemeData forLook(RelayLook look) => switch (look) {
+    RelayLook.fresh => _build(RelayColors.fresh, RelayColors.freshSemantic),
+    RelayLook.sunset => _build(RelayColors.sunset, RelayColors.sunsetSemantic),
+    RelayLook.pop => _build(RelayColors.pop, RelayColors.popSemantic),
+  };
 
-  static ThemeData dark() => _build(RelayColors.dark, RelayColors.darkSemantic);
+  static SystemUiOverlayStyle overlayFor(ColorScheme scheme) {
+    final dark = scheme.brightness == Brightness.dark;
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: scheme.surface,
+      statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+      systemNavigationBarIconBrightness: dark
+          ? Brightness.light
+          : Brightness.dark,
+    );
+  }
 
   static ThemeData _build(ColorScheme scheme, RelaySemanticColors semantic) {
     final textTheme = RelayTypography.textTheme().apply(
@@ -170,6 +184,7 @@ abstract final class AppTheme {
         ),
       ),
       appBarTheme: AppBarTheme(
+        systemOverlayStyle: overlayFor(scheme),
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,
         surfaceTintColor: Colors.transparent,

@@ -1,8 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/l10n/app_localizations.dart';
 import '../core/ui/components/relay_error_view.dart';
 import '../core/ui/theme/app_theme.dart';
+import '../core/ui/theme/relay_look.dart';
 import 'bootstrap.dart';
 
 /// Holds the startup attempt so a failure can be retried without restarting.
@@ -11,8 +13,10 @@ class StartupGate extends StatefulWidget {
     super.key,
     required this.bootstrap,
     required this.appBuilder,
+    this.look = RelayLook.fresh,
   });
 
+  final RelayLook look;
   final Future<AppServices> Function() bootstrap;
   final Widget Function(AppServices) appBuilder;
 
@@ -35,6 +39,7 @@ class _StartupGateState extends State<StartupGate> {
     builder: (context, snapshot) {
       if (snapshot.hasError) {
         return StartupErrorApp(
+          look: widget.look,
           onRetry: () => setState(() {
             _startup = widget.bootstrap()..ignore();
           }),
@@ -42,8 +47,11 @@ class _StartupGateState extends State<StartupGate> {
       }
       if (snapshot.hasData) return widget.appBuilder(snapshot.requireData);
       return MaterialApp(
-        theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
+        theme: AppTheme.forLook(widget.look),
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: AppTheme.overlayFor(Theme.of(context).colorScheme),
+          child: child!,
+        ),
         home: const Scaffold(body: Center(child: CircularProgressIndicator())),
       );
     },
@@ -51,7 +59,13 @@ class _StartupGateState extends State<StartupGate> {
 }
 
 class StartupErrorApp extends StatelessWidget {
-  const StartupErrorApp({super.key, required this.onRetry});
+  const StartupErrorApp({
+    super.key,
+    required this.onRetry,
+    this.look = RelayLook.fresh,
+  });
+
+  final RelayLook look;
 
   final VoidCallback onRetry;
 
@@ -59,8 +73,11 @@ class StartupErrorApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    theme: AppTheme.light(),
-    darkTheme: AppTheme.dark(),
+    theme: AppTheme.forLook(look),
+    builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppTheme.overlayFor(Theme.of(context).colorScheme),
+      child: child!,
+    ),
     home: Scaffold(
       body: SafeArea(
         child: Center(

@@ -16,7 +16,7 @@ Conventions for every screen file:
 
 ```
 ┌──────────────────────────┐
-│                          │   background: brandSplash (ember light / warm ink dark)
+│                          │   background: brandSplash (ember in every look and phone setting)
 │                          │
 │           (r•)           │   RelayMark(size: 288) = the 108-unit viewport at 288 dp (glyph ≈128 dp), brandGlyphOnSplash; identical to the native splash (design/16 §5)
 │                          │
@@ -25,7 +25,7 @@ Conventions for every screen file:
 └──────────────────────────┘
 ```
 
-- No buttons. Status bar icons are light on ember and dark on warm ink (`SystemUiOverlayStyle` via `AnnotatedRegion` in `core/ui`).
+- No buttons. Status bar icons are light on ember (`SystemUiOverlayStyle` via `AnnotatedRegion` in `core/ui`).
 - If the engine start or restore throws anything, the session becomes `signedOut` or `restoreFailed`. The guard leaves; the boot screen never stays on screen indefinitely. After a hard 10 s timeout, the session controller treats it as `restoreFailed` with `network`.
 - Copy: `bootLoading` "Getting things ready…"
 - Tests: renders the mark; no spinner before 1.5 s, spinner after; the guard leaves on each status.

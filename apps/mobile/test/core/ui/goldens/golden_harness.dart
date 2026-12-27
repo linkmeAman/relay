@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -58,8 +60,8 @@ class GoldenCase {
   final Future<void> Function(WidgetTester tester)? open;
 }
 
-/// The three golden variants of `design/11` §9.
-enum GoldenVariant { light, dark, text200 }
+/// The golden variants of `design/11` §9.
+enum GoldenVariant { light, dark, sunset, text200 }
 
 /// Pumps [scene] in a pinned theme and compares it with
 /// `components/<variant>_<name>.png`.
@@ -76,11 +78,11 @@ Future<void> expectComponentGolden(
     MaterialApp(
       debugShowCheckedModeBanner: false,
       // Pinned so the golden never depends on the machine's appearance.
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: variant == GoldenVariant.dark
-          ? ThemeMode.dark
-          : ThemeMode.light,
+      theme: AppTheme.forLook(switch (variant) {
+        GoldenVariant.dark => RelayLook.pop,
+        GoldenVariant.sunset => RelayLook.sunset,
+        _ => RelayLook.fresh,
+      }),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) => MediaQuery(

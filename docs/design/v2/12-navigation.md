@@ -15,7 +15,7 @@
 
 - **One home:** Chats. Everything is at most 2 taps from it.
 - **One place for a chat:** the picture and name on top of a chat open **Chat info**. The three-dot button next to it leads there too.
-- **One way to start:** the ember "New chat" button. The empty state points to it too.
+- **One way to start:** the "New chat" button. The empty state points to it too.
 - **One place for "me":** your avatar in the top-right of Chats opens **You**. That screen holds your profile, devices, settings and sign out.
 - No bottom bar, drawer or tabs in v2 (ADR-030).
 

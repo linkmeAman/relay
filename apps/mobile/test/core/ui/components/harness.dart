@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
@@ -6,7 +7,7 @@ import 'package:relay/core/ui/theme/app_theme.dart';
 /// The 200% text scale every component must survive (UID-011).
 const TextScaler doubleText = TextScaler.linear(2);
 
-/// Wraps [child] like the app does: the Baton light theme, the real ARB
+/// Wraps [child] like the app does: the Fresh theme, the real ARB
 /// strings, and an optional text scale and reduced motion (UID-011, UID-012).
 Widget harness(
   Widget child, {
@@ -29,7 +30,7 @@ Widget appHarness(
   bool reduceMotion = false,
 }) {
   return MaterialApp(
-    theme: AppTheme.light(),
+    theme: AppTheme.forLook(RelayLook.fresh),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, inner) => MediaQuery(

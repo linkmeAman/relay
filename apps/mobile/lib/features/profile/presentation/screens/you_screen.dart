@@ -82,7 +82,6 @@ class YouScreen extends ConsumerWidget {
             children: [
               RelaySettingsRow(
                 icon: Icons.devices_rounded,
-                tone: tasteEnabled ? RelaySettingsTone.accent : null,
                 title: l10n.devicesTitle,
                 subtitle: l10n.youDevicesSubtitle,
                 chevron: true,
@@ -90,7 +89,6 @@ class YouScreen extends ConsumerWidget {
               ),
               RelaySettingsRow(
                 icon: Icons.settings_rounded,
-                tone: tasteEnabled ? RelaySettingsTone.brand : null,
                 title: l10n.settingsTitle,
                 subtitle: l10n.youSettingsSubtitle,
                 chevron: true,
@@ -106,7 +104,6 @@ class YouScreen extends ConsumerWidget {
                   icon: Icons.logout_rounded,
                   title: l10n.actionSignOut,
                   destructive: true,
-                  tone: tasteEnabled ? RelaySettingsTone.brand : null,
                   onTap: () => _confirmSignOut(context, l10n, onSignOut),
                 ),
               ],

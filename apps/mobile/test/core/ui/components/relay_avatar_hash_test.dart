@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
@@ -57,7 +58,7 @@ void main() {
   testWidgets('the avatar paints its palette entry', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.light(),
+        theme: AppTheme.forLook(RelayLook.fresh),
         home: const Center(child: RelayAvatar(handle: 'alice')),
       ),
     );
@@ -68,7 +69,7 @@ void main() {
       ),
     );
     final decoration = box.decoration! as BoxDecoration;
-    final (background, foreground) = RelayColors.lightSemantic.avatarPalette[5];
+    final (background, foreground) = RelayColors.freshSemantic.avatarPalette[5];
     expect(decoration.color, background);
     expect(tester.widget<Text>(find.text('AL')).style?.color, foreground);
   });

@@ -7,6 +7,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/app.dart';
 import 'package:relay/app/router/app_router.dart';
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:relay/features/auth/application/auth_providers.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
@@ -177,7 +178,11 @@ Future<void> _pumpScene(
       child: Stack(
         textDirection: TextDirection.ltr,
         children: [
-          const RelayApp(),
+          RelayApp(
+            look: brightness == Brightness.light
+                ? RelayLook.fresh
+                : RelayLook.pop,
+          ),
           // Marks where the keyboard is, without drawing one.
           if (view.keyboard)
             const Positioned(

@@ -6,6 +6,7 @@ import 'package:relay/app/bootstrap.dart';
 import 'package:relay/app/once_async.dart';
 import 'package:relay/app/startup_error_app.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/theme/relay_look.dart';
 
 import '../services/engine/engine_service_test.dart';
 import '../support/fakes.dart';
@@ -189,6 +190,19 @@ void main() {
     expect(find.text("Relay couldn't start"), findsNothing);
   });
 
+  testWidgets('error screen defaults to Fresh in system dark mode', (
+    tester,
+  ) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    await tester.pumpWidget(StartupErrorApp(onRetry: () {}));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Try again'))).brightness,
+      Brightness.light,
+    );
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('error screen supports 200% text in $brightness', (
       tester,
@@ -197,7 +211,14 @@ void main() {
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await tester.pumpWidget(StartupErrorApp(onRetry: () {}));
+      await tester.pumpWidget(
+        StartupErrorApp(
+          onRetry: () {},
+          look: brightness == Brightness.light
+              ? RelayLook.fresh
+              : RelayLook.pop,
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text("Relay couldn't start"), findsOneWidget);
       expect(find.text('Try again'), findsOneWidget);

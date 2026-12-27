@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter/semantics.dart';
@@ -92,7 +94,7 @@ Future<GoRouter> _start(
       key: UniqueKey(),
       overrides: [chatRepositoryProvider.overrideWithValue(phone)],
       child: MaterialApp.router(
-        theme: AppTheme.light(),
+        theme: AppTheme.forLook(RelayLook.fresh),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         routerConfig: router,
@@ -656,8 +658,8 @@ void main() {
             ProviderScope(
               overrides: [chatRepositoryProvider.overrideWithValue(phone)],
               child: MaterialApp(
-                theme: AppTheme.light(),
-                darkTheme: AppTheme.dark(),
+                theme: AppTheme.forLook(RelayLook.fresh),
+                darkTheme: AppTheme.forLook(RelayLook.pop),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 home: const ConversationScreen(conversationId: 'c-1'),

@@ -6,68 +6,16 @@ All values below are **tokens**. They live in `apps/mobile/lib/core/ui/tokens/` 
 
 ## 1. Principles (use these to settle any design question)
 
-1. **One hero per screen.** Every screen has one primary action, in ember, placed in the bottom thumb zone. Everything else is quieter: tonal, outlined or text.
+1. **One hero per screen.** Every screen has one primary action, in `primary`, placed in the bottom thumb zone. Everything else is quieter: tonal, outlined or text.
 2. **Say it big, ask one thing.** Auth screens ask one question per screen in a large headline. No walls of fields.
 3. **Motion means progress.** Things move forward (left to right, bottom to top) when the user advances. They never bounce for decoration.
-4. **Warm, never loud.** Ember is used sparingly: the primary button, the FAB, your own bubbles, unread badges and the brand mark. Surfaces are warm off-white, or warm near-black in dark mode.
+4. **Warm, never loud.** The three looks use calm message bubbles and distinct surfaces.
 5. **Status is never color alone.** Every state pairs an icon or text with its color (UID-013).
 6. **Personality in the calm moments.** Welcome, empty, success and loading states can be playful. Errors, security and money-like moments stay plain and helpful.
 
 ## 2. Color tokens (`relay_colors.dart`, `relay_semantic_colors.dart`)
 
-Build `ColorScheme(...)` **explicitly with every role** below, not with `fromSeed`. `surfaceTint` = `primary`, `shadow` and `scrim` = `#000000`. All pairs below were checked for WCAG 2.2 AA (text ≥ 4.5:1, UI ≥ 3:1). Extend `test/core/ui/tokens/contrast_test.dart` to assert **every** text pair listed here.
-
-### 2.1 ColorScheme roles
-
-| Role | Light | Dark | Use |
-|---|---|---|---|
-| primary | `#C2381A` ember | `#FF8A65` | Primary button, FAB, badges, brand mark, links-as-actions, focus ring |
-| onPrimary | `#FFFFFF` (5.4:1) | `#3A0A00` (7.4:1) | Text and icons on primary |
-| primaryContainer | `#FFDBCF` | `#7A2410` | Selected chips, hero roundel, highlight surfaces |
-| onPrimaryContainer | `#5E2B1D` (8.9:1) | `#FFDBCF` (7.8:1) | |
-| secondary | `#2B2E83` indigo | `#BEC2FF` | Inline links, "read" ticks (later), info accents |
-| onSecondary | `#FFFFFF` | `#1A1D6E` | |
-| secondaryContainer | `#E0E0FF` | `#2F3388` | Info banners |
-| onSecondaryContainer | `#14165C` | `#E0E0FF` | |
-| tertiary | `#7A5200` | `#FFB952` | Warning accents (same values as `warning`) |
-| onTertiary | `#FFFFFF` | `#432C00` | |
-| tertiaryContainer | `#FFDDB0` | `#5C3A00` | Warning banners |
-| onTertiaryContainer | `#281800` | `#FFDDB0` | |
-| error | `#B3261E` | `#F2B8B5` | Error text and icons |
-| onError | `#FFFFFF` | `#601410` | |
-| errorContainer | `#F9DEDC` | `#8C1D18` | Error banners, failed bubbles |
-| onErrorContainer | `#410E0B` | `#F9DEDC` | |
-| surface | `#FFF8F4` warm paper | `#17120F` warm ink | Scaffold background |
-| onSurface | `#1A1410` (17.4:1) | `#F4EDE9` (16:1) | Primary text |
-| onSurfaceVariant | `#5C534D` (7.1:1) | `#D3C4BC` (11:1) | Secondary text, previews, meta |
-| surfaceContainerLowest | `#FFFFFF` | `#110D0B` | Text fields |
-| surfaceContainerLow | `#FCF1EB` | `#1F1A17` | Cards, list sections |
-| surfaceContainer | `#F7EBE4` | `#241E1B` | App bar on scroll, composer bar |
-| surfaceContainerHigh | `#F1E5DE` | `#2F2825` | Incoming bubbles, sheets |
-| surfaceContainerHighest | `#EBDFD8` | `#3A3330` | Date chips, avatar fallback |
-| outline | `#857770` (4.1:1) | `#A08D85` (5.9:1) | Field borders, dividers that must be seen |
-| outlineVariant | `#D8C9C1` | `#52443D` | Decorative dividers only |
-| inverseSurface | `#362F2B` | `#F4EDE9` | Snackbars |
-| onInverseSurface | `#FBEEE8` | `#362F2B` | |
-| inversePrimary | `#FFB59F` | `#C2381A` | Snackbar action |
-
-### 2.2 Relay semantic extension (`RelaySemanticColors extends ThemeExtension`)
-
-| Token | Light | Dark | Use |
-|---|---|---|---|
-| success / onSuccessContainer pair | `#1B6E2C` text on surface · container `#C9F0CF` with on `#0B3D16` | `#8ADB9A` · container `#1E4D28` with on `#C9F0CF` | "Verified", success banners |
-| warning (= tertiary) | `#7A5200` | `#FFB952` | Warning text and icons |
-| bubbleOutgoing / onBubbleOutgoing | `#C2381A` / `#FFFFFF` (5.4:1) | `#7A2410` / `#FFE6DC` (8.4:1) | Your messages (solid ember: the brand's signature) |
-| bubbleOutgoingMeta | `#FFFFFF` (time and ticks in your bubble; `#FFE3D9` **fails**, don't use it) | `#F5C2B2` (6.3:1) | |
-| bubbleIncoming / onBubbleIncoming | `#F1E5DE` / `#1A1410` | `#2F2825` / `#F4EDE9` | Their messages |
-| bubbleIncomingMeta | `#5C534D` | `#D3C4BC` | |
-| bubbleFailed / onBubbleFailed | `#F9DEDC` / `#410E0B` | `#8C1D18` / `#F9DEDC` | A failed outgoing message replaces the ember bubble |
-| unreadBadge / onUnreadBadge | primary / onPrimary | primary / onPrimary | |
-| avatarPalette (6 bg/fg pairs) | `#FFDBCF/#5E2B1D`, `#E0E0FF/#14165C`, `#C8EDE6/#0B3B34`, `#FFE0B2/#4A2C00`, `#F3D9F0/#4B1546`, `#DDEBC8/#253A0A` | `#5E2B1D/#FFDBCF`, `#2F3388/#E0E0FF`, `#1E4D45/#C8EDE6`, `#5C3A00/#FFE0B2`, `#5E2759/#F3D9F0`, `#344A1A/#DDEBC8` | Avatars. Index = stable FNV-1a 32-bit hash of the lowercase handle, mod 6. This replaces today's `sum(codeUnits) % 4`. |
-| brandSplash | `#C2381A` | `#17120F` | Splash and boot background (must match the native splash, `design/16`) |
-| brandGlyphOnSplash | `#FFFFFF` | `#FF8A65` | |
-
-Dynamic (wallpaper) color: **off**. `ThemeMode.system`, with no in-app toggle in v2.
+ADR-073 defines Fresh, Sunset and Pop. Fresh is the default, and each look supplies explicit Material and semantic roles in the token files. Contrast pairs are checked in `test/core/ui/tokens/contrast_test.dart`. The native and Flutter splash use ember with a white glyph in every look. Dynamic wallpaper color is off.
 
 ## 3. Typography (`relay_typography.dart`)
 
@@ -200,7 +148,7 @@ Depth is tonal (surface containers), not shadow. Shadows appear only on the FAB 
   | Illustration | Picture | Used on |
   |---|---|---|
   | `RelayIllustration.handoff` | Two rounded "hands" (pill shapes) and the dot passing between them along an arc | Welcome |
-  | `RelayIllustration.emptyChats` | Two speech-bubble outlines, one ember-filled, with the dot between them | Chats empty state |
+  | `RelayIllustration.emptyChats` | Two speech-bubble outlines, one filled, with the dot between them | Chats empty state |
   | `RelayIllustration.inbox` | An envelope outline with the dot rising out of it | Code screen, forgot password |
   | `RelayIllustration.noResult` | A magnifier ring with a small "?" | New chat, not found |
   | `RelayIllustration.offline` | A broken arc with the dot resting | Offline or error states |
