@@ -1,11 +1,6 @@
 //! Polls the transactional outbox and publishes content-free hints.
-use super::{
-    MAX_ATTEMPTS, OutboxError, OutboxStore, PUBLISHED_RETENTION, Topic, WakeBus, WakePayload,
-    backoff,
-};
-use relay_domain::UserId;
+use super::{MAX_ATTEMPTS, OutboxError, OutboxStore, PUBLISHED_RETENTION, Topic, WakeBus, backoff};
 use std::{
-    future::Future,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -18,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const BATCH: u32 = 100;
 const PURGE_BATCH: u64 = 1000;
-const POLL: Duration = Duration::from_millis(250);
+pub(super) const POLL: Duration = Duration::from_millis(250);
 const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
 const RECONCILE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -106,33 +101,17 @@ impl OutboxMetrics for AtomicOutboxMetrics {
     }
 }
 
-pub trait PushPublisher: Send + Sync {
-    fn publish(
-        &self,
-        user_id: UserId,
-        payload: WakePayload,
-    ) -> impl Future<Output = Result<(), OutboxError>> + Send;
-}
-pub struct NoopPushPublisher;
-impl PushPublisher for NoopPushPublisher {
-    async fn publish(&self, _user_id: UserId, _payload: WakePayload) -> Result<(), OutboxError> {
-        Ok(())
-    }
-}
-
-pub struct OutboxPublisher<S, B, P, M> {
+pub struct OutboxPublisher<S, B, M> {
     store: S,
     bus: B,
-    push: P,
     metrics: Arc<M>,
     pub nudge: Arc<Notify>,
 }
-impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPublisher<S, B, P, M> {
-    pub fn new(store: S, bus: B, push: P, metrics: Arc<M>) -> Self {
+impl<S: OutboxStore, B: WakeBus, M: OutboxMetrics> OutboxPublisher<S, B, M> {
+    pub fn new(store: S, bus: B, metrics: Arc<M>) -> Self {
         Self {
             store,
             bus,
-            push,
             metrics,
             nudge: Arc::new(Notify::new()),
         }
@@ -158,7 +137,8 @@ impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPubli
         for row in rows {
             let result = match row.topic {
                 Topic::Wake => self.bus.publish(row.user_id, row.payload.event_head).await,
-                Topic::Push => self.push.publish(row.user_id, row.payload).await,
+                // Seam of the test commit: the false success of the former no-op push publisher.
+                Topic::Push => Ok(()),
             };
             if result.is_ok() {
                 self.store.mark_published(&[row.id]).await?;
@@ -284,9 +264,10 @@ mod tests {
 #[allow(clippy::unwrap_used)]
 mod behavior_tests {
     use super::*;
-    use crate::infrastructure::outbox::{ClaimedRow, InProcessWakeBus};
-    use relay_domain::EventSeq;
+    use crate::infrastructure::outbox::{ClaimedRow, InProcessWakeBus, WakePayload};
+    use relay_domain::{EventSeq, UserId};
     use std::sync::atomic::AtomicBool;
+    use tokio::sync::watch;
 
     #[derive(Default)]
     struct Store {
@@ -375,10 +356,20 @@ mod behavior_tests {
             Ok(self.purge_counts.pop().unwrap_or(0))
         }
     }
-    struct FailingPush;
-    impl PushPublisher for FailingPush {
-        async fn publish(&self, _: UserId, _: WakePayload) -> Result<(), OutboxError> {
-            Err(OutboxError::InvalidRow)
+    /// Refuses the wakes of one user and passes on all others.
+    struct RefusingBus(UserId, Arc<InProcessWakeBus>);
+    impl WakeBus for RefusingBus {
+        async fn publish(&self, user_id: UserId, head: EventSeq) -> Result<(), OutboxError> {
+            if user_id == self.0 {
+                return Err(OutboxError::InvalidRow);
+            }
+            self.1.publish(user_id, head).await
+        }
+        async fn subscribe(
+            &self,
+            user_id: UserId,
+        ) -> Result<watch::Receiver<Option<EventSeq>>, OutboxError> {
+            self.1.subscribe(user_id).await
         }
     }
     fn row(id: i64, topic: Topic, attempts: u32, user_id: UserId) -> ClaimedRow {
@@ -393,15 +384,16 @@ mod behavior_tests {
         }
     }
     #[tokio::test]
-    async fn publishes_wake_and_retries_or_dead_letters_failed_push() {
+    async fn publishes_wakes_and_retries_or_dead_letters_failed_ones() {
         let user = UserId(uuid::Uuid::now_v7());
+        let refused = UserId(uuid::Uuid::now_v7());
         let bus = Arc::new(InProcessWakeBus::default());
         let rx = bus.subscribe(user).await.unwrap();
         let store = Store {
             rows: vec![
                 row(1, Topic::Wake, 0, user),
-                row(2, Topic::Push, 0, user),
-                row(3, Topic::Push, MAX_ATTEMPTS - 1, user),
+                row(2, Topic::Wake, 0, refused),
+                row(3, Topic::Wake, MAX_ATTEMPTS - 1, refused),
             ],
             outcomes: vec![],
             purge_counts: vec![],
@@ -409,8 +401,7 @@ mod behavior_tests {
             ..Store::default()
         };
         let metrics = Arc::new(AtomicOutboxMetrics::default());
-        let mut publisher =
-            OutboxPublisher::new(store, Arc::clone(&bus), FailingPush, metrics.clone());
+        let mut publisher = OutboxPublisher::new(store, RefusingBus(refused, bus), metrics.clone());
         assert_eq!(publisher.publish_batch().await.unwrap(), 3);
         assert_eq!(*rx.borrow(), Some(EventSeq(42)));
         assert_eq!(
@@ -418,17 +409,6 @@ mod behavior_tests {
             vec![(1, "published"), (2, "failed"), (3, "dead")]
         );
         assert_eq!(metrics.snapshot(), (1, 2, 1, 0, 0));
-        let mut push = OutboxPublisher::new(
-            Store {
-                rows: vec![row(4, Topic::Push, 0, user)],
-                ..Store::default()
-            },
-            InProcessWakeBus::default(),
-            NoopPushPublisher,
-            metrics,
-        );
-        push.publish_batch().await.unwrap();
-        assert_eq!(push.store.outcomes, vec![(4, "published")]);
     }
     #[tokio::test]
     async fn records_store_lag() {
@@ -439,7 +419,6 @@ mod behavior_tests {
                 ..Store::default()
             },
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::clone(&metrics),
         );
         publisher.publish_batch().await.unwrap();
@@ -466,7 +445,6 @@ mod behavior_tests {
         let publisher = OutboxPublisher::new(
             Store::default(),
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::new(AtomicOutboxMetrics::default()),
         );
         let task = tokio::spawn(publisher.run(cancel.clone()));
@@ -508,9 +486,10 @@ mod behavior_tests {
         let _guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
 
         let user = UserId(uuid::Uuid::now_v7());
+        let refused = UserId(uuid::Uuid::now_v7());
         let store = Store {
             rows: vec![
-                row(1, Topic::Push, MAX_ATTEMPTS - 1, user),
+                row(1, Topic::Wake, MAX_ATTEMPTS - 1, refused),
                 row(2, Topic::Wake, 0, user),
             ],
             fail_on_id: Some(2),
@@ -519,8 +498,7 @@ mod behavior_tests {
         let metrics = Arc::new(AtomicOutboxMetrics::default());
         let mut publisher = OutboxPublisher::new(
             store,
-            InProcessWakeBus::default(),
-            FailingPush,
+            RefusingBus(refused, Arc::default()),
             Arc::clone(&metrics),
         );
 
@@ -547,7 +525,6 @@ mod behavior_tests {
                 ..Store::default()
             },
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::clone(&metrics),
         );
         assert_eq!(publisher.reconcile_dead_letters().await.unwrap(), 3);
@@ -570,7 +547,6 @@ mod behavior_tests {
                 ..Store::default()
             },
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::clone(&metrics),
         );
         publisher.publish_batch().await.unwrap();
@@ -607,7 +583,6 @@ mod behavior_tests {
                 ..Store::default()
             },
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::clone(&metrics),
         );
 
@@ -666,15 +641,14 @@ mod behavior_tests {
         let metrics = Arc::new(AtomicOutboxMetrics::default());
         let publisher = OutboxPublisher::new(
             Store {
-                rows: vec![row(1, Topic::Push, MAX_ATTEMPTS - 1, user)],
+                rows: vec![row(1, Topic::Wake, MAX_ATTEMPTS - 1, user)],
                 commit_then_fail_on_id: Some(1),
                 fail_claim_when_empty: true,
                 shared_dead: Some(Arc::clone(&shared_dead)),
                 shared_dead_calls: Some(Arc::clone(&shared_dead_calls)),
                 ..Store::default()
             },
-            InProcessWakeBus::default(),
-            FailingPush,
+            RefusingBus(user, Arc::default()),
             Arc::clone(&metrics),
         );
 
@@ -726,7 +700,6 @@ mod behavior_tests {
                 ..Store::default()
             },
             InProcessWakeBus::default(),
-            NoopPushPublisher,
             Arc::clone(&metrics),
         );
 

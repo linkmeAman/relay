@@ -8,4 +8,6 @@ pub enum OutboxError {
     InvalidRow,
     #[error("outbox claim is unfinished or does not own these rows")]
     InvalidClaim,
+    #[error("push sending is switched on, but this server cannot create push attempts")]
+    AttemptsUnavailable,
 }

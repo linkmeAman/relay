@@ -15,10 +15,7 @@ use crate::{
     config::{AuthConfig, Config, DatabaseConfig, MatchingAccess, MetricsConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
-        outbox::{
-            InProcessWakeBus,
-            publisher::{NoopPushPublisher, OutboxPublisher},
-        },
+        outbox::{InProcessWakeBus, publisher::OutboxPublisher},
         postgres::{
             self,
             ports::{PgAuthPorts, PgReceiptsPorts},
@@ -269,7 +266,6 @@ pub async fn run() -> anyhow::Result<()> {
     let publisher = OutboxPublisher::new(
         postgres::outbox::PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
-        NoopPushPublisher,
         Arc::new(metrics.outbox()),
     );
     let mut background_tasks = tokio::task::JoinSet::new();

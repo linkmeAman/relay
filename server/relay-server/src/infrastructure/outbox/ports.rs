@@ -1,4 +1,4 @@
-use super::{ClaimedRow, OutboxError, OutboxRow};
+use super::{ClaimedPush, ClaimedRow, HandoverFailure, HandoverOutcome, OutboxError, OutboxRow};
 use relay_domain::{EventSeq, UserId};
 use std::{future::Future, sync::Arc, time::Duration};
 use time::OffsetDateTime;
@@ -52,6 +52,22 @@ pub trait OutboxStore: Send {
             }
         }
     }
+}
+
+/// Push jobs, one per transaction and never together with wakes (ADR-059, BE-017).
+pub trait PushHandoverStore: Send {
+    /// Claims, settles and commits at most one due job. After an error nothing of it remains.
+    fn handover_one(
+        &mut self,
+    ) -> impl Future<Output = Result<HandoverOutcome, HandoverFailure>> + Send;
+    /// Records a failed handover in a transaction of its own. `false`: the job was settled or
+    /// changed since `job` was claimed, and nothing was recorded.
+    fn record_failure(
+        &mut self,
+        job: ClaimedPush,
+        next_attempt: OffsetDateTime,
+        dead: bool,
+    ) -> impl Future<Output = Result<bool, OutboxError>> + Send;
 }
 
 pub trait WakeBus: Send + Sync {
