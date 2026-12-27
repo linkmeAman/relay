@@ -113,6 +113,19 @@ jobs:
         working-directory: apps/mobile
         run: flutter pub get --enforce-lockfile
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android Gradle files
+        working-directory: apps/mobile
+        run: flutter build apk --debug --config-only
+
+      - name: Android unit tests
+        working-directory: apps/mobile/android
+        run: ./gradlew :app:testDebugUnitTest
+
       - name: Check Dart formatting
         working-directory: apps/mobile
         run: dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test

@@ -10,7 +10,7 @@ Every pull request targeting `main` runs the required workflows (`WF-011`) with 
    - **Format, Clippy, and Test**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with `SQLX_OFFLINE=true` (`WF-022`, `WF-023`, `WF-027`, `TST-034`, `TST-036`).
    - **PostgreSQL Migrations and SQLx Offline Check**: applies `server/relay-server/migrations` to a fresh database and upgrades from `N-1` to latest, verifying `cargo sqlx prepare --workspace --check -- --all-targets` (`WF-025`, `TST-037`).
 2. **Mobile CI** (`.github/workflows/mobile-ci.yml`) — triggers on every PR (and on pushes to `dev/**` touching mobile paths):
-   - **Flutter (Linux)**: `flutter pub get --enforce-lockfile`, `dart format`, `flutter analyze`, `flutter test` (including Linux golden baselines), and `check_dart_architecture.py` (`WF-023`, `WF-024`, `WF-028`, `TST-038`).
+   - **Flutter (Linux)**: `flutter pub get --enforce-lockfile`, `dart format`, `flutter analyze`, `flutter test` (including Linux golden baselines), Android `:app:testDebugUnitTest` after `flutter build apk --debug --config-only` prepares Gradle with Temurin 17, and `check_dart_architecture.py` (`WF-023`, `WF-024`, `WF-028`, `TST-038`).
    - **Rust mobile cross-compile**: Android NDK build of `relay-bridge` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` (`TST-039`).
    - **Rust mobile cross-compile (macOS)**: iOS build of `relay-bridge` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` (`TST-039`).
    - **Bridge codegen drift**: regenerates `flutter_rust_bridge` bindings and fails if committed generated outputs differ (`WF-026`, `TST-040`).

@@ -17,6 +17,7 @@ Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bri
 | `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), localized timestamp formatting (`formatting/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
 | `lib/bridge/generated/` | Generated `flutter_rust_bridge` Dart bindings (owned by `APP1`; never hand-edited, `UIA-016`). |
 | `lib/services/engine/` | `EngineService` lifecycle, server-URL switching (`shutdown` + `start`), and `sessionStream` persistence (`UIA-036`, `CE-042`). |
+| `lib/services/updates/` | Update download and state platform adapter (`ADR-074`, `UIA-036`). |
 | `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession`, `serverUrl` and the database key (`UIA-036`, `UID-044`). App state holds only the credential-free `SessionIdentity`. |
 | `lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
 | `lib/features/profile/` | The "You" hub opened from the Chats app bar: account card and links to devices, settings and sign out. |
