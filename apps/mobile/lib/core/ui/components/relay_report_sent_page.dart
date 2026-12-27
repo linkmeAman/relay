@@ -1,35 +1,50 @@
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../core/l10n/app_localizations.dart';
-import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_section.dart';
-import '../../../../core/ui/tokens/relay_semantic_colors.dart';
-import '../../../../core/ui/tokens/relay_size.dart';
-import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../taste_routes.dart';
+import '../tokens/relay_semantic_colors.dart';
+import '../tokens/relay_size.dart';
+import '../tokens/relay_spacing.dart';
+import 'relay_button.dart';
+import 'relay_scaffold.dart';
+import 'relay_section.dart';
 
-/// After a report: what happened, what comes next and how to undo the block.
-class ReportSentPage extends StatelessWidget {
-  const ReportSentPage({super.key, required this.topBanner});
+/// The page after a report (`design/11` §10): what happened in [body], and in
+/// [lines] what comes next, each with its icon. It knows nothing about who was
+/// reported; the caller shows it only once the server has answered.
+class RelayReportSentPage extends StatelessWidget {
+  const RelayReportSentPage({
+    super.key,
+    required this.heading,
+    required this.body,
+    required this.lines,
+    required this.actionLabel,
+    required this.onAction,
+    this.title,
+    this.topBanner,
+  });
 
+  final String heading;
+  final String body;
+  final List<(IconData, String)> lines;
+  final String actionLabel;
+  final VoidCallback onAction;
+
+  /// In the app bar.
+  final String? title;
   final Widget? topBanner;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final colour = theme.colorScheme.onSurfaceVariant;
     final done = RelaySemanticColors.of(context).stepDone;
     return RelayScaffold(
-      title: l10n.tasteIntroduction,
+      title: title,
       topBanner: topBanner,
       bottomBar: RelayButton(
-        label: l10n.tasteBackToMemes,
+        label: actionLabel,
         size: RelayButtonSize.large,
         expand: true,
-        onPressed: () => context.goNamed(TasteRoutes.hubName),
+        onPressed: onAction,
       ),
       child: Column(
         children: [
@@ -47,24 +62,20 @@ class ReportSentPage extends StatelessWidget {
           Semantics(
             header: true,
             child: Text(
-              l10n.tasteReportSentTitle,
+              heading,
               textAlign: TextAlign.center,
               style: theme.textTheme.headlineMedium,
             ),
           ),
           const SizedBox(height: RelaySpacing.sm),
           Text(
-            l10n.tasteReportSentBody,
+            body,
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyLarge?.copyWith(color: colour),
           ),
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
-            children: [
-              _Line(Icons.phone_rounded, l10n.tasteReportSentDanger),
-              _Line(Icons.schedule_rounded, l10n.tasteReportSentNext),
-              _Line(Icons.lock_open_rounded, l10n.tasteReportSentUnblock),
-            ],
+            children: [for (final (icon, text) in lines) _Line(icon, text)],
           ),
         ],
       ),

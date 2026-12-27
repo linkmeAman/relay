@@ -27,6 +27,8 @@ import 'package:relay/core/ui/components/relay_icon_button.dart';
 import 'package:relay/core/ui/components/relay_loading_view.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
 import 'package:relay/core/ui/components/relay_nav_bar.dart';
+import 'package:relay/core/ui/components/relay_report_sent_page.dart';
+import 'package:relay/core/ui/components/relay_report_sheet.dart';
 import 'package:relay/core/ui/components/relay_search_field.dart';
 import 'package:relay/core/ui/components/relay_section.dart';
 import 'package:relay/core/ui/components/relay_settings_row.dart';
@@ -656,6 +658,38 @@ final Map<String, GoldenCase> components = {
       ),
     ),
     open: _tapOpen,
+  ),
+  'report_sheet': GoldenCase(
+    () => _opener(
+      (context) => RelayReportSheet.show<int>(
+        context,
+        title: 'Why do you report this person?',
+        intro: 'Choose a reason. Nothing is sent yet.',
+        reasons: const [
+          RelayReportReason(1, 'Spam or advertising'),
+          RelayReportReason(2, 'Something else'),
+        ],
+        nextLabel: 'Continue',
+        cancelLabel: 'Cancel',
+      ),
+    ),
+    open: _tapOpen,
+  ),
+  'report_sent': GoldenCase(
+    () => const SizedBox(
+      height: 560,
+      child: RelayReportSentPage(
+        title: 'Report',
+        heading: 'Report sent',
+        body: 'This person is blocked. They are not told.',
+        lines: [
+          (Icons.schedule_rounded, 'We look at your report.'),
+          (Icons.phone_rounded, 'In danger? Call your emergency number.'),
+        ],
+        actionLabel: 'Back',
+        onAction: _noop,
+      ),
+    ),
   ),
   // §5 Chat building blocks
   'avatar': GoldenCase(
