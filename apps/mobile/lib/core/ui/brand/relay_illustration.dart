@@ -3,10 +3,12 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_size.dart';
+import '../tokens/relay_semantic_colors.dart';
 
 /// The six spot illustrations of `design/10` §10.
 enum RelayIllustrationKind {
   handoff,
+  memeCards,
   emptyChats,
   inbox,
   noResult,
@@ -39,6 +41,7 @@ class RelayIllustration extends StatelessWidget {
           primary: scheme.primary,
           primaryContainer: scheme.primaryContainer,
           neutral: scheme.onSurfaceVariant,
+          art: RelaySemanticColors.of(context).art,
         ),
       ),
     );
@@ -52,12 +55,14 @@ class RelayIllustrationPainter extends CustomPainter {
     required this.primary,
     required this.primaryContainer,
     required this.neutral,
+    this.art,
   });
 
   final RelayIllustrationKind kind;
   final Color primary;
   final Color primaryContainer;
   final Color neutral;
+  final RelayArtColors? art;
 
   static const double canvasUnits = 160;
   static const double strokeWidth = 6;
@@ -81,6 +86,8 @@ class RelayIllustrationPainter extends CustomPainter {
     switch (kind) {
       case RelayIllustrationKind.handoff:
         _handoff(canvas);
+      case RelayIllustrationKind.memeCards:
+        _memeCards(canvas);
       case RelayIllustrationKind.emptyChats:
         _emptyChats(canvas);
       case RelayIllustrationKind.inbox:
@@ -95,33 +102,82 @@ class RelayIllustrationPainter extends CustomPainter {
     canvas.restore();
   }
 
-  RRect _pill(double left, double top, double right, double bottom) {
-    return RRect.fromLTRBR(
-      left,
-      top,
-      right,
-      bottom,
-      Radius.circular((bottom - top) / 2),
+  /// Two bubbles pass a baton between them.
+  void _handoff(Canvas canvas) {
+    final ink = art?.ink ?? neutral;
+    final left = art?.fill1 ?? primary;
+    final right = art?.fill3 ?? primaryContainer;
+    final baton = art?.fill2 ?? primary;
+    final leftBubble = Path()
+      ..moveTo(75, 76)
+      ..cubicTo(75, 56, 61, 44, 42, 44)
+      ..cubicTo(23, 44, 9, 56, 9, 73)
+      ..cubicTo(9, 84, 14, 92, 22, 97)
+      ..quadraticBezierTo(22, 104, 16, 109)
+      ..quadraticBezierTo(28, 108, 33, 102)
+      ..cubicTo(56, 106, 75, 96, 75, 76)
+      ..close();
+    final rightBubble = Path()
+      ..moveTo(85, 76)
+      ..cubicTo(85, 56, 99, 44, 118, 44)
+      ..cubicTo(137, 44, 151, 56, 151, 73)
+      ..cubicTo(151, 84, 146, 92, 138, 97)
+      ..quadraticBezierTo(138, 104, 144, 109)
+      ..quadraticBezierTo(132, 108, 127, 102)
+      ..cubicTo(104, 106, 85, 96, 85, 76)
+      ..close();
+    for (final (path, color) in [(leftBubble, left), (rightBubble, right)]) {
+      canvas.drawPath(path, _fill(color));
+      canvas.drawPath(path, _stroke(ink)..strokeWidth = 2);
+    }
+    canvas.save();
+    canvas.translate(80, 75);
+    canvas.rotate(0.48);
+    final bar = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(-7, -30, 14, 60),
+      const Radius.circular(5),
     );
+    canvas.drawRRect(bar, _fill(baton));
+    canvas.drawRRect(bar, _stroke(ink)..strokeWidth = 2);
+    canvas.drawLine(
+      const Offset(-6, -15),
+      const Offset(6, -15),
+      _stroke(ink)..strokeWidth = 2,
+    );
+    canvas.drawLine(
+      const Offset(-6, 15),
+      const Offset(6, 15),
+      _stroke(ink)..strokeWidth = 2,
+    );
+    canvas.restore();
   }
 
-  /// Two rounded hands with the dot passing between them along an arc.
-  void _handoff(Canvas canvas) {
-    canvas.save();
-    canvas.translate(46, 112);
-    canvas.rotate(-math.pi / 12);
-    canvas.drawRRect(_pill(-32, -12, 32, 12), _fill(primaryContainer));
-    canvas.restore();
-    canvas.save();
-    canvas.translate(114, 112);
-    canvas.rotate(math.pi / 12);
-    canvas.drawRRect(_pill(-32, -12, 32, 12), _stroke(neutral));
-    canvas.restore();
-    final arc = Path()
-      ..moveTo(52, 90)
-      ..quadraticBezierTo(80, 30, 108, 90);
-    canvas.drawPath(arc, _stroke(neutral));
-    canvas.drawCircle(const Offset(80, 58), 12, _fill(primary));
+  void _memeCards(Canvas canvas) {
+    void card(double x, double angle, Color color) {
+      canvas.save();
+      canvas.translate(x, 80);
+      canvas.rotate(angle);
+      final rect = RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-32, -48, 64, 96),
+        const Radius.circular(12),
+      );
+      canvas.drawRRect(rect, _fill(color));
+      canvas.drawRRect(rect, _stroke(art?.ink ?? neutral)..strokeWidth = 2);
+      canvas.drawCircle(const Offset(0, -10), 9, _fill(art?.paper ?? neutral));
+      final hills = Path()
+        ..moveTo(-22, 30)
+        ..lineTo(-7, 10)
+        ..lineTo(3, 20)
+        ..lineTo(12, 8)
+        ..lineTo(23, 30)
+        ..close();
+      canvas.drawPath(hills, _fill(art?.ink ?? neutral));
+      canvas.restore();
+    }
+
+    card(48, -0.22, art?.fill1 ?? primary);
+    card(112, 0.22, art?.fill3 ?? primaryContainer);
+    card(80, 0, art?.fill2 ?? primary);
   }
 
   /// Two speech bubbles, one ember-filled, with the dot between them.
@@ -225,6 +281,7 @@ class RelayIllustrationPainter extends CustomPainter {
     return oldDelegate.kind != kind ||
         oldDelegate.primary != primary ||
         oldDelegate.primaryContainer != primaryContainer ||
-        oldDelegate.neutral != neutral;
+        oldDelegate.neutral != neutral ||
+        oldDelegate.art != art;
   }
 }

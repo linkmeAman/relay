@@ -1,0 +1,142 @@
+import 'dart:ui' show CheckedState, SemanticsAction;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_choice.dart';
+import 'package:relay/core/ui/components/relay_sheet.dart';
+
+import 'harness.dart';
+
+void main() {
+  testWidgets('choices expose selection, draw marks and respond to taps', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    var taps = 0;
+    await tester.pumpWidget(
+      harness(
+        Column(
+          children: [
+            RelayChoiceRow(label: 'Radio', selected: true, onTap: () => taps++),
+            RelayChoiceRow(
+              label: 'Check',
+              selected: false,
+              multiple: true,
+              onTap: () => taps++,
+            ),
+            RelayChoiceChip(label: 'Chip', selected: true, onTap: () => taps++),
+          ],
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.radio_button_checked), findsOneWidget);
+    expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    final material = tester.widget<Material>(
+      find
+          .descendant(
+            of: find.byType(RelayChoiceChip),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    final scheme = schemeOf(tester, find.byType(RelayChoiceChip));
+    expect(material.color, scheme.primaryContainer);
+    expect(
+      (material.shape! as StadiumBorder).side,
+      BorderSide(color: scheme.primary, width: 2),
+    );
+    final radio = tester.getSemantics(find.text('Radio'));
+    expect(radio.flagsCollection.isChecked, CheckedState.isTrue);
+    expect(radio.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+    await tester.tap(find.text('Chip'));
+    expect(taps, 1);
+    semantics.dispose();
+  });
+
+  testWidgets('choices and explanation fit a narrow screen at 200%', (
+    tester,
+  ) async {
+    usePhone(tester, size: const Size(320, 640));
+    await tester.pumpWidget(
+      harness(
+        textScaler: doubleText,
+        Column(
+          children: const [
+            RelayChoiceRow(
+              label: 'A longer choice for this setting',
+              selected: true,
+              onTap: noop,
+            ),
+            RelayChoiceChip(
+              label: 'Another choice',
+              selected: false,
+              onTap: noop,
+            ),
+            RelayButton(
+              label: 'Continue',
+              explanation: 'You can change this later.',
+              onPressed: noop,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('You can change this later.'), findsOneWidget);
+    final row = tester.getRect(find.byType(RelayChoiceRow));
+    final label = tester.getRect(find.text('A longer choice for this setting'));
+    final mark = tester.getRect(find.byIcon(Icons.radio_button_checked));
+    expect(label.width, greaterThan(250));
+    expect(mark.right, closeTo(row.right - 12, 0.01));
+  });
+
+  testWidgets('button explanation shares the button semantics', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      harness(
+        const RelayButton(
+          label: 'Continue',
+          explanation: 'You can change this later.',
+          onPressed: noop,
+        ),
+      ),
+    );
+    // The merged data is what a screen reader gets: one button, label first.
+    final data = tester
+        .getSemantics(find.byType(RelayButton))
+        .getSemanticsData();
+    expect(data.label, 'Continue\nYou can change this later.');
+    expect(data.flagsCollection.isButton, isTrue);
+    expect(data.hasAction(SemanticsAction.tap), isTrue);
+    semantics.dispose();
+  });
+
+  testWidgets('sheet adds safe bottom space and moves above the keyboard', (
+    tester,
+  ) async {
+    Future<void> show(double keyboard) => tester.pumpWidget(
+      appHarness(
+        MediaQuery(
+          data: MediaQueryData(
+            viewPadding: const EdgeInsets.only(bottom: 20),
+            viewInsets: EdgeInsets.only(bottom: keyboard),
+          ),
+          child: const RelaySheetBody(title: 'Title', child: Text('Content')),
+        ),
+      ),
+    );
+    await show(0);
+    var scroll = tester.widget<SingleChildScrollView>(
+      find.byType(SingleChildScrollView),
+    );
+    expect((scroll.padding! as EdgeInsets).bottom, 44);
+    await show(200);
+    scroll = tester.widget<SingleChildScrollView>(
+      find.byType(SingleChildScrollView),
+    );
+    expect((scroll.padding! as EdgeInsets).bottom, 24);
+    expect(tester.takeException(), isNull);
+  });
+}

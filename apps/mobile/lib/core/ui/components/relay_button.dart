@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../tokens/relay_size.dart';
+import '../tokens/relay_semantic_colors.dart';
 import '../tokens/relay_spacing.dart';
 import '../tokens/relay_typography.dart';
 
@@ -25,6 +26,7 @@ class RelayButton extends StatefulWidget {
     this.size = RelayButtonSize.regular,
     this.icon,
     this.expand = false,
+    this.explanation,
   });
 
   final String label;
@@ -33,6 +35,7 @@ class RelayButton extends StatefulWidget {
   final RelayButtonVariant variant;
   final RelayButtonSize size;
   final IconData? icon;
+  final String? explanation;
 
   /// Full width when true.
   final bool expand;
@@ -44,6 +47,7 @@ class RelayButton extends StatefulWidget {
 class _RelayButtonState extends State<RelayButton> {
   final GlobalKey _contentKey = GlobalKey();
   double? _frozenWidth;
+  bool _focused = false;
 
   @override
   void didUpdateWidget(RelayButton oldWidget) {
@@ -134,7 +138,7 @@ class _RelayButtonState extends State<RelayButton> {
     };
 
     final loading = widget.loading;
-    return Semantics(
+    final control = Semantics(
       // Busy: one button node that keeps the label and announces itself;
       // the spinner adds no node of its own.
       container: loading,
@@ -151,9 +155,60 @@ class _RelayButtonState extends State<RelayButton> {
             minWidth: RelaySize.touch,
             minHeight: height,
           ),
-          child: button,
+          child: Focus(
+            canRequestFocus: false,
+            onFocusChange: (focused) => setState(() => _focused = focused),
+            child: CustomPaint(
+              foregroundPainter: _focused
+                  ? _FocusRing(RelaySemanticColors.of(context).focusRing)
+                  : null,
+              child: button,
+            ),
+          ),
         ),
       ),
     );
+    final explanation = widget.explanation;
+    if (explanation == null) return control;
+    return MergeSemantics(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          control,
+          const SizedBox(height: RelaySpacing.xs),
+          // A node of its own, so that it is read after the label.
+          Semantics(
+            container: true,
+            child: Text(
+              explanation,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+    );
   }
+}
+
+class _FocusRing extends CustomPainter {
+  const _FocusRing(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).inflate(3);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, Radius.circular(rect.height / 2)),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_FocusRing oldDelegate) => color != oldDelegate.color;
 }

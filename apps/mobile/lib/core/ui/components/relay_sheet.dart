@@ -33,14 +33,15 @@ class RelaySheetBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final insets = MediaQuery.viewInsetsOf(context);
+    final bottom = MediaQuery.viewPaddingOf(context).bottom;
     return Padding(
       padding: EdgeInsets.only(bottom: insets.bottom),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           RelaySpacing.xl,
           0,
           RelaySpacing.xl,
-          RelaySpacing.xl,
+          RelaySpacing.xl + (insets.bottom > 0 ? 0 : bottom),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

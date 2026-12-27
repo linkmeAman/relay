@@ -21,6 +21,7 @@ import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:relay/core/ui/theme/look_controller.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
+import 'package:relay/core/ui/tokens/relay_size.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
@@ -255,7 +256,7 @@ void main() {
           expect(
             icon.color,
             title == 'Sign out'
-                ? Theme.of(context).colorScheme.onError
+                ? Theme.of(context).colorScheme.error
                 : colors.on,
           );
         }
@@ -310,7 +311,11 @@ void main() {
       final list = tester.widget<ListView>(find.byType(ListView).first);
       expect(
         list.padding,
-        const EdgeInsets.symmetric(vertical: RelaySpacing.xs),
+        const EdgeInsets.only(
+          top: RelaySpacing.xs,
+          // The button's own height and the space around it.
+          bottom: RelaySize.fab + RelaySpacing.xl,
+        ),
       );
       final fabOff = tester.getRect(find.byType(RelayFab));
       expect(fabOff.bottom, 844 - 24 - 16);
@@ -370,7 +375,7 @@ void main() {
           final icon = tester.widget<Icon>(
             find.descendant(of: row, matching: find.byType(Icon)).first,
           );
-          expect(icon.color, title == 'Sign out' ? scheme.onError : tile.on);
+          expect(icon.color, title == 'Sign out' ? scheme.error : tile.on);
           final container = tester.widget<Container>(
             find
                 .ancestor(
@@ -379,10 +384,7 @@ void main() {
                 )
                 .first,
           );
-          expect(
-            (container.decoration! as BoxDecoration).color,
-            title == 'Sign out' ? scheme.error : tile.fill,
-          );
+          expect((container.decoration! as BoxDecoration).color, tile.fill);
         }
 
         await _tap(tester, 'Chats');

@@ -547,6 +547,7 @@ List<(String, Color, Color, double)> _designPairs(
       semantic.iconTile.fill,
       3,
     ),
+    ('error / iconTile.fill', scheme.error, semantic.iconTile.fill, 3),
     ('primary / primaryContainer', scheme.primary, scheme.primaryContainer, 3),
     ('art.ink / art.paper', semantic.art.ink, semantic.art.paper, 3),
     (

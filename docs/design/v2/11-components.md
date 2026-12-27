@@ -164,17 +164,17 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 
 ### RelayStepProgress (New)
 - **API:** `RelayStepProgress({required int step, required int count, required String semanticsLabel})`
-- `count` segments, each 4 dp tall with `xs` gaps and pill ends. Completed and current segments are `primary`, the rest `surfaceContainerHighest`.
+- `count` segments, each 4 dp tall with `xs` gaps and pill ends. Completed segments are `stepDone.fill`, the current one `stepNow.fill`, the rest `outlineVariant`.
 - The segment width animates over `medium` (instant under reduced motion).
 - Semantics: "Step 2 of 3".
 
 ### RelaySection (New)
 - **API:** `RelaySection({String? title, required List<Widget> children})`
-- An optional titleSmall header in `onSurfaceVariant` with `lg` padding, then a `surfaceContainerLow` card (radius `md`) containing the children. The children are separated by `outlineVariant` dividers inset by `lg`.
+- An optional titleSmall header in `onSurfaceVariant` with `lg` padding, then a `surfaceContainerLow` card (radius `lg`, `cardBorder` edge) containing the children. The children are separated by `outlineVariant` dividers inset by `lg`.
 
 ### RelaySettingsRow (New; replaces RelayListTile for non-chat rows)
 - **API:** `RelaySettingsRow({required String title, String? subtitle, IconData? icon, Widget? trailing, VoidCallback? onTap, bool destructive = false, bool chevron = false})`
-- At least 56 dp tall (72 with a subtitle). A 24 dp leading icon in `onSurfaceVariant` (`error` when destructive, with a clear verb; ADR-073). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget or `chevron_right_rounded`.
+- At least 56 dp tall (72 with a subtitle). The leading icon stands on the `iconTile` pair; a destructive row keeps the tile and has icon and title in `error`, with a clear verb (ADR-073). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget (a value text, colour dots) or `chevron_right_rounded`.
 
 ### RelaySheet (New)
 - **API:** `RelaySheet.show<T>(BuildContext context, {required String title, required Widget child, bool scrollControlled = true})`
@@ -279,3 +279,16 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - **Whole screens:** `test/features/<feature>/presentation/goldens/`, drawn by `test/support/screen_goldens.dart` from the real app with fakes and sample data from a past year. Files are named `screens/{light|dark}_<scene>_<view>.png`. The views are 392x800 for every scene; sign in, code entry, a conversation and You also get 360x640 at 100% and 200% text, and with the keyboard up where there is a field. Off Linux the scenes must still lay out, but their pixels are not compared.
 - **Fonts in goldens:** `setUpAll` loads the bundled TTFs with `FontLoader` from `assets/fonts/`, so the goldens show real Sora and Inter, not Ahem boxes. Assert that this happens once, in the helper.
 - **Linux-owned:** never update on macOS. Regenerate with `update-goldens.yml` or in a Linux container (P1 §Goldens) and verify in CI.
+
+## 10. Shared redesign parts
+
+- `RelayHero` uses the area fill and end fill, its foreground, large radius and padded content.
+- `RelayFeatureIcon` is a decorative 56 dp tile at the start edge, using a supplied role pair.
+- `RelayStepHeader` can show a back control and a single spoken progress label.
+- `RelayJourney` displays three named steps with checks, numbers and connecting lines; it stacks from 130% text or below 88 dp per step. Callers provide localized state descriptions.
+- `RelayIllustration.handoff` (two speech bubbles and a baton) and `.memeCards` (three fanned picture cards) use the `art` colours.
+
+- `RelayChoiceRow` supports radio and check choices; `RelayChoiceChip` provides the compact check choice. Both use `primaryContainer`, a 2 dp `primary` border and a mark when selected, and an `outline` border otherwise.
+- `RelayButton.explanation` adds small text below the button to its semantic reading. Keyboard focus uses the `focusRing` role with a 2 dp gap.
+- `RelaySheet` reserves 24 dp plus the bottom system inset, or 24 dp above the keyboard. Chat lists reserve space for the FAB with or without the navigation bar.
+- Goldens: `hero`, `feature_icon`, `journey_1` to `journey_3`, `step_header_back`, `handoff_and_meme_cards`, `choice_rows_and_chips`, `button_explanation`, `section`, `settings_row` and `sheet`.
