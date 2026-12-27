@@ -36,13 +36,14 @@
 | `newChat` | `/chats/new` | `NewChatScreen` | chat | platform drill-down | signed in |
 | `conversation` | `/conversations/:conversationId` | `ConversationScreen` | chat | platform drill-down | signed in |
 | `chatInfo` | `/conversations/:conversationId/info` | `ChatInfoScreen` | chat | platform drill-down | signed in |
+| `reportSent` | `/conversations/:conversationId/reported` | `ReportSentScreen` | chat | platform drill-down | signed in, only with the server's answer to a report |
 | `you` | `/you` | `YouScreen` | profile | platform drill-down | signed in |
 | `devices` | `/you/devices` | `DevicesScreen` | devices | platform drill-down | signed in |
 | `settings` | `/you/settings` | `SettingsScreen` | settings | platform drill-down | signed in |
 | `look` | `/you/settings/look` | `LookScreen` | settings | platform drill-down | signed in |
 | `licenses` | `/you/settings/licenses` | `LicensesScreen` (wraps Flutter's `LicensePage`) | settings | platform drill-down | signed in |
 
-- `conversation` is a **top-level** route whose path is exactly `/conversations/:conversationId` (UIA-034 push deep link). `chatInfo` is nested in it, so a page opened directly has its chat below. The guard allows exactly this one segment after the ID; every other path behind a chat goes to Chats. `newChat`, `devices`, `settings` and `licenses` are nested routes. Old paths `/login`, `/register`, `/home…` and `/check-email` are removed; update the tests that used them (ground rules §5).
+- `conversation` is a **top-level** route whose path is exactly `/conversations/:conversationId` (UIA-034 push deep link). `chatInfo` and `reportSent` are nested in it, so a page opened directly has its chat below. The guard allows exactly one of these segments after the ID; every other path behind a chat goes to Chats. `newChat`, `devices`, `settings` and `licenses` are nested routes. Old paths `/login`, `/register`, `/home…` and `/check-email` are removed; update the tests that used them (ground rules §5).
 - Remove `HomeShell` and its bottom bar. `ChatsScreen` becomes a full screen with its own `RelayScaffold`.
 - The Server sheet, dialogs and snackbars are not routes.
 
@@ -76,6 +77,7 @@ Driven by `sessionControllerProvider` (`refreshListenable` as today).
 | Any auth → Chats | guard after `signedIn` | the stack is replaced; back from Chats exits the app |
 | Chats → Conversation | `pushNamed(conversation, pathParameters: {conversationId})` | back to Chats |
 | Conversation → Chat info | `pushNamed(chatInfo, pathParameters: {conversationId})`, only while the router says that this chat is on top | back to the same chat: unsent text, reading place and running sends are as before |
+| Chat options or Chat info → Report sent | `pushNamed(reportSent, …, extra: blocked)` after the server's answer; without that answer, for example from a link, the route gives the chat | back to where the report began; "Back to Chats" runs `goNamed(chats)` |
 | Chats → New chat | `pushNamed(newChat)` | back to Chats |
 | New chat → Conversation | `pushReplacementNamed(conversation, …)` | back to **Chats**, not New chat |
 | Conversation opened with no stack (cold deep link, later push) | — | leading back button and system back run `context.canPop() ? pop() : goNamed(chats)` |

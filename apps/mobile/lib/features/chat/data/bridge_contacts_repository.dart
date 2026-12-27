@@ -1,3 +1,5 @@
+import '../../../bridge/generated/api/chat.dart' as bridge_chat;
+import '../domain/chat_report.dart';
 import 'bridge_chat_repository.dart';
 import 'contacts_bridge_api.dart';
 import 'contacts_repository.dart';
@@ -30,6 +32,44 @@ class BridgeContactsRepository implements ContactsRepository {
         blocked: blocked,
       ),
     );
+  }
+
+  @override
+  Future<ChatReportResult> reportPerson({
+    required String conversationId,
+    required ChatReportReason reason,
+  }) async {
+    final answer = await _chats.runForAccount(
+      () => _api.report(
+        conversationId: conversationId,
+        reason: switch (reason) {
+          ChatReportReason.spam => bridge_chat.ChatReportReason.spam,
+          ChatReportReason.harassment =>
+            bridge_chat.ChatReportReason.harassment,
+          ChatReportReason.underage => bridge_chat.ChatReportReason.underage,
+          ChatReportReason.sexual => bridge_chat.ChatReportReason.sexual,
+          ChatReportReason.threat => bridge_chat.ChatReportReason.threat,
+          ChatReportReason.other => bridge_chat.ChatReportReason.other,
+        },
+      ),
+    );
+    return switch (answer.status) {
+      bridge_chat.ChatReportStatus.sent => ChatReportSent(
+        blocked: answer.blocked,
+      ),
+      bridge_chat.ChatReportStatus.unclear => const ChatReportNotConfirmed(
+        ChatReportProblem.unclear,
+      ),
+      bridge_chat.ChatReportStatus.limitReached => const ChatReportNotConfirmed(
+        ChatReportProblem.tooMany,
+      ),
+      bridge_chat.ChatReportStatus.notAvailable => const ChatReportNotConfirmed(
+        ChatReportProblem.chatGone,
+      ),
+      bridge_chat.ChatReportStatus.refused => const ChatReportNotConfirmed(
+        ChatReportProblem.refused,
+      ),
+    };
   }
 
   @override

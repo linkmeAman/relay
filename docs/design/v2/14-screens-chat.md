@@ -149,8 +149,8 @@
 ### 3.1 Header
 - `ChatRepository.watchConversation(id)` provides `peerHandle` and follows the stored summary while the chat is open. So the header, the options and Chat info (§3.6) change together. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
 - **Header button** (`ChatHeader`): avatar, name and a 20 dp chevron are one button, at least 48 dp high, that opens Chat info (§3.6). A long name is shortened. Screen readers hear one node, `chatInfoForName` "Chat info for {name}". The empty bar next to it does nothing.
-- **Deleted person (ADR-062):** list, header and Chat info show `deletedUser` "Deleted user" and a neutral avatar, never the stored handle. The row has no long-press, the options offer only Chat info, and Chat info has no actions. `deletedCannotMessage` "You can't message this user." stands in place of the message box, as for a blocked person, once the box has nothing left to save.
-- **Options** (`ChatOptionsButton`): `more_vert_rounded`, tooltip `moreChatOptions` "More chat options". It opens a `RelaySheet` titled `chatOptionsTitle` "Chat options" with "Chat info" (`chatInfoTitle`) and "Copy username" (`actionCopyUsername`), in this order. Only options that work are listed; none is greyed out.
+- **Deleted person (ADR-062):** list, header and Chat info show `deletedUser` "Deleted user" and a neutral avatar, never the stored handle. The row has no long-press, the options offer only Chat info and, when the server allows it, "Report this person" (§3.7); Chat info has no other action either. `deletedCannotMessage` "You can't message this user." stands in place of the message box, as for a blocked person, once the box has nothing left to save.
+- **Options** (`ChatOptionsButton`): `more_vert_rounded`, tooltip `moreChatOptions` "More chat options". It opens a `RelaySheet` titled `chatOptionsTitle` "Chat options" with "Chat info" (`chatInfoTitle`), "Copy username" (`actionCopyUsername`), Block or Unblock (ADR-063) and "Report this person" (§3.7), in this order. Only options that work are listed; none is greyed out.
 - While the name loads, the title is empty. If the chat is not found or can't be read, the title is "Chat" (`conversationFallbackTitle`); a storage failure shows at once. In all three cases there is neither a header button nor an options button: they would lead to an empty page. Both appear as soon as the phone stores the chat.
 - After an account change the old name is never shown, also when the new one can't be read.
 - Back uses `canPop ? pop : goNamed(chats)` (`design/12` §4).
@@ -259,7 +259,7 @@
 └──────────────────────────────┘
 ```
 
-- `RelayScaffold(width: list)`; the avatar, name and known date sit in a Chats-coloured `RelayHero`. `xl` above the avatar, `lg` to the name, `xs` to the date, `xl` to the row. Order on the screen and for screen readers: name, date, copy.
+- `RelayScaffold(width: list)`; the avatar, name and known date sit in a Chats-coloured `RelayHero`. `xl` above the avatar, `lg` to the name, `xs` to the date, `xl` to the row. Order on the screen and for screen readers: name, date, copy, then one section with Block or Unblock and "Report this person" (§3.7).
 - It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It follows the stored summary while it is open: the date appears, a name changes and an unavailable chat becomes available without leaving the page. After an account change it starts again from loading. The "New messages" divider does not follow; it keeps the read position from opening (§3.2).
 - **Chat started on** (`chatStartedOn` "Chat started on {date}"): the day the server created the chat, with `relayFullDateLabel`: day, month and year in the language and time zone of the phone, also for a chat opened today. It is worked out again when the app comes to the front, because the time zone can have changed. Unknown means that the row is missing, without a gap and without a word about it. After an update from a version that did not keep the date, it comes with the next refresh of the chat list.
 - **Copy username** copies the name without the `@`, as New chat accepts it. The name is the one the signed-in account holds when the row is tapped, here and in the chat options (§3.1); if there is none then, the copy counts as failed. The snackbar comes after the phone has answered: `usernameCopied` "Username copied." or `usernameCopyFailed` "Couldn't copy username." The row menu on Chats (§1) uses the same function.
@@ -269,6 +269,32 @@
   - **unknown chat:** `RelayEmptyView(noResult, chatInfoUnknownTitle "Chat unavailable.", chatInfoUnknownBody "This chat isn't available on this device.")`.
   - **data.**
 - **Tests:** every state, the exact texts, the date (known, unknown, today, arriving while the page is open, another time zone), following the stored chat, copy and refused copy, 360×640 at 200% text with a 32-letter name, reading order, right-to-left, sign-out, account change and update required on the page.
+
+### 3.7 Report this person (ADR-072)
+
+- **Row** (`ReportPersonRow`): `flag_rounded`, `tasteReport` "Report this person" with `chatReportHelp` "Tell us what is wrong. It also blocks this person.", in `error`. It stands directly below Block or Unblock, in the chat options and in Chat info, only while the stored chat says `can_report`. It is also there when the person is blocked, or alone when the account is deleted. An older server doesn't say it, and then there is no row.
+- **Shared words:** the reasons and the texts that are the same in Memes use the same ARB keys (`taste…`).
+- **Step 1, the reason:** `RelayReportSheet` "Why do you report this person?" with "Choose a reason. Nothing is sent yet.", the six reasons, "Continue" and "Cancel". There is no field for own words.
+- **Step 2, what it does:** a second sheet "Report and block this person?" with "Reason: …", `chatReportExplain` "We get your reason and who is involved, not your messages. It also blocks this person: you can't write to each other. They are not told." and "In danger? Call your local emergency number." Only its button "Report and block", below all of that, sends. Cancel, Back and a tap beside it send nothing.
+- **While it is sent** the button shows progress and takes no tap; Cancel, Back and a tap beside the sheet do nothing. A drag never closes this sheet, because it could not be held back.
+- **No success:** the sheet stays with its reason, says why in a `RelayBanner.error`, and the button says "Try again":
+
+  | What happened | Text |
+  |---|---|
+  | no connection, or no usable answer | `chatReportUnclear` "We don't know if your report arrived. Check your connection and try again." A second report does no harm. |
+  | too many reports | `chatReportTooMany` "You sent many reports in a short time. This one was not sent. Try again later." |
+  | the session has ended | `errorSessionEnded` |
+  | anything else | `chatReportRefused` "Your report was not sent. Try again." |
+  | the server doesn't know the chat any more | `chatReportChatGone` "The server no longer knows this chat. Your report was not sent.", with only "Close" |
+
+- **Report sent** (`ReportSentScreen`, `/conversations/:conversationId/reported`) comes only after the server's answer. That the chat shows a block is no answer. "Back to Chats" leads to Chats, the arrow to where the report began.
+  - Blocked: `chatReportBlocked` "This person is blocked: you can't write to each other. They are not told.", the emergency line first, then "We look at your report." and how to unblock.
+  - Not blocked: `chatReportNotBlocked` "This person is not blocked: the account no longer exists or can't be blocked. They are not told.", without the line about unblocking.
+  - It promises no personal answer.
+- **The chat** shows the block through the stored summary, as after a block; nothing else says so.
+- **Account:** a report belongs to the account that opened the reasons (`ChatReporter`). After a sign-out or another sign-in nothing is sent and no answer shows. If only the chat was left while the report was sent, a snackbar tells the end.
+- The reason, the person and the chat are never logged (SEC-001).
+- **Tests:** the row in every contact state, every reason, both answers, every failure and trying again, double taps, closing each step, a block that arrives first, the chat left meanwhile, sign-out with another account at each step, a link to the page, 320 dp at 200% text, and what screen readers hear.
 
 ### Blocked people
 

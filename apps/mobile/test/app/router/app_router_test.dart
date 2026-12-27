@@ -29,6 +29,7 @@ import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
+import 'package:relay/features/chat/presentation/screens/report_sent_screen.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
@@ -60,6 +61,7 @@ const _signedInRoutes = [
   AppRoutes.newChat,
   '/conversations/c-1',
   '/conversations/c-1/info',
+  '/conversations/c-1/reported',
   AppRoutes.you,
   AppRoutes.devices,
   AppRoutes.settings,
@@ -446,13 +448,16 @@ void main() {
       }
     });
 
-    test('CI-27, CI-28, CI-29 only the info segment may follow a chat', () {
+    test('CI-27, CI-28, CI-29 only a page over it may follow a chat', () {
       for (final location in [
         '/conversations/c-1/info/x',
         '/conversations/c-1/info/',
         '/conversations/c-1/infos',
         '/conversations/c-1/INFO',
         '/conversations//info',
+        '/conversations/c-1/reported/x',
+        '/conversations/c-1/report',
+        '/conversations//reported',
       ]) {
         expect(
           _redirect(SessionStatus.signedIn, location),
@@ -1199,6 +1204,50 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(app.location, AppRoutes.chats);
+    });
+  });
+
+  group('report sent (design/12 §2, ADR-072)', () {
+    const chat = '/conversations/c-1';
+    const reported = '$chat/reported';
+
+    testWidgets('it shows the answer it was opened with, also after a router '
+        'refresh, and Back gives the chat', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      for (final (blocked, text) in [
+        (true, 'This person is blocked: '),
+        (false, 'This person is not blocked: '),
+      ]) {
+        app.router.go(chat);
+        await tester.pumpAndSettle();
+        unawaited(app.router.push<void>(reported, extra: blocked));
+        await tester.pumpAndSettle();
+        app.router.refresh();
+        await tester.pumpAndSettle();
+        expect(app.location, reported);
+        expect(find.textContaining(text), findsOneWidget);
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(app.location, chat);
+      }
+    });
+
+    testWidgets('a link holds no answer and gives the chat', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      for (final open in [
+        () => app.router.go(reported),
+        () => unawaited(app.router.push<void>(reported)),
+        () => unawaited(app.router.push<void>(reported, extra: 'yes')),
+      ]) {
+        app.router.go(AppRoutes.chats);
+        await tester.pumpAndSettle();
+        open();
+        await tester.pumpAndSettle();
+        expect(app.location, chat);
+        expect(find.byType(ReportSentScreen), findsNothing);
+      }
     });
   });
 

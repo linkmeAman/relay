@@ -1692,6 +1692,66 @@ abstract class AppLocalizations {
   /// **'Unblocked @{handle}.'**
   String blockedPeopleUnblocked(String handle);
 
+  /// Under the row "Report this person" in the chat options and in Chat info (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'Tell us what is wrong. It also blocks this person.'**
+  String get chatReportHelp;
+
+  /// What a report from a chat does, before it is sent (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'We get your reason and who is involved, not your messages. It also blocks this person: you can\'t write to each other. They are not told.'**
+  String get chatReportExplain;
+
+  /// Nobody knows whether the report arrived (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'We don\'t know if your report arrived. Check your connection and try again.'**
+  String get chatReportUnclear;
+
+  /// The limit for reports was reached (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'You sent many reports in a short time. This one was not sent. Try again later.'**
+  String get chatReportTooMany;
+
+  /// The server doesn't know the chat of a report any more (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'The server no longer knows this chat. Your report was not sent.'**
+  String get chatReportChatGone;
+
+  /// The server refused a report for another reason (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'Your report was not sent. Try again.'**
+  String get chatReportRefused;
+
+  /// After a report from a chat that also blocked the person (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'This person is blocked: you can\'t write to each other. They are not told.'**
+  String get chatReportBlocked;
+
+  /// After a report from a chat whose person could not be blocked (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'This person is not blocked: the account no longer exists or can\'t be blocked. They are not told.'**
+  String get chatReportNotBlocked;
+
+  /// Button on the page after a report from a chat (ADR-072).
+  ///
+  /// In en, this message translates to:
+  /// **'Back to Chats'**
+  String get chatReportBack;
+
+  /// Closes a sheet that has nothing left to do.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get actionClose;
+
   /// Tab label and position.
   ///
   /// In en, this message translates to:

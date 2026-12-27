@@ -4,20 +4,28 @@ import '../tokens/relay_spacing.dart';
 
 /// Modal bottom sheet of `design/11` §4: `surfaceContainerHigh`, `lg` top
 /// radius and drag handle (from the theme), a headlineSmall title and `xl`
-/// padding. It moves up with the keyboard.
+/// padding. It moves up with the keyboard. Closing by a drag can't be held back
+/// with a [PopScope], so a sheet that must stay open while it works is not
+/// [draggable].
 abstract final class RelaySheet {
   static Future<T?> show<T>(
     BuildContext context, {
     required String title,
     required Widget child,
     bool scrollControlled = true,
+    bool draggable = true,
   }) {
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: scrollControlled,
-      showDragHandle: true,
+      enableDrag: draggable,
+      showDragHandle: draggable,
       useSafeArea: true,
-      builder: (context) => RelaySheetBody(title: title, child: child),
+      builder: (context) => Padding(
+        // In place of the handle.
+        padding: EdgeInsets.only(top: draggable ? 0 : RelaySpacing.xl),
+        child: RelaySheetBody(title: title, child: child),
+      ),
     );
   }
 }

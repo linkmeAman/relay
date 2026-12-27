@@ -11,6 +11,12 @@ abstract class ContactsBridgeApi {
     required bool blocked,
   });
 
+  /// Sends one report; the status says what the server answered (ADR-072).
+  Future<bridge_chat.ChatReportResult> report({
+    required String conversationId,
+    required bridge_chat.ChatReportReason reason,
+  });
+
   Future<bridge_chat.BlockedPeoplePageV2> blockedPeople({String? cursor});
 }
 
@@ -29,6 +35,17 @@ class FrbContactsBridgeApi implements ContactsBridgeApi {
       userId: userId,
       conversationId: conversationId,
       blocked: blocked,
+    );
+  }
+
+  @override
+  Future<bridge_chat.ChatReportResult> report({
+    required String conversationId,
+    required bridge_chat.ChatReportReason reason,
+  }) {
+    return bridge_chat.chatReport(
+      conversationId: conversationId,
+      reason: reason,
     );
   }
 

@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../domain/chat_report.dart';
+
 /// Contacts actions and lists as the screens need them. The bootstrap binds the
 /// bridge-backed implementation, one per account; this default stays a
 /// placeholder so the provider can be read before composition and widget tests
@@ -48,6 +50,14 @@ abstract class ContactsRepository {
     required bool blocked,
   });
 
+  /// Reports, and so blocks, the other person of [conversationId] (ADR-072).
+  /// The phone stores a block the server confirmed with the chat, as for
+  /// [setBlocked].
+  Future<ChatReportResult> reportPerson({
+    required String conversationId,
+    required ChatReportReason reason,
+  });
+
   /// Fetches one page of people blocked by the signed-in account.
   Future<BlockedPeoplePage> blockedPeople({String? cursor});
 }
@@ -64,6 +74,12 @@ class UnimplementedContactsRepository implements ContactsRepository {
     required String userId,
     String? conversationId,
     required bool blocked,
+  }) => _unavailable();
+
+  @override
+  Future<ChatReportResult> reportPerson({
+    required String conversationId,
+    required ChatReportReason reason,
   }) => _unavailable();
 
   @override

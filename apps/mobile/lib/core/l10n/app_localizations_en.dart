@@ -966,6 +966,43 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get chatReportHelp =>
+      'Tell us what is wrong. It also blocks this person.';
+
+  @override
+  String get chatReportExplain =>
+      'We get your reason and who is involved, not your messages. It also blocks this person: you can\'t write to each other. They are not told.';
+
+  @override
+  String get chatReportUnclear =>
+      'We don\'t know if your report arrived. Check your connection and try again.';
+
+  @override
+  String get chatReportTooMany =>
+      'You sent many reports in a short time. This one was not sent. Try again later.';
+
+  @override
+  String get chatReportChatGone =>
+      'The server no longer knows this chat. Your report was not sent.';
+
+  @override
+  String get chatReportRefused => 'Your report was not sent. Try again.';
+
+  @override
+  String get chatReportBlocked =>
+      'This person is blocked: you can\'t write to each other. They are not told.';
+
+  @override
+  String get chatReportNotBlocked =>
+      'This person is not blocked: the account no longer exists or can\'t be blocked. They are not told.';
+
+  @override
+  String get chatReportBack => 'Back to Chats';
+
+  @override
+  String get actionClose => 'Close';
+
+  @override
   String navigationTab(String label, int position, int total) {
     return '$label, tab $position of $total';
   }

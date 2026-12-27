@@ -800,6 +800,45 @@ void main() {
       expect(results, ['copy', null]);
     });
 
+    testWidgets('one that is not draggable has no handle and stays', (
+      tester,
+    ) async {
+      usePhone(tester);
+      await tester.pumpWidget(
+        harness(
+          Builder(
+            builder: (context) => RelayButton(
+              label: 'Open',
+              onPressed: () => RelaySheet.show<void>(
+                context,
+                title: 'Sending',
+                draggable: false,
+                child: const PopScope(canPop: false, child: Text('Wait.')),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
+      expect(sheet.showDragHandle, isFalse);
+      final title = find.text('Sending');
+      expect(
+        tester.getTopLeft(title).dy -
+            tester.getTopLeft(find.byType(BottomSheet)).dy,
+        24,
+        reason: 'xl padding in place of the handle',
+      );
+
+      await tester.fling(title, const Offset(0, 400), 2000);
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+      await tester.tapAt(const Offset(180, 20));
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+    });
+
     testWidgets('moves up with the keyboard', (tester) async {
       usePhone(tester);
       tester.view.viewInsets = const FakeViewPadding(bottom: 300);

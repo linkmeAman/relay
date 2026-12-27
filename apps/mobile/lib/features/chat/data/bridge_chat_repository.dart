@@ -1215,6 +1215,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
       blockedByMe: dto.blockedByMe,
       endedByMe: dto.endedByMe,
       canBlock: dto.canBlock,
+      canReport: dto.canReport,
     );
   }
 

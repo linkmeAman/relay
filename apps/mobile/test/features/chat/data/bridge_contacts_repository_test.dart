@@ -10,6 +10,7 @@ import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/bridge_contacts_repository.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
+import 'package:relay/features/chat/domain/chat_report.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 
 import '../../../support/fake_rust_lib_api.dart';
@@ -60,6 +61,20 @@ class _Engine extends FakeRustLibApi {
     String? conversationId,
     required bool blocked,
   }) => _answer('blocked=$blocked $userId $conversationId');
+
+  bridge_chat.ChatReportResult report = const bridge_chat.ChatReportResult(
+    status: bridge_chat.ChatReportStatus.sent,
+    blocked: true,
+  );
+
+  @override
+  Future<bridge_chat.ChatReportResult> crateApiChatChatReport({
+    required String conversationId,
+    required bridge_chat.ChatReportReason reason,
+  }) async {
+    await _answer('report $conversationId ${reason.name}');
+    return report;
+  }
 
   @override
   Future<bridge_chat.BlockedPeoplePageV2> crateApiChatChatBlockedPeopleV2({
@@ -124,16 +139,17 @@ void main() {
     });
 
     test('each value lands in its own field', () async {
-      for (final (blockedByMe, endedByMe, canBlock) in [
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+      for (final (blockedByMe, endedByMe, canBlock, canReport) in [
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, false, true),
       ]) {
         engine.contactState = bridge_chat.ChatContactState(
           blockedByMe: blockedByMe,
           endedByMe: endedByMe,
           canBlock: canBlock,
-          canReport: false,
+          canReport: canReport,
         );
         expect(
           (await chats.conversation('c-1'))!.contactState,
@@ -141,6 +157,7 @@ void main() {
             blockedByMe: blockedByMe,
             endedByMe: endedByMe,
             canBlock: canBlock,
+            canReport: canReport,
           ),
         );
       }
@@ -163,6 +180,68 @@ void main() {
       ]);
     },
   );
+
+  test('a report passes the chat and each reason by its own name', () async {
+    for (final reason in ChatReportReason.values) {
+      await contacts.reportPerson(conversationId: 'c-1', reason: reason);
+    }
+    expect(engine.calls, [
+      'configure',
+      'report c-1 spam',
+      'report c-1 harassment',
+      'report c-1 underage',
+      'report c-1 sexual',
+      'report c-1 threat',
+      'report c-1 other',
+    ]);
+  });
+
+  test('only "sent" is a sent report, with the word of the server', () async {
+    for (final (status, blocked, result) in [
+      (
+        bridge_chat.ChatReportStatus.sent,
+        true,
+        const ChatReportSent(blocked: true),
+      ),
+      (
+        bridge_chat.ChatReportStatus.sent,
+        false,
+        const ChatReportSent(blocked: false),
+      ),
+      (
+        bridge_chat.ChatReportStatus.unclear,
+        false,
+        const ChatReportNotConfirmed(ChatReportProblem.unclear),
+      ),
+      (
+        bridge_chat.ChatReportStatus.limitReached,
+        false,
+        const ChatReportNotConfirmed(ChatReportProblem.tooMany),
+      ),
+      (
+        bridge_chat.ChatReportStatus.notAvailable,
+        false,
+        const ChatReportNotConfirmed(ChatReportProblem.chatGone),
+      ),
+      (
+        bridge_chat.ChatReportStatus.refused,
+        false,
+        const ChatReportNotConfirmed(ChatReportProblem.refused),
+      ),
+    ]) {
+      engine.report = bridge_chat.ChatReportResult(
+        status: status,
+        blocked: blocked,
+      );
+      expect(
+        await contacts.reportPerson(
+          conversationId: 'c-1',
+          reason: ChatReportReason.other,
+        ),
+        result,
+      );
+    }
+  });
 
   test('the list passes its cursor and maps a page', () async {
     engine.page = const bridge_chat.BlockedPeoplePageV2(
@@ -194,9 +273,13 @@ void main() {
     expect(engine.calls, ['configure', 'list null', 'list p2']);
   });
 
-  /// Both calls, for what holds for either.
+  /// The calls, for what holds for each.
   final calls = <String, Future<Object?> Function()>{
     'setBlocked': () => contacts.setBlocked(userId: 'u-2', blocked: true),
+    'reportPerson': () => contacts.reportPerson(
+      conversationId: 'c-1',
+      reason: ChatReportReason.threat,
+    ),
     'blockedPeople': () => contacts.blockedPeople(),
   };
 

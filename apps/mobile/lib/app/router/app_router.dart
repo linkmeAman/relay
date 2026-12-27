@@ -20,6 +20,7 @@ import '../../features/chat/presentation/screens/chat_info_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/chat/presentation/screens/conversation_screen.dart';
 import '../../features/chat/presentation/screens/new_chat_screen.dart';
+import '../../features/chat/presentation/screens/report_sent_screen.dart';
 import '../../features/chat/presentation/widgets/credentials_unsaved_banner.dart';
 import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
@@ -66,19 +67,23 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.look,
 };
 
-/// A chat, one conversation-ID segment, or its info page. Nothing else may
-/// follow the ID.
+/// A chat, one conversation-ID segment, its info page or the page after a
+/// report. Nothing else may follow the ID.
 bool _isChatPath(String path) {
   const prefix = '/conversations/';
   if (!path.startsWith(prefix)) return false;
   return switch (path.substring(prefix.length).split('/')) {
-    [final id] || [final id, AppRoutes.chatInfoSegment] => id.isNotEmpty,
+    [final id] ||
+    [
+      final id,
+      AppRoutes.chatInfoSegment || AppRoutes.reportSentSegment,
+    ] => id.isNotEmpty,
     _ => false,
   };
 }
 
 /// Screens only a signed-in user may see: declared signed-in routes, a chat
-/// and its info page.
+/// and the pages over it.
 bool _isSignedInPath(String path) =>
     _signedInExactPaths.contains(path) || _isChatPath(path);
 
@@ -420,6 +425,27 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               ChatInfoScreen(
                 conversationId:
                     state.pathParameters[AppRoutes.conversationIdParam] ?? '',
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: AppRoutes.reportSentSegment,
+            name: AppRoutes.reportSentName,
+            // Only the answer of the server leads here (ADR-072). A link holds
+            // none, so it gives the chat.
+            redirect: (context, state) => state.extra is bool
+                ? null
+                : state.namedLocation(
+                    AppRoutes.conversationName,
+                    pathParameters: state.pathParameters,
+                  ),
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              ReportSentScreen(
+                blocked: state.extra == true,
                 topBanner: CredentialsUnsavedBanner(
                   unsaved: credentialsUnsaved,
                 ),
