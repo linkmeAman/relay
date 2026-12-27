@@ -41,6 +41,7 @@ void main() {
     final colors = RelaySemanticColors.of(outside);
     expect(RelaySemanticColors.of(inside).focusRing, colors.areaYou.on);
     expect(RelaySemanticColors.of(inside).areaYou, colors.areaYou);
+    expect(IconTheme.of(inside).color, colors.areaYou.on);
     final button = tester.widget<Material>(
       find.descendant(
         of: find.byType(OutlinedButton),
