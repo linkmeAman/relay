@@ -130,6 +130,56 @@ async fn start_pg() -> (database::Guard, String, PgPool) {
     (container, db_url, pool)
 }
 
+#[tokio::test]
+async fn push_registration_storage_failure_redacts_address_and_digest() {
+    use relay_server::{
+        infrastructure::postgres::devices::PgDeviceRepository,
+        modules::auth::{AuthenticatedCaller, hash_token},
+    };
+    use std::fmt::Write as _;
+    let (_container, _, pool) = start_pg().await;
+    let (user, device, session) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let now = OffsetDateTime::now_utc();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'push_log_test', 'push-log@example.test', 'hash')")
+        .bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)")
+        .bind(session).bind(device).bind(Uuid::now_v7()).bind(session.as_bytes().as_slice()).bind(now + time::Duration::days(1))
+        .execute(&pool).await.unwrap();
+    sqlx::query("CREATE FUNCTION reject_push_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'address % digest %', NEW.push_token, encode(NEW.push_address_digest, 'hex'); END $$")
+        .execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_push_log BEFORE UPDATE ON devices FOR EACH ROW EXECUTE FUNCTION reject_push_log()")
+        .execute(&pool).await.unwrap();
+    let address = "push-secret-redaction-test";
+    let mut digest = String::new();
+    for byte in hash_token(address) {
+        write!(&mut digest, "{byte:02x}").unwrap();
+    }
+    let (buf, guard) = capture();
+    let result = PgDeviceRepository::new(pool)
+        .register_push_address(
+            AuthenticatedCaller {
+                user_id: UserId(user),
+                device_id: DeviceId(device),
+                session_id: SessionId(session),
+            },
+            Some(("fcm", "token", address)),
+            now,
+        )
+        .await;
+    assert!(result.is_err());
+    drop(guard);
+    let logs = buf.text();
+    assert!(logs.contains("devices.register_push"));
+    assert!(!logs.contains(address));
+    assert!(!logs.contains(&digest));
+}
+
 /// A one-connection pool whose acquire times out quickly once the test holds it.
 /// `connect` opens the single connection under the same short timeout, so a slow host
 /// is retried here rather than failing the setup; the opened connection stays idle and

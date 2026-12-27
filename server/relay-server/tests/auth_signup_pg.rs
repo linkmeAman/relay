@@ -1535,6 +1535,15 @@ async fn revocation_and_deleted_handle_reuse() {
     .execute(&pool)
     .await
     .unwrap();
+    let push_caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: UserId(drop_uid),
+        device_id: DeviceId(d_id),
+        session_id: SessionId(s_id),
+    };
+    drop_auth
+        .register_push_address(push_caller, Some(("fcm", "token", "verify-test")))
+        .await
+        .unwrap();
     drop_auth
         .verify_email(
             "drop@example.com",
@@ -1544,6 +1553,18 @@ async fn revocation_and_deleted_handle_reuse() {
         )
         .await
         .unwrap();
+    assert!(matches!(
+        drop_auth
+            .register_push_address(push_caller, Some(("fcm", "token", "verify-test")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+    let token: Option<String> = sqlx::query_scalar("SELECT push_token FROM devices WHERE id = $1")
+        .bind(d_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(token.is_none());
     assert!(drop_auth.refresh(&d_rt).await.is_err());
 
     cancel.cancel();

@@ -1810,11 +1810,11 @@ async fn seed_v0_2_0_rows(pool: &sqlx::PgPool, handle: &str) {
     .unwrap();
 }
 
-/// Every row of the v0.2.0 tables, without the one column that 0009 adds.
+/// Every row of the v0.2.0 tables, without columns added by later migrations.
 async fn v0_2_0_rows(pool: &sqlx::PgPool) -> Vec<(String, Value)> {
     sqlx::query_as(
         "SELECT 'users', to_jsonb(t) FROM users t
-         UNION ALL SELECT 'devices', to_jsonb(t) - 'push_generation' FROM devices t
+         UNION ALL SELECT 'devices', to_jsonb(t) - 'push_generation' - 'push_address_type' - 'push_registered_at' - 'push_address_digest' FROM devices t
          UNION ALL SELECT 'sessions', to_jsonb(t) FROM sessions t
          UNION ALL SELECT 'email_codes', to_jsonb(t) FROM email_codes t
          UNION ALL SELECT 'conversations', to_jsonb(t) FROM conversations t
@@ -1829,6 +1829,16 @@ async fn v0_2_0_rows(pool: &sqlx::PgPool) -> Vec<(String, Value)> {
     .fetch_all(pool)
     .await
     .unwrap()
+}
+
+async fn assert_legacy_devices_have_no_registration_metadata(pool: &sqlx::PgPool) {
+    let unexpected: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM devices WHERE push_address_type IS NOT NULL OR push_registered_at IS NOT NULL OR push_address_digest IS NOT NULL",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(
+        unexpected, 0,
+        "legacy devices must have no new registration metadata"
+    );
 }
 
 #[tokio::test]
@@ -1854,6 +1864,7 @@ async fn push_attempts_migration_upgrades_v0_2_0_and_keeps_its_rows_and_inserts(
     postgres::MIGRATOR.run(&pool).await.unwrap();
     assert_push_attempts_migration_applied(&pool).await;
     assert_eq!(v0_2_0_rows(&pool).await, before, "rows must stay unchanged");
+    assert_legacy_devices_have_no_registration_metadata(&pool).await;
     assert_push_delivery_is_off(&pool).await;
     let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM push_attempts")
         .fetch_one(&pool)
@@ -1866,6 +1877,7 @@ async fn push_attempts_migration_upgrades_v0_2_0_and_keeps_its_rows_and_inserts(
 
     // The previous version keeps inserting without the new column.
     seed_v0_2_0_rows(&pool, "bob_push_n1").await;
+    assert_legacy_devices_have_no_registration_metadata(&pool).await;
     assert_eq!(v0_2_0_rows(&pool).await.len(), 2 * before.len());
     let generations: Vec<i64> = sqlx::query_scalar("SELECT push_generation FROM devices")
         .fetch_all(&pool)
@@ -2027,7 +2039,9 @@ async fn contact_stops_migration_enforces_constraints_and_upgrades_from_0009() {
     let before = v0_2_0_rows(&pool).await;
     postgres::MIGRATOR.run(&pool).await.unwrap();
     assert_eq!(v0_2_0_rows(&pool).await, before);
+    assert_legacy_devices_have_no_registration_metadata(&pool).await;
     seed_v0_2_0_rows(&pool, "bob_stops_n1").await;
+    assert_legacy_devices_have_no_registration_metadata(&pool).await;
     assert_eq!(v0_2_0_rows(&pool).await.len(), 2 * before.len());
     pool.close().await;
 }

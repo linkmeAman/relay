@@ -202,6 +202,7 @@ pub struct HandoverSkipLabels {
 pub enum RetentionJob {
     OutboxCleanup,
     PushCleanup,
+    PushAddressCleanup,
 }
 
 impl EncodeLabelValue for RetentionJob {
@@ -209,6 +210,7 @@ impl EncodeLabelValue for RetentionJob {
         encoder.write_str(match self {
             Self::OutboxCleanup => "outbox_cleanup",
             Self::PushCleanup => "push_cleanup",
+            Self::PushAddressCleanup => "push_address_cleanup",
         })
     }
 }
@@ -362,6 +364,12 @@ impl ServerMetrics {
                 outcome,
             });
         }
+        for outcome in [RetentionOutcome::Ok, RetentionOutcome::Error] {
+            let _ = retention_runs.get_or_create(&RetentionRunLabels {
+                job: RetentionJob::PushAddressCleanup,
+                outcome,
+            });
+        }
         let _ = retention_runs.get_or_create(&RetentionRunLabels {
             job: RetentionJob::OutboxCleanup,
             outcome: RetentionOutcome::Ok,
@@ -491,6 +499,19 @@ impl ServerMetrics {
     pub fn push_age(&self, milliseconds: i64) {
         self.push_oldest_due
             .set(milliseconds.max(0) as f64 / 1000.0);
+    }
+
+    pub fn push_address_cleanup(&self, ok: bool) {
+        self.retention_runs
+            .get_or_create(&RetentionRunLabels {
+                job: RetentionJob::PushAddressCleanup,
+                outcome: if ok {
+                    RetentionOutcome::Ok
+                } else {
+                    RetentionOutcome::Error
+                },
+            })
+            .inc();
     }
 
     pub fn push_cleanup(&self, deleted: u64, ok: bool) {

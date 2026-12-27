@@ -16,6 +16,10 @@ pub enum DevicesError {
     LimitReached,
     #[error("device not found")]
     NotFound,
+    #[error("inactive session")]
+    Inactive,
+    #[error("push address collision")]
+    PushCollision,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }

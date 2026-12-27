@@ -132,6 +132,17 @@ impl<P: AuthPorts> AuthService<P> {
             .await
     }
 
+    pub async fn register_push_address(
+        &self,
+        caller: AuthenticatedCaller,
+        address: Option<(&str, &str, &str)>,
+    ) -> Result<(), DevicesError> {
+        self.ports
+            .devices()
+            .register_push_address(caller, address, self.now())
+            .await
+    }
+
     pub async fn revoke_device(
         &self,
         caller: AuthenticatedCaller,
@@ -1454,6 +1465,15 @@ mod service_tests {
         }
     }
     impl DeviceRepository<TxFake> for Fake {
+        async fn register_push_address(
+            &self,
+            _: crate::modules::auth::AuthenticatedCaller,
+            _: Option<(&str, &str, &str)>,
+            _: time::OffsetDateTime,
+        ) -> Result<(), DevicesError> {
+            Err(DevicesError::Storage(crate::modules::uow::StorageError))
+        }
+
         async fn count_active(&self, tx: &mut TxFake, user: UserId) -> Result<usize, DevicesError> {
             Ok(tx.0.devices.iter().filter(|(u, _)| *u == user).count())
         }

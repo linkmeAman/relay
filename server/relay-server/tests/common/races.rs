@@ -33,6 +33,18 @@ pub async fn wait_for_wait_event_count(pool: &PgPool, event: &str, minimum: i64)
     }).await.expect("transaction must reach lock barrier");
 }
 
+#[allow(dead_code)]
+pub async fn wait_for_lock_count(pool: &PgPool, minimum: i64) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+                .fetch_one(pool).await.unwrap();
+            if count >= minimum { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("transaction must reach lock barrier");
+}
+
 pub async fn deadlock_count(pool: &PgPool) -> i64 {
     sqlx::query_scalar("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
         .fetch_one(pool)

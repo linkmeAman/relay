@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices d SET\n                    push_generation = push_generation + CASE WHEN push_token IS NOT NULL THEN 1 ELSE 0 END,\n                    push_token = NULL, push_provider = NULL, push_address_type = NULL,\n                    push_registered_at = NULL, push_address_digest = NULL\n                   WHERE d.id = $1 AND EXISTS (\n                       SELECT 1 FROM sessions s WHERE s.id = $2 AND s.device_id = d.id\n                         AND s.revoked_at IS NULL AND s.expires_at > $3\n                         AND NOT EXISTS (SELECT 1 FROM sessions f WHERE f.family_id = s.family_id AND f.revoked_at IS NOT NULL)\n                   )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7fec4adb6835d980f337939c9b4d55e973712d1357399c82d6001aafd9b1ae1c"
+}

@@ -159,6 +159,35 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         session_id: SessionId,
         at: OffsetDateTime,
     ) -> Result<(), AuthError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(storage_err("session_revoke_begin"))?;
+        let device = sqlx::query_scalar!(
+            "SELECT d.id FROM sessions s JOIN devices d ON d.id = s.device_id WHERE s.id = $1 FOR UPDATE OF d",
+            session_id.0,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage_err("session_revoke_lock_device"))?;
+        if let Some(device) = device {
+            sqlx::query!(
+                r#"UPDATE devices d SET
+                    push_generation = push_generation + CASE WHEN push_token IS NOT NULL THEN 1 ELSE 0 END,
+                    push_token = NULL, push_provider = NULL, push_address_type = NULL,
+                    push_registered_at = NULL, push_address_digest = NULL
+                   WHERE d.id = $1 AND EXISTS (
+                       SELECT 1 FROM sessions s WHERE s.id = $2 AND s.device_id = d.id
+                         AND s.revoked_at IS NULL AND s.expires_at > $3
+                         AND NOT EXISTS (SELECT 1 FROM sessions f WHERE f.family_id = s.family_id AND f.revoked_at IS NOT NULL)
+                   )"#,
+                device, session_id.0, at,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err("session_revoke_clear_push"))?;
+        }
         sqlx::query!(
             "UPDATE sessions
              SET revoked_at = $2
@@ -166,9 +195,12 @@ impl SessionRepository<PgTx> for PgSessionRepository {
             session_id.0,
             at,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err("session_revoke"))?;
+        tx.commit()
+            .await
+            .map_err(storage_err("session_revoke_commit"))?;
         Ok(())
     }
 

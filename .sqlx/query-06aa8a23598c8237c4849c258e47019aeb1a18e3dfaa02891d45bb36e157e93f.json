@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET\n                push_generation = push_generation + CASE WHEN\n                    (push_provider, push_address_type, push_token) IS DISTINCT FROM ($2, $3, $4)\n                    AND (push_token IS NOT NULL OR $4::text IS NOT NULL) THEN 1 ELSE 0 END,\n                push_provider = $2, push_address_type = $3, push_token = $4,\n                push_address_digest = $5, push_registered_at = CASE WHEN $4::text IS NULL THEN NULL ELSE $6::timestamptz END\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "06aa8a23598c8237c4849c258e47019aeb1a18e3dfaa02891d45bb36e157e93f"
+}

@@ -94,6 +94,7 @@ pub async fn login<P: AuthPorts>(
         device_id: v.device_id,
         session_id: v.session_id,
         access_expires_at: date(v.access_expires_at)?,
+        push_enabled: false,
     }))
 }
 pub async fn refresh<P: AuthPorts>(
