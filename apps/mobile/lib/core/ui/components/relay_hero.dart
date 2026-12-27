@@ -34,22 +34,23 @@ class RelayHero extends StatelessWidget {
       ),
       child: DefaultTextStyle.merge(
         style: TextStyle(color: colors.on),
-        child: IconTheme.merge(
-          data: IconThemeData(color: colors.on),
-          child: Theme(
-            data: theme.copyWith(
-              extensions: [
-                ...theme.extensions.values,
-                RelaySemanticColors.of(context).copyWith(focusRing: colors.on),
-              ],
-              outlinedButtonTheme: OutlinedButtonThemeData(
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: theme.colorScheme.surfaceContainerLow,
-                  foregroundColor: theme.colorScheme.onSurface,
-                  side: BorderSide.none,
-                ).merge(theme.outlinedButtonTheme.style),
-              ),
+        child: Theme(
+          data: theme.copyWith(
+            extensions: [
+              ...theme.extensions.values,
+              RelaySemanticColors.of(context).copyWith(focusRing: colors.on),
+            ],
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: theme.colorScheme.surfaceContainerLow,
+                foregroundColor: theme.colorScheme.onSurface,
+                side: BorderSide.none,
+              ).merge(theme.outlinedButtonTheme.style),
             ),
+          ),
+          // Inside the Theme, which brings its own icon colour.
+          child: IconTheme.merge(
+            data: IconThemeData(color: colors.on),
             child: child,
           ),
         ),

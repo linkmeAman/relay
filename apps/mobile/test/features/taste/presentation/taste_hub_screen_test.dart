@@ -100,6 +100,7 @@ void main() {
     Future<void> report() async {
       await tapText(tester, 'Report this person');
       await tapText(tester, 'Insults or harassment');
+      await tapText(tester, 'Continue');
       expect(find.textContaining('also blocks this person'), findsOneWidget);
       await tapText(tester, 'Report and block');
     }
@@ -188,13 +189,15 @@ void main() {
       ('Swipe on cards', '/memes/cards'),
       ('Introduction', '/memes/introduction'),
       ('Your taste', '/memes/yours'),
-      ('Memes settings', '/memes/settings'),
     ]) {
       await tapText(tester, row);
       expect(app.location, path);
       app.router.pop();
       await tester.pumpAndSettle();
     }
+    await tester.tap(find.byTooltip('Memes settings'));
+    await tester.pumpAndSettle();
+    expect(app.location, '/memes/settings');
   });
 
   testWidgets('pulling reads again and says when that failed', (tester) async {
@@ -255,9 +258,9 @@ void main() {
     for (final (paused, enabled, count, reply, matched, title) in [
       (true, false, 0, null, false, 'You are paused'),
       (false, false, 0, null, false, 'Introductions are off'),
-      (false, true, 19, null, false, 'Step 1 of 3: Sort memes'),
-      (false, true, 20, null, false, 'Step 2 of 3: We look for somebody'),
-      (false, true, 20, null, false, 'Step 3 of 3: Meet somebody'),
+      (false, true, 19, null, false, 'First, sort some memes'),
+      (false, true, 20, null, false, 'We are looking for somebody'),
+      (false, true, 20, null, false, 'Meet somebody'),
       (
         false,
         true,
@@ -284,7 +287,7 @@ void main() {
             )
             ..answerCards(count)
             ..introductionState = (
-              introduction: title.startsWith(RegExp('Step [12]'))
+              introduction: title.startsWith(RegExp('First|We are'))
                   ? null
                   : tasteIntroduction(
                       reply: reply,
@@ -303,15 +306,15 @@ void main() {
           'You can sort memes, but you will not meet anybody until you switch introductions on.',
           'Switch on in settings',
         ),
-        'Step 1 of 3: Sort memes' => (
+        'First, sort some memes' => (
           'Like the ones that make you laugh. After 20 answers we can look for somebody with the same humour. You have 19.',
           'Swipe on cards',
         ),
-        'Step 2 of 3: We look for somebody' => (
-          'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.',
+        'We are looking for somebody' => (
+          "When we find somebody who laughs at the same things, you see them here. It can take a while, and we can't promise it.",
           'Swipe on cards',
         ),
-        'Step 3 of 3: Meet somebody' => (
+        'Meet somebody' => (
           'Look at what you both like, then say whether you are interested.',
           'See the introduction',
         ),
@@ -335,7 +338,7 @@ void main() {
       (true, true, 20, true, ['You are paused', 'You both said yes']),
       (false, false, 20, true, ['Introductions are off', 'You both said yes']),
       (false, true, 19, true, ['You both said yes']),
-      (false, true, 19, false, ['Step 3 of 3: Meet somebody']),
+      (false, true, 19, false, ['Meet somebody']),
     ]) {
       await tester.pumpWidget(const SizedBox());
       final area =
@@ -355,7 +358,7 @@ void main() {
       for (final title in titles) {
         expect(find.text(title), findsOneWidget);
       }
-      expect(find.text('Step 1 of 3: Sort memes'), findsNothing);
+      expect(find.text('First, sort some memes'), findsNothing);
       await tester.scrollUntilVisible(find.text('Swipe on cards'), 100);
       expect(find.text('Swipe on cards'), findsOneWidget);
       if (matched) {
@@ -363,6 +366,34 @@ void main() {
         await tapText(tester, 'Open the chat');
         expect(app.opened, ['c-9']);
       }
+    }
+  });
+
+  testWidgets('says that somebody can turn up only while we look', (
+    tester,
+  ) async {
+    const says = 'When we find somebody, you see them here.';
+    for (final (member, introduction, expected) in [
+      (tasteMember(), null, true),
+      (tasteMember(), tasteIntroduction(), false),
+      (tasteMember(), tasteIntroduction(conversationId: 'c-9'), false),
+      (tasteMember(paused: true), null, false),
+      (tasteMember(introductions: false), null, false),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      final area = FakeTasteRepository(member, cards: 25)
+        ..answerCards(20)
+        ..introductionState = (
+          introduction: introduction,
+          reason: introduction == null ? NoIntroduction.waiting : null,
+        );
+      await TasteApp(area).pump(tester);
+      await tester.scrollUntilVisible(
+        find.text('Your counts. Only you see them.'),
+        200,
+      );
+      expect(find.text('Introduction'), findsOneWidget);
+      expect(find.text(says), expected ? findsOneWidget : findsNothing);
     }
   });
 }

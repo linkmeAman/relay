@@ -1600,7 +1600,7 @@
   "@tasteHint": {
     "description": "Above the first card."
   },
-  "tasteWhyLiked": "You liked it. Add a word if you want.",
+  "tasteWhyLiked": "You liked it. Add a word if you want, or just go on.",
   "@tasteWhyLiked": {
     "description": "Above the optional words after a like."
   },
@@ -1788,7 +1788,7 @@
   "@tasteWaitingTitle": {
     "description": "No introduction: the next round decides."
   },
-  "tasteWaitingBody": "We would rather show nobody than the wrong person. We look again in the next round.",
+  "tasteWaitingBody": "We look again in the next round. It can take a while, and we can't promise that we find somebody.",
   "@tasteWaitingBody": {
     "description": "Under tasteWaitingTitle."
   },
@@ -1872,9 +1872,9 @@
   "@tasteReportSentTitle": {
     "description": "Title of the page after a report."
   },
-  "tasteReportSentBody": "This person is blocked: you can't write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.",
+  "tasteReportSentBody": "This person is blocked: you can't write to each other or be introduced again. They are not told.",
   "@tasteReportSentBody": {
-    "description": "What a report did, and how to undo the block (ADR-063)."
+    "description": "What a report did (ADR-063). How to undo the block is in tasteReportSentUnblock."
   },
   "tasteBackToMemes": "Back to Memes",
   "@tasteBackToMemes": {
@@ -1955,7 +1955,7 @@
   "tasteNextOffTitle": "Introductions are off",
   "tasteNextOffBody": "You can sort memes, but you will not meet anybody until you switch introductions on.",
   "tasteNextSwitch": "Switch on in settings",
-  "tasteNextSortTitle": "Step 1 of 3: Sort memes",
+  "tasteNextSortTitle": "First, sort some memes",
   "tasteNextSortBody": "Like the ones that make you laugh. After {needed} answers we can look for somebody with the same humour. You have {count}.",
   "@tasteNextSortBody": {
     "placeholders": {
@@ -1967,9 +1967,9 @@
       }
     }
   },
-  "tasteNextWaitTitle": "Step 2 of 3: We look for somebody",
-  "tasteNextWaitBody": "You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.",
-  "tasteNextMeetTitle": "Step 3 of 3: Meet somebody",
+  "tasteNextWaitTitle": "We are looking for somebody",
+  "tasteNextWaitBody": "When we find somebody who laughs at the same things, you see them here. It can take a while, and we can't promise it.",
+  "tasteNextMeetTitle": "Meet somebody",
   "tasteNextMeetBody": "Look at what you both like, then say whether you are interested.",
   "tasteNextSee": "See the introduction",
   "tasteNextYesTitle": "You said: interested",
@@ -1993,9 +1993,132 @@
     }
   },
   "tasteIntroOffHelp": "Off: you can sort memes, but you will not meet anybody.",
-  "tasteHowOne": "1. Sort memes.",
-  "tasteHowTwo": "2. We look for somebody who laughs at the same things.",
-  "tasteHowThree": "3. You both say yes, and a chat opens.",
+  "tasteHowOne": "Sort memes.",
+  "tasteHowTwo": "We look for somebody who laughs at the same things.",
+  "tasteHowThree": "You both say yes, and a chat opens.",
+  "tasteStepSort": "Sort memes",
+  "@tasteStepSort": {
+    "description": "Name of the first of the three steps in Memes."
+  },
+  "tasteStepLook": "We look",
+  "@tasteStepLook": {
+    "description": "Name of the second step: Relay looks for somebody."
+  },
+  "tasteStepMeet": "Meet",
+  "@tasteStepMeet": {
+    "description": "Name of the third step: an introduction."
+  },
+  "tasteStepDone": "done",
+  "@tasteStepDone": {
+    "description": "State of a step, read out after its name."
+  },
+  "tasteStepNow": "now",
+  "@tasteStepNow": {
+    "description": "State of a step, read out after its name."
+  },
+  "tasteStepLater": "still to come",
+  "@tasteStepLater": {
+    "description": "State of a step, read out after its name."
+  },
+  "tasteHowOneHelp": "Say which ones make you laugh.",
+  "@tasteHowOneHelp": {
+    "description": "Under tasteHowOne."
+  },
+  "tasteHowTwoHelp": "It can take a while, and we can't promise it.",
+  "@tasteHowTwoHelp": {
+    "description": "Under tasteHowTwo."
+  },
+  "tasteHowThreeHelp": "Until then they only see your nickname and memes you both like.",
+  "@tasteHowThreeHelp": {
+    "description": "Under tasteHowThree."
+  },
+  "tasteMoreHelps": "More answers make it easier to find somebody.",
+  "@tasteMoreHelps": {
+    "description": "Beside the next card, once there are enough answers."
+  },
+  "tasteYoursHelp": "Your counts. Only you see them.",
+  "@tasteYoursHelp": {
+    "description": "Under the row that opens the own counts."
+  },
+  "tasteIntroductionHelp": "When we find somebody, you see them here.",
+  "@tasteIntroductionHelp": {
+    "description": "Under the row that opens the introduction."
+  },
+  "tasteProgressHint": "Answers until we can look for somebody",
+  "@tasteProgressHint": {
+    "description": "Under the progress bar, which has the numbers beside it."
+  },
+  "tasteProgressDone": "You have enough answers. You can go on sorting.",
+  "@tasteProgressDone": {
+    "description": "Under the full progress bar."
+  },
+  "tasteLastCardNext": "When we find somebody, you see them in Memes.",
+  "@tasteLastCardNext": {
+    "description": "After the last card, for somebody with enough answers."
+  },
+  "tasteInterestedMeans": "If they say yes too, a chat opens.",
+  "@tasteInterestedMeans": {
+    "description": "Under the button \"Interested\"."
+  },
+  "tasteNotNowMeans": "You can change it until this closes.",
+  "@tasteNotNowMeans": {
+    "description": "Under the button \"Not now\"."
+  },
+  "tasteReportReason": "Reason: {reason}",
+  "@tasteReportReason": {
+    "description": "The chosen reason, in the confirmation of a report.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "tasteReportSentNext": "We look at your report.",
+  "@tasteReportSentNext": {
+    "description": "After a report: what happens next."
+  },
+  "tasteReportSentUnblock": "To unblock, open You > Settings > Blocked people.",
+  "@tasteReportSentUnblock": {
+    "description": "After a report: how to unblock."
+  },
+  "tasteReportSentDanger": "In danger? Call your local emergency number.",
+  "@tasteReportSentDanger": {
+    "description": "After a report."
+  },
+  "tasteProfileSummary": "{nickname}, {city}",
+  "@tasteProfileSummary": {
+    "description": "The own profile in one line, in the Memes settings.",
+    "placeholders": {
+      "nickname": {
+        "type": "String"
+      },
+      "city": {
+        "type": "String"
+      }
+    }
+  },
+  "tasteLeaveHelp": "Hides you at once. This can't be undone.",
+  "@tasteLeaveHelp": {
+    "description": "Under the row that leaves Memes."
+  },
+  "tasteProgressFull": "You have enough answers.",
+  "@tasteProgressFull": {
+    "description": "Under the full progress bar when no card is left to sort."
+  },
+  "tasteTakeBackOf": "Take back: {description}",
+  "@tasteTakeBackOf": {
+    "description": "What a screen reader says for the button tasteTakeBack, so that it names its card. The description is the one of tasteReadPicture.",
+    "placeholders": {
+      "description": {
+        "type": "String",
+        "example": "A cat in a box"
+      }
+    }
+  },
+  "tasteEnlarge": "Show it larger",
+  "@tasteEnlarge": {
+    "description": "What a tap on a small picture does, for a screen reader."
+  },
   "lookTitle": "Look",
   "@lookTitle": {
     "description": "Title of the device appearance choice page."

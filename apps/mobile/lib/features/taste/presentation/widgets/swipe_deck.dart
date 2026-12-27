@@ -7,12 +7,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../application/taste_deck.dart';
 import '../../application/taste_pictures.dart';
 import '../../domain/taste_models.dart';
+import 'deck_notes.dart';
 import 'taste_picture.dart';
 
 /// When a drag becomes an answer. Starting values, to be tuned by hand.
@@ -90,6 +92,7 @@ class SwipeDeck extends ConsumerStatefulWidget {
     required this.onShowSkipped,
     this.scrolls = false,
     this.autoFinish = true,
+    this.lastNote,
   });
 
   /// The deck as it is now, also right after an answer.
@@ -106,6 +109,9 @@ class SwipeDeck extends ConsumerStatefulWidget {
   /// Whether the page around it scrolls and so needs the upright movements.
   final bool scrolls;
   final bool autoFinish;
+
+  /// What comes next, under the words for the last card.
+  final String? lastNote;
 
   @override
   ConsumerState<SwipeDeck> createState() => SwipeDeckState();
@@ -367,16 +373,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
           fit: StackFit.expand,
           clipBehavior: Clip.none,
           children: [
-            if (card == null)
-              ExcludeSemantics(
-                child: Center(
-                  child: Text(
-                    l10n.tasteLastCard,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-              ),
+            if (card == null) ExcludeSemantics(child: DeckEnd(widget.lastNote)),
             if (next != null)
               ExcludeSemantics(
                 child: AnimatedBuilder(
@@ -414,7 +411,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
           // live region instead.
           liveRegion: true,
           label: card == null
-              ? l10n.tasteLastCard
+              ? [l10n.tasteLastCard, ?widget.lastNote].join(' ')
               : l10n.tasteReadPicture(card.description),
           value: l10n.tastePosition(_deck.position, _deck.cards.length),
           customSemanticsActions: {
@@ -506,13 +503,14 @@ class _Stamped extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final liked = RelaySemanticColors.of(context).stepDone;
     final l10n = AppLocalizations.of(context);
     final (label, icon, ground, colour) = switch (answer) {
       TasteAnswer.like => (
         l10n.tasteLike,
-        Icons.favorite_rounded,
-        scheme.primary,
-        scheme.onPrimary,
+        Icons.sentiment_very_satisfied_rounded,
+        liked.fill,
+        liked.on,
       ),
       TasteAnswer.pass => (
         l10n.tasteNotForMe,
@@ -522,7 +520,7 @@ class _Stamped extends StatelessWidget {
       ),
       TasteAnswer.skip || TasteAnswer.none => (
         l10n.tasteSkip,
-        Icons.skip_next_rounded,
+        Icons.arrow_forward_rounded,
         scheme.surfaceContainerHigh,
         scheme.onSurface,
       ),

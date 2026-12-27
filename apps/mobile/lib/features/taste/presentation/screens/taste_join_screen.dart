@@ -5,8 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
-import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/components/relay_section.dart';
+import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/taste_access_controller.dart';
@@ -15,10 +16,12 @@ import '../../application/taste_unsaved.dart';
 import '../../domain/adult_check.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
+import '../widgets/equal_buttons.dart';
 import '../widgets/profile_fields.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_check.dart';
 import '../widgets/taste_gate.dart';
+import '../widgets/taste_marks.dart';
 
 enum _Step { consent, birthDate, about }
 
@@ -167,49 +170,68 @@ class _StepsState extends ConsumerState<_Steps> {
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: switch (_step) {
-              _Step.consent => _consent(l10n),
-              _Step.birthDate => _askBirthDate(l10n),
-              _Step.about => _about(l10n),
-            },
+            children: [
+              RelayStepHeader(
+                title: switch (_step) {
+                  _Step.consent => l10n.tasteConsentTitle,
+                  _Step.birthDate => l10n.tasteBirthTitle,
+                  _Step.about => l10n.tasteAboutTitle,
+                },
+                step: _step.index + 1,
+                stepCount: _Step.values.length,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+              ...switch (_step) {
+                _Step.consent => _consent(l10n),
+                _Step.birthDate => _askBirthDate(l10n),
+                _Step.about => _about(l10n),
+              },
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _heading(String text) => Semantics(
-    header: true,
-    child: Text(text, style: Theme.of(context).textTheme.titleLarge),
-  );
-
   List<Widget> _consent(AppLocalizations l10n) {
-    final body = Theme.of(context).textTheme.bodyLarge;
     return [
-      _heading(l10n.tasteConsentTitle),
-      const SizedBox(height: RelaySpacing.sm),
-      Text(l10n.tasteConsentIntro, style: body),
-      for (final (title, text) in [
-        (l10n.tasteConsentStoredTitle, l10n.tasteConsentStoredBody),
-        (l10n.tasteConsentAgeTitle, l10n.tasteConsentAgeBody),
-        (l10n.tasteConsentSeesTitle, l10n.tasteConsentSeesBody),
-        (l10n.tasteConsentTrialTitle, l10n.tasteConsentTrialBody),
-        (l10n.tasteConsentLeaveTitle, l10n.tasteConsentLeaveBody),
-      ]) ...[
-        const SizedBox(height: RelaySpacing.lg),
-        Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: '$title ',
-                style: body?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              TextSpan(text: text),
-            ],
-          ),
-          style: body,
-        ),
-      ],
+      Text(
+        l10n.tasteConsentIntro,
+        style: Theme.of(context).textTheme.bodyLarge,
+      ),
+      const SizedBox(height: RelaySpacing.lg),
+      RelaySection(
+        children: [
+          for (final (icon, title, text) in [
+            (
+              Icons.inventory_2_rounded,
+              l10n.tasteConsentStoredTitle,
+              l10n.tasteConsentStoredBody,
+            ),
+            (
+              Icons.cake_rounded,
+              l10n.tasteConsentAgeTitle,
+              l10n.tasteConsentAgeBody,
+            ),
+            (
+              Icons.visibility_rounded,
+              l10n.tasteConsentSeesTitle,
+              l10n.tasteConsentSeesBody,
+            ),
+            (
+              Icons.science_rounded,
+              l10n.tasteConsentTrialTitle,
+              l10n.tasteConsentTrialBody,
+            ),
+            (
+              Icons.logout_rounded,
+              l10n.tasteConsentLeaveTitle,
+              l10n.tasteConsentLeaveBody,
+            ),
+          ])
+            _ConsentPoint(icon: icon, title: title, text: text),
+        ],
+      ),
       const SizedBox(height: RelaySpacing.lg),
       TasteCheck(
         label: l10n.tasteConsentAgree,
@@ -221,17 +243,10 @@ class _StepsState extends ConsumerState<_Steps> {
   }
 
   List<Widget> _askBirthDate(AppLocalizations l10n) => [
-    _heading(l10n.tasteBirthTitle),
-    const SizedBox(height: RelaySpacing.lg),
     RelayTextField(
       key: const ValueKey('birth-date'),
       label: l10n.tasteBirthLabel,
       controller: _birthDate,
-      suffix: RelayIconButton(
-        icon: Icons.calendar_month_rounded,
-        tooltip: l10n.tasteCalendar,
-        onPressed: _chooseBirthDate,
-      ),
       helper: l10n.tasteBirthHelp,
       error: _tried && _isAdult() == null ? l10n.tasteBirthInvalid : null,
       exactText: true,
@@ -240,11 +255,17 @@ class _StepsState extends ConsumerState<_Steps> {
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _next(),
     ),
+    const SizedBox(height: RelaySpacing.lg),
+    RelayButton(
+      label: l10n.tasteCalendar,
+      icon: Icons.calendar_month_rounded,
+      variant: RelayButtonVariant.outlined,
+      expand: true,
+      onPressed: _chooseBirthDate,
+    ),
   ];
 
   List<Widget> _about(AppLocalizations l10n) => [
-    _heading(l10n.tasteAboutTitle),
-    const SizedBox(height: RelaySpacing.lg),
     ProfileFields(draft: _draft, showErrors: _tried),
     const SizedBox(height: RelaySpacing.xl),
     TasteCheck(
@@ -258,4 +279,49 @@ class _StepsState extends ConsumerState<_Steps> {
       Text(l10n.tasteIntroOffHelp),
     ],
   ];
+}
+
+/// One point of the consent, its title and text word for word. The icon only
+/// decorates, and gives way to large words.
+class _ConsentPoint extends StatelessWidget {
+  const _ConsentPoint({
+    required this.icon,
+    required this.title,
+    required this.text,
+  });
+
+  final IconData icon;
+  final String title;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Theme.of(context).textTheme.bodyLarge;
+    return Padding(
+      padding: const EdgeInsets.all(RelaySpacing.lg),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!isLargeText(context)) ...[
+            TasteTile.icon(icon),
+            const SizedBox(width: RelaySpacing.md),
+          ],
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '$title ',
+                    style: body?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  TextSpan(text: text),
+                ],
+              ),
+              style: body,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

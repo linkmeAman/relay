@@ -857,7 +857,7 @@ void main() {
             );
             await tester.pumpAndSettle();
             expect(
-              tester.getRect(find.text('Memes settings')).bottom,
+              tester.getRect(find.text('Your taste')).bottom,
               lessThanOrEqualTo(tester.getRect(find.byType(RelayNavBar)).top),
             );
 

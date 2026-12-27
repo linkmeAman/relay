@@ -370,7 +370,10 @@ You can sort memes without this, and change it at any time.''',
       await open(tester);
       await agree(tester);
       await typeInto(tester, 'birth-date', '24 03 1990');
-      final calendar = find.byTooltip('Choose in the calendar');
+      final calendar = find.widgetWithText(
+        RelayButton,
+        'Choose in the calendar',
+      );
       expect(tester.getSize(calendar).shortestSide, greaterThanOrEqualTo(48));
       await tester.tap(calendar);
       await tester.pumpAndSettle();

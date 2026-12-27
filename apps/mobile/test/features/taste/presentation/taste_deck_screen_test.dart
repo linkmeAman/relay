@@ -9,6 +9,7 @@ import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
 import 'package:relay/features/taste/presentation/widgets/swipe_deck.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
@@ -40,11 +41,20 @@ void main() {
     );
   }
 
-  bool enabled(WidgetTester tester, String label) =>
-      tester
-          .widget<RelayButton>(find.widgetWithText(RelayButton, label))
-          .onPressed !=
-      null;
+  bool enabled(WidgetTester tester, String label) => switch (tester.widget(
+    find
+        .ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is RelayButton || widget is AnswerButton,
+          ),
+        )
+        .first,
+  )) {
+    RelayButton(:final onPressed) => onPressed != null,
+    AnswerButton(:final onPressed) => onPressed != null,
+    _ => false,
+  };
 
   testWidgets('loading, an error with Retry, no cards', (tester) async {
     final gate = Completer<void>();
@@ -106,7 +116,7 @@ void main() {
 
   testWidgets('a double tap answers one card', (tester) async {
     await open(tester);
-    final like = find.widgetWithText(RelayButton, 'I like it');
+    final like = find.widgetWithText(AnswerButton, 'I like it');
     await tester.tap(like);
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(like);
@@ -296,7 +306,7 @@ void main() {
 
   testWidgets('the keyboard reaches and presses the buttons', (tester) async {
     await open(tester);
-    final like = find.widgetWithText(RelayButton, 'I like it');
+    final like = find.widgetWithText(AnswerButton, 'I like it');
     bool focused() {
       final focus = FocusManager.instance.primaryFocus?.context;
       return focus != null &&
@@ -319,7 +329,7 @@ void main() {
   testWidgets('with less motion a card fades where it is', (tester) async {
     await open(tester, stillness: true);
     final place = tester.getCenter(find.byType(CardFace).last);
-    await tester.tap(find.widgetWithText(RelayButton, 'I like it'));
+    await tester.tap(find.widgetWithText(AnswerButton, 'I like it'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 75));
     final leaving = find.descendant(
@@ -383,5 +393,43 @@ void main() {
       tester.getSize(top).height,
       greaterThanOrEqualTo(before - notice.height - RelaySpacing.sm),
     );
+  });
+
+  testWidgets('after the last card only what is true for this person', (
+    tester,
+  ) async {
+    const next = 'When we find somebody, you see them in Memes.';
+    for (final (member, introduction, says) in [
+      (tasteMember(), null, true),
+      (tasteMember(), tasteIntroduction(), false),
+      (tasteMember(), tasteIntroduction(conversationId: 'c-9'), false),
+      (tasteMember(paused: true), null, false),
+      (tasteMember(introductions: false), null, false),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      area = FakeTasteRepository(member, cards: 21)
+        ..answerCards(20)
+        ..introductionState = (
+          introduction: introduction,
+          reason: introduction == null ? NoIntroduction.waiting : null,
+        );
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName);
+      await tapText(tester, 'I like it');
+      expect(find.text('That was the last card.'), findsOneWidget);
+      expect(find.text(next), says ? findsOneWidget : findsNothing);
+      expect(find.textContaining('go on sorting'), findsNothing);
+      if (says) expect(find.text('You have enough answers.'), findsOneWidget);
+    }
+  });
+
+  testWidgets('the twentieth answer to the last card does not say "go on"', (
+    tester,
+  ) async {
+    await open(tester, cards: 20, answered: 19);
+    await tapText(tester, 'Not for me');
+    expect(app.location, '/memes/cards', reason: 'it has news to tell');
+    expect(find.textContaining('Go on'), findsNothing);
+    expect(find.text('You have enough answers.'), findsOneWidget);
   });
 }

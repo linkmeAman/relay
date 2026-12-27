@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 
 /// A box to tick, with its whole text as the target. The [error] has its own
@@ -23,18 +24,37 @@ class TasteCheck extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final error = this.error;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        CheckboxListTile(
-          value: value,
-          onChanged: (value) => onChanged(value ?? false),
-          isError: error != null,
-          controlAffinity: ListTileControlAffinity.leading,
-          contentPadding: EdgeInsets.zero,
-          title: Text(label),
-          subtitle: help == null ? null : Text(help!),
+        Material(
+          color: scheme.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(RelayRadius.md),
+            side: BorderSide(
+              color: error != null
+                  ? scheme.error
+                  : value
+                  ? scheme.primary
+                  : scheme.outline,
+              width: value ? 2 : 1,
+            ),
+          ),
+          child: CheckboxListTile(
+            value: value,
+            onChanged: (value) => onChanged(value ?? false),
+            isError: error != null,
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: RelaySpacing.sm,
+              vertical: RelaySpacing.xs,
+            ),
+            title: Text(label),
+            subtitle: help == null ? null : Text(help!),
+          ),
         ),
         if (error != null)
           Padding(
@@ -43,9 +63,7 @@ class TasteCheck extends StatelessWidget {
               liveRegion: true,
               child: Text(
                 error,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
               ),
             ),
           ),
