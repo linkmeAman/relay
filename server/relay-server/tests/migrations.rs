@@ -738,6 +738,58 @@ async fn outbox_dead_index_migration_applies_fresh_and_from_0004() {
     pool.close().await;
 }
 
+/// Catches: a push claim, made at every poll, that reads all published rows of the last seven days
+/// (ADR-059); the pending rows only have to be in the statistics, not in the table.
+#[tokio::test]
+async fn outbox_push_index_migration_keeps_rows_and_serves_the_push_claim() {
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(16).run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO outbox_events (topic, user_id, payload, published_at)
+         SELECT CASE WHEN n % 2 = 0 THEN 'push' ELSE 'wake' END, gen_random_uuid(),
+                jsonb_build_object('event_head', n), CASE WHEN n <= 5000 THEN now() END
+         FROM generate_series(1, 5500) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 17 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0017 must be recorded once");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 5500,
+        "0017 must preserve existing outbox_events rows"
+    );
+
+    sqlx::query("ANALYZE outbox_events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN SELECT id, payload::text, attempts FROM outbox_events
+         WHERE topic = 'push' AND published_at IS NULL AND NOT dead AND next_attempt <= now()
+         ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("outbox_push_pending_idx")),
+        "the push claim must not walk published rows: {plan:?}"
+    );
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
     let (_container, db_url) = database::start().await;

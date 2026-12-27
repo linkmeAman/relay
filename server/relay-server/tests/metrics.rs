@@ -11,9 +11,9 @@ use relay_server::{
     bootstrap,
     infrastructure::{
         outbox::{
-            ClaimedRow, InProcessWakeBus, MAX_ATTEMPTS, OutboxError, OutboxStore, Topic,
-            WakePayload,
-            publisher::{OutboxPublisher, PushPublisher},
+            ClaimedPush, ClaimedRow, HandoverFailure, HandoverOutcome, InProcessWakeBus,
+            MAX_ATTEMPTS, OutboxError, OutboxStore, PushHandoverStore, Topic, WakePayload,
+            publisher::OutboxPublisher, push_handover::PushHandoverWorker,
         },
         postgres::ports::PgAuthPorts,
     },
@@ -133,11 +133,27 @@ impl OutboxStore for TestOutboxStore {
     }
 }
 
-struct FailingPush;
+/// Fails the handover of each job once and records the failure.
+struct FailingHandover(Vec<ClaimedPush>);
 
-impl PushPublisher for FailingPush {
-    async fn publish(&self, _: UserId, _: WakePayload) -> Result<(), OutboxError> {
-        Err(OutboxError::InvalidRow)
+impl PushHandoverStore for FailingHandover {
+    async fn handover_one(&mut self) -> Result<HandoverOutcome, HandoverFailure> {
+        let Some(job) = self.0.pop() else {
+            return Ok(HandoverOutcome::Empty);
+        };
+        Err(HandoverFailure {
+            error: OutboxError::InvalidRow,
+            claimed: Some(job),
+        })
+    }
+
+    async fn record_failure(
+        &mut self,
+        _: ClaimedPush,
+        _: OffsetDateTime,
+        _: bool,
+    ) -> Result<bool, OutboxError> {
+        Ok(true)
     }
 }
 
@@ -213,8 +229,6 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         rows: vec![
             row(1, Topic::Wake, 0, user_id),
             row(2, Topic::Wake, 0, user_id),
-            row(3, Topic::Push, 0, user_id),
-            row(4, Topic::Push, MAX_ATTEMPTS - 1, user_id),
         ],
         dead_count: 2,
         purge_batches: VecDeque::from([Ok(5), Err(OutboxError::InvalidClaim), Ok(0)]),
@@ -223,15 +237,21 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     let mut publisher = OutboxPublisher::new(
         store,
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
 
     // Startup/first reconcile and purge: counts 2 dead rows, deletes 5 published rows, records ok run.
     assert_eq!(publisher.reconcile_dead_letters().await.unwrap(), 2);
     publisher.purge().await.unwrap();
-    // Batch: 2 published, 2 failed (1 retry + 1 dead-lettered => dead_letter_rows becomes 3).
-    assert_eq!(publisher.publish_batch().await.unwrap(), 4);
+    // Wake batch: 2 published. Push jobs are handed over one by one since ADR-059: 2 failed
+    // (1 retry + 1 dead-lettered => dead_letter_rows becomes 3).
+    assert_eq!(publisher.publish_batch().await.unwrap(), 2);
+    let last_attempt = i32::try_from(MAX_ATTEMPTS - 1).unwrap();
+    let jobs = [(3, 0), (4, last_attempt)].map(|(id, attempts)| ClaimedPush { id, attempts });
+    let mut pushes =
+        PushHandoverWorker::new(FailingHandover(jobs.into()), Arc::new(metrics.outbox()));
+    assert!(pushes.handover_next().await.unwrap());
+    assert!(pushes.handover_next().await.unwrap());
     // Failed purge increments outcome="error".
     assert!(publisher.purge().await.is_err());
     // One close that completed and one that hit the 2 s deadline.
@@ -342,7 +362,6 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     let mut publisher2 = OutboxPublisher::new(
         store2,
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
     assert_eq!(publisher2.reconcile_dead_letters().await.unwrap(), 1);
@@ -663,7 +682,6 @@ async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
             ..TestOutboxStore::default()
         },
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
     publisher.publish_batch().await.unwrap();
@@ -675,7 +693,6 @@ async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
             ..TestOutboxStore::default()
         },
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
     assert!(failing.publish_batch().await.is_err());
@@ -702,7 +719,6 @@ async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
             ..TestOutboxStore::default()
         },
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
     recovered.publish_batch().await.unwrap();
@@ -740,7 +756,6 @@ async fn silent_metrics_client_cannot_block_shutdown_or_prevent_publisher_exit()
     let publisher = OutboxPublisher::new(
         TestOutboxStore::default(),
         InProcessWakeBus::default(),
-        FailingPush,
         Arc::new(metrics.outbox()),
     );
     let pub_token = background_token.clone();

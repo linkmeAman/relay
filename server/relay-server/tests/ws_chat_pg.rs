@@ -29,7 +29,8 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus, OutboxError, WakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
+            push_handover::PushHandoverWorker,
         },
         postgres::{
             self, PgUnitOfWork,
@@ -38,6 +39,7 @@ use relay_server::{
             outbox::PgOutboxStore,
             outbox::PgOutboxWriter,
             ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
+            push_handover::PgPushHandoverStore,
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -59,6 +61,7 @@ use relay_server::{
         uow::UnitOfWork,
         users::{Handle, UserService},
     },
+    observability::ServerMetrics,
     transport::{
         http::{self, state::AppState},
         ws::{
@@ -242,7 +245,6 @@ async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_a
     let publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let publisher_task = tokio::spawn(publisher.run(cancel.clone()));
@@ -777,7 +779,6 @@ async fn safety_poll_pg_recovers_dropped_wakes_for_each_device() {
     let mut publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake),
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     publisher.publish_batch().await.unwrap();
@@ -844,6 +845,12 @@ async fn safety_poll_pg_recovers_dropped_wakes_for_each_device() {
     assert!(unpublished >= 2);
     assert!(publisher.publish_batch().await.unwrap() >= 2);
     assert!(wake.dropped.load(Ordering::SeqCst) >= 2);
+    // Push jobs have their own worker (ADR-059); with it no row may remain.
+    let mut pushes = PushHandoverWorker::new(
+        PgPushHandoverStore::new(pool.clone()),
+        Arc::new(ServerMetrics::new().outbox()),
+    );
+    while pushes.handover_next().await.unwrap() {}
     let remaining: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND NOT dead",
     )

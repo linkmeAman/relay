@@ -17,7 +17,7 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
         },
         postgres::{
             self, PgUnitOfWork,
@@ -216,7 +216,6 @@ async fn harness() -> Harness {
     let publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     tokio::spawn(publisher.run(shutdown.clone()));
