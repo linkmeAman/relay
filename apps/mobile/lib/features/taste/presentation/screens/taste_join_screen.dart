@@ -281,7 +281,8 @@ class _StepsState extends ConsumerState<_Steps> {
   ];
 }
 
-/// One point of the consent, its title and text word for word. The icon only decorates, and gives way to large words.
+/// One point of the consent, its title and text word for word. The icon only
+/// decorates, and gives way to large words.
 class _ConsentPoint extends StatelessWidget {
   const _ConsentPoint({
     required this.icon,

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_journey.dart';
+import '../../../../core/ui/tokens/relay_layout.dart';
 
 /// The three steps of Memes, with the present one marked.
 class TasteJourney extends StatelessWidget {
@@ -9,6 +10,11 @@ class TasteJourney extends StatelessWidget {
 
   /// 1 sort memes, 2 we look, 3 meet.
   final int step;
+
+  /// Whether large words put the steps below each other. Then they take much
+  /// of a small page, and what a person can do comes first.
+  static bool stacks(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(1) >= RelayLayout.stackTextScale;
 
   @override
   Widget build(BuildContext context) {

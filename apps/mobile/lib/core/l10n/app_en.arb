@@ -1874,7 +1874,7 @@
   },
   "tasteReportSentBody": "This person is blocked: you can't write to each other or be introduced again. They are not told.",
   "@tasteReportSentBody": {
-    "description": "What a report did, and how to undo the block (ADR-063)."
+    "description": "What a report did (ADR-063). How to undo the block is in tasteReportSentUnblock."
   },
   "tasteBackToMemes": "Back to Memes",
   "@tasteBackToMemes": {
@@ -2036,7 +2036,7 @@
   "@tasteMoreHelps": {
     "description": "Beside the next card, once there are enough answers."
   },
-  "tasteYoursHelp": "What you liked, in numbers. Only you see it.",
+  "tasteYoursHelp": "Your counts. Only you see them.",
   "@tasteYoursHelp": {
     "description": "Under the row that opens the own counts."
   },
@@ -2100,6 +2100,24 @@
   "tasteLeaveHelp": "Hides you at once. This can't be undone.",
   "@tasteLeaveHelp": {
     "description": "Under the row that leaves Memes."
+  },
+  "tasteProgressFull": "You have enough answers.",
+  "@tasteProgressFull": {
+    "description": "Under the full progress bar when no card is left to sort."
+  },
+  "tasteTakeBackOf": "Take back: {description}",
+  "@tasteTakeBackOf": {
+    "description": "What a screen reader says for the button tasteTakeBack, so that it names its card. The description is the one of tasteReadPicture.",
+    "placeholders": {
+      "description": {
+        "type": "String",
+        "example": "A cat in a box"
+      }
+    }
+  },
+  "tasteEnlarge": "Show it larger",
+  "@tasteEnlarge": {
+    "description": "What a tap on a small picture does, for a screen reader."
   },
   "lookTitle": "Look",
   "@lookTitle": {

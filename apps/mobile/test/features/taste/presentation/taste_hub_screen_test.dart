@@ -368,4 +368,32 @@ void main() {
       }
     }
   });
+
+  testWidgets('says that somebody can turn up only while we look', (
+    tester,
+  ) async {
+    const says = 'When we find somebody, you see them here.';
+    for (final (member, introduction, expected) in [
+      (tasteMember(), null, true),
+      (tasteMember(), tasteIntroduction(), false),
+      (tasteMember(), tasteIntroduction(conversationId: 'c-9'), false),
+      (tasteMember(paused: true), null, false),
+      (tasteMember(introductions: false), null, false),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      final area = FakeTasteRepository(member, cards: 25)
+        ..answerCards(20)
+        ..introductionState = (
+          introduction: introduction,
+          reason: introduction == null ? NoIntroduction.waiting : null,
+        );
+      await TasteApp(area).pump(tester);
+      await tester.scrollUntilVisible(
+        find.text('Your counts. Only you see them.'),
+        200,
+      );
+      expect(find.text('Introduction'), findsOneWidget);
+      expect(find.text(says), expected ? findsOneWidget : findsNothing);
+    }
+  });
 }

@@ -61,9 +61,9 @@ class ReportSentPage extends StatelessWidget {
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
+              _Line(Icons.phone_rounded, l10n.tasteReportSentDanger),
               _Line(Icons.schedule_rounded, l10n.tasteReportSentNext),
               _Line(Icons.lock_open_rounded, l10n.tasteReportSentUnblock),
-              _Line(Icons.phone_rounded, l10n.tasteReportSentDanger),
             ],
           ),
         ],

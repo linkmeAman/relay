@@ -38,6 +38,17 @@ class HubState extends ConsumerWidget {
       introduction is IntroductionMatched ||
       introduction is IntroductionOpen;
 
+  /// Whether we look for somebody now or will do so once there are enough
+  /// answers. Only then a page may say that somebody can turn up.
+  static bool canFind(
+    TasteMembership membership,
+    IntroductionView introduction,
+  ) =>
+      !membership.paused &&
+      membership.introductions &&
+      (introduction is IntroductionNone ||
+          introduction is IntroductionReported);
+
   /// Whether the next step is sorting, so that the button here leads to it.
   static bool leadsToCards(
     TasteMember member,
@@ -59,8 +70,7 @@ class HubState extends ConsumerWidget {
       :final nickname,
       :final conversationId,
     )) {
-      return _Blocks([
-        if (stopped == null) const TasteJourney(3),
+      return _Blocks(step: stopped == null ? 3 : null, [
         TasteHero(
           icon: Icons.chat_bubble_rounded,
           title: l10n.tasteMatchTitle,
@@ -98,15 +108,13 @@ class HubState extends ConsumerWidget {
           l10n.tasteNextNoBody,
         ),
       };
-      return _Blocks([
-        const TasteJourney(3),
+      return _Blocks(step: 3, [
         TasteHero(icon: icon, title: title, body: body),
         _button(l10n.tasteNextSee, () => openIntroduction(context, ref)),
       ]);
     }
     if (answered < neededAnswers) {
-      return _Blocks([
-        const TasteJourney(1),
+      return _Blocks(step: 1, [
         TasteHero(
           icon: Icons.style_rounded,
           title: l10n.tasteNextSortTitle,
@@ -120,8 +128,7 @@ class HubState extends ConsumerWidget {
         failure,
         onRetry: () => ref.read(introductionProvider.notifier).reload(),
       ),
-      IntroductionNone() || IntroductionReported() => _Blocks([
-        const TasteJourney(2),
+      IntroductionNone() || IntroductionReported() => _Blocks(step: 2, [
         TasteHero(
           icon: Icons.hourglass_top_rounded,
           title: l10n.tasteNextWaitTitle,
@@ -168,21 +175,28 @@ void openIntroduction(BuildContext context, WidgetRef ref) {
   context.pushNamed(TasteRoutes.introductionName);
 }
 
+/// The blocks below each other, with the journey at [step] above them, or
+/// after them when it needs much room.
 class _Blocks extends StatelessWidget {
-  const _Blocks(this.children);
+  const _Blocks(this.children, {this.step});
 
   final List<Widget> children;
+  final int? step;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      for (final (i, child) in children.indexed) ...[
-        if (i > 0) const SizedBox(height: RelaySpacing.lg),
-        child,
+  Widget build(BuildContext context) {
+    final step = this.step;
+    final below = TasteJourney.stacks(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: RelaySpacing.lg,
+      children: [
+        if (step != null && !below) TasteJourney(step),
+        ...children,
+        if (step != null && below) TasteJourney(step),
       ],
-    ],
-  );
+    );
+  }
 }
 
 /// What else holds, quieter than the hero.

@@ -7,6 +7,7 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
@@ -17,6 +18,7 @@ import '../../application/taste_deck.dart';
 import '../../application/taste_deck_controller.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
+import '../widgets/cards_button.dart';
 import '../widgets/equal_buttons.dart';
 import '../widgets/person_hero.dart';
 import '../widgets/report_sent.dart';
@@ -101,7 +103,7 @@ class _Open extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     // Large words would hide one of the buttons, so they stand in the page.
-    final large = isLargeText(context);
+    final large = TasteJourney.stacks(context);
     ButtonSpec button(
       IntroductionReply reply,
       String label,
@@ -114,9 +116,25 @@ class _Open extends ConsumerWidget {
       chosen: introduction.reply == reply,
       onPressed: busy ? null : () => _reply(context, ref, reply),
     );
+    final report = busy
+        ? null
+        : () => reportIntroduction(
+            context,
+            (reason) => ref
+                .read(introductionProvider.notifier)
+                .report(introduction.id, reason),
+          );
     return RelayScaffold(
       title: l10n.tasteIntroduction,
       topBanner: topBanner,
+      actions: [
+        // The row that explains it can be below the edge of a small phone.
+        RelayIconButton(
+          icon: Icons.flag_rounded,
+          tooltip: l10n.tasteReport,
+          onPressed: report,
+        ),
+      ],
       bottomBar: EqualButtons(
         no: button(
           IntroductionReply.notNow,
@@ -134,14 +152,24 @@ class _Open extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const TasteJourney(3),
-          const SizedBox(height: RelaySpacing.lg),
+          // Stacked steps would push the shared memes behind the answers.
+          if (!large) ...[
+            const TasteJourney(3),
+            const SizedBox(height: RelaySpacing.lg),
+          ],
           PersonHero(introduction),
           if (introduction.shared.isNotEmpty) ...[
             const SizedBox(height: RelaySpacing.lg),
             _Shared(introduction.shared),
           ],
           const SizedBox(height: RelaySpacing.lg),
+          if (large) ...[
+            OpenUntil(
+              introduction,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+            const SizedBox(height: RelaySpacing.md),
+          ],
           if (introduction.reply case final reply?) ...[
             RelayBanner(
               message: switch (reply) {
@@ -168,14 +196,7 @@ class _Open extends ConsumerWidget {
                 subtitle: l10n.tasteReportHelp,
                 destructive: true,
                 chevron: true,
-                onTap: busy
-                    ? null
-                    : () => reportIntroduction(
-                        context,
-                        (reason) => ref
-                            .read(introductionProvider.notifier)
-                            .report(introduction.id, reason),
-                      ),
+                onTap: report,
               ),
             ],
           ),
@@ -269,45 +290,44 @@ class _Nobody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    var missing = 0;
-    if (reason == NoIntroduction.notEnoughAnswers) {
-      // The server may not have the latest answers yet; the phone has.
-      final deck = ref.watch(tasteDeckProvider(member.membership.deckKey));
-      missing =
-          neededAnswers - (deck is TasteDeck ? deck.answered : member.answered);
-    }
-    final (title, message, action) = switch (reason) {
+    final deck = switch (reason) {
+      NoIntroduction.switchedOff => null,
+      _ => switch (ref.watch(tasteDeckProvider(member.membership.deckKey))) {
+        final TasteDeck deck => deck,
+        _ => null,
+      },
+    };
+    // The server may not have the latest answers yet; the phone has.
+    final missing = neededAnswers - (deck?.answered ?? member.answered);
+    final (title, message) = switch (reason) {
       NoIntroduction.switchedOff when member.membership.paused => (
         l10n.tastePausedTitle,
         l10n.tastePausedBody,
-        (l10n.tasteSettings, TasteRoutes.settingsName),
       ),
       NoIntroduction.switchedOff => (
         l10n.tasteSwitchedOffTitle,
         l10n.tasteSwitchedOffBody,
-        (l10n.tasteSettings, TasteRoutes.settingsName),
       ),
       NoIntroduction.notEnoughAnswers when missing > 0 => (
         l10n.tasteNotEnoughTitle,
         l10n.tasteNotEnoughBody(missing),
-        (l10n.tasteDeckOpen, TasteRoutes.deckName),
       ),
-      _ => (
-        l10n.tasteWaitingTitle,
-        l10n.tasteWaitingBody,
-        (l10n.tasteDeckOpen, TasteRoutes.deckName),
-      ),
+      _ => (l10n.tasteWaitingTitle, l10n.tasteWaitingBody),
     };
     return RelayEmptyView(
       illustration: RelayIllustrationKind.handoff,
       title: title,
       message: message,
-      action: RelayButton(
-        label: action.$1,
-        size: RelayButtonSize.large,
-        // In place of this page, which is out of date afterwards.
-        onPressed: () => context.pushReplacementNamed(action.$2),
-      ),
+      // In place of this page, which is out of date afterwards.
+      action: reason == NoIntroduction.switchedOff
+          ? RelayButton(
+              label: l10n.tasteSettings,
+              size: RelayButtonSize.large,
+              onPressed: () =>
+                  context.pushReplacementNamed(TasteRoutes.settingsName),
+            )
+          // Somebody who is asked for more answers always gets to the cards.
+          : CardsButton(missing > 0 ? null : deck, replaces: true),
     );
   }
 }

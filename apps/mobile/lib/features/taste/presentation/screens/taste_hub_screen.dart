@@ -12,6 +12,7 @@ import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../application/introduction_controller.dart';
 import '../../application/taste_access_controller.dart';
 import '../../application/taste_deck.dart';
 import '../../application/taste_deck_controller.dart';
@@ -136,6 +137,10 @@ class _Places extends ConsumerWidget {
       _ => null,
     };
     final answered = deck?.answered ?? member.answered;
+    final finds = HubState.canFind(
+      member.membership,
+      ref.watch(introductionProvider),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -148,7 +153,7 @@ class _Places extends ConsumerWidget {
             RelaySettingsRow(
               icon: Icons.waving_hand_rounded,
               title: l10n.tasteIntroduction,
-              subtitle: l10n.tasteIntroductionHelp,
+              subtitle: finds ? l10n.tasteIntroductionHelp : null,
               chevron: true,
               onTap: () => openIntroduction(context, ref),
             ),

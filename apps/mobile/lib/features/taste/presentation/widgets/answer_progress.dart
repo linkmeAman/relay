@@ -10,10 +10,18 @@ import 'text_room.dart';
 /// The way to the answers that an introduction needs (ADR-065), as a bar and
 /// in words. Somebody who cannot be introduced now reads why.
 class AnswerProgress extends StatelessWidget {
-  const AnswerProgress(this.answered, this.membership, {super.key});
+  const AnswerProgress(
+    this.answered,
+    this.membership, {
+    super.key,
+    this.finished = false,
+  });
 
   final int answered;
   final TasteMembership membership;
+
+  /// Whether no card is left to sort.
+  final bool finished;
 
   /// Why nobody is introduced now, if that is so.
   String? _stopped(AppLocalizations l10n) => membership.paused
@@ -24,9 +32,11 @@ class AnswerProgress extends StatelessWidget {
 
   String _hint(AppLocalizations l10n) =>
       _stopped(l10n) ??
-      (answered >= neededAnswers
-          ? l10n.tasteProgressDone
-          : l10n.tasteProgressHint);
+      (answered < neededAnswers
+          ? l10n.tasteProgressHint
+          : finished
+          ? l10n.tasteProgressFull
+          : l10n.tasteProgressDone);
 
   /// The height it takes at [width].
   double heightAt(BuildContext context, double width) {

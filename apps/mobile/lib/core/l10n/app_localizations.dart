@@ -2418,7 +2418,7 @@ abstract class AppLocalizations {
   /// **'Report sent'**
   String get tasteReportSentTitle;
 
-  /// What a report did, and how to undo the block (ADR-063).
+  /// What a report did (ADR-063). How to undo the block is in tasteReportSentUnblock.
   ///
   /// In en, this message translates to:
   /// **'This person is blocked: you can\'t write to each other or be introduced again. They are not told.'**
@@ -2739,7 +2739,7 @@ abstract class AppLocalizations {
   /// Under the row that opens the own counts.
   ///
   /// In en, this message translates to:
-  /// **'What you liked, in numbers. Only you see it.'**
+  /// **'Your counts. Only you see them.'**
   String get tasteYoursHelp;
 
   /// Under the row that opens the introduction.
@@ -2813,6 +2813,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Hides you at once. This can\'t be undone.'**
   String get tasteLeaveHelp;
+
+  /// Under the full progress bar when no card is left to sort.
+  ///
+  /// In en, this message translates to:
+  /// **'You have enough answers.'**
+  String get tasteProgressFull;
+
+  /// What a screen reader says for the button tasteTakeBack, so that it names its card. The description is the one of tasteReadPicture.
+  ///
+  /// In en, this message translates to:
+  /// **'Take back: {description}'**
+  String tasteTakeBackOf(String description);
+
+  /// What a tap on a small picture does, for a screen reader.
+  ///
+  /// In en, this message translates to:
+  /// **'Show it larger'**
+  String get tasteEnlarge;
 
   /// Title of the device appearance choice page.
   ///

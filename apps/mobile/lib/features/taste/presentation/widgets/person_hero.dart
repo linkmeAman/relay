@@ -9,6 +9,7 @@ import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../domain/taste_models.dart';
 import 'equal_buttons.dart';
+import 'taste_journey.dart';
 
 /// Who the introduction is about, by nickname only, and until when it is open.
 class PersonHero extends StatelessWidget {
@@ -20,8 +21,7 @@ class PersonHero extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = RelaySemanticColors.of(context).areaMemes;
     final text = Theme.of(context).textTheme;
-    final locale = Localizations.localeOf(context);
-    final TasteIntroduction(:nickname, :closesAt) = introduction;
+    final nickname = introduction.nickname;
     // A name in another script has no Latin initials: then a plain figure.
     final initials = RelayAvatar.initialsOf(nickname) != '?';
     // An avatar may have the colour of the block, so it stands on its own.
@@ -68,31 +68,48 @@ class PersonHero extends StatelessWidget {
                 Expanded(child: name),
               ],
             ),
-          const SizedBox(height: RelaySpacing.lg),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.schedule_rounded, size: RelaySize.iconDense),
-              const SizedBox(width: RelaySpacing.sm),
-              Expanded(
-                child: Text(
-                  AppLocalizations.of(context).tasteClosesAt(
-                    relayFullDateLabel(closesAt, locale: locale),
-                    relayClockLabel(
-                      closesAt,
-                      locale: locale,
-                      use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
-                        context,
-                      ),
-                    ),
-                  ),
-                  style: text.titleSmall?.copyWith(color: colors.on),
-                ),
-              ),
-            ],
-          ),
+          // Large words have it in the page: the shared memes come first.
+          if (!TasteJourney.stacks(context)) ...[
+            const SizedBox(height: RelaySpacing.lg),
+            OpenUntil(introduction, color: colors.on),
+          ],
         ],
       ),
+    );
+  }
+}
+
+/// How long the introduction can be answered.
+class OpenUntil extends StatelessWidget {
+  const OpenUntil(this.introduction, {super.key, required this.color});
+
+  final TasteIntroduction introduction;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final closesAt = introduction.closesAt;
+    final locale = Localizations.localeOf(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.schedule_rounded, size: RelaySize.iconDense, color: color),
+        const SizedBox(width: RelaySpacing.sm),
+        Expanded(
+          child: Text(
+            AppLocalizations.of(context).tasteClosesAt(
+              relayFullDateLabel(closesAt, locale: locale),
+              relayClockLabel(
+                closesAt,
+                locale: locale,
+                use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+              ),
+            ),
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(color: color),
+          ),
+        ),
+      ],
     );
   }
 }

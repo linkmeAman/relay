@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
+import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
@@ -86,41 +89,111 @@ class DeckMilestone extends StatelessWidget {
   }
 }
 
-/// In place of the cards after the last one.
+/// In place of the cards after the last one. It never scrolls by itself: the
+/// page gives it [heightAt] at least.
 class DeckEnd extends StatelessWidget {
-  const DeckEnd(this.note, {super.key, required this.room});
+  const DeckEnd(this.note, {super.key});
 
   final String? note;
-  final double room;
+
+  static TextStyle? _title(BuildContext context) =>
+      Theme.of(context).textTheme.titleLarge;
+  static TextStyle? _body(BuildContext context) =>
+      Theme.of(context).textTheme.bodyLarge;
+
+  /// The height that its words take at [width].
+  double heightAt(BuildContext context, double width) {
+    final last = AppLocalizations.of(context).tasteLastCard;
+    return textHeight(context, last, _title(context), width) +
+        switch (note) {
+          final note? =>
+            RelaySpacing.xs + textHeight(context, note, _body(context), width),
+          null => 0,
+        };
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) => Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (room.maxHeight >=
+            RelaySize.illustration + heightAt(context, room.maxWidth))
+          const RelayIllustration(kind: RelayIllustrationKind.success),
+        Text(
+          AppLocalizations.of(context).tasteLastCard,
+          textAlign: TextAlign.center,
+          style: _title(context),
+        ),
+        if (note case final note?) ...[
+          const SizedBox(height: RelaySpacing.xs),
+          Text(
+            note,
+            textAlign: TextAlign.center,
+            style: _body(
+              context,
+            )?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+/// The ways on after the last card, in place of the answers.
+class DeckWaysOn extends StatelessWidget {
+  const DeckWaysOn({
+    super.key,
+    required this.onShowSkipped,
+    required this.onFinish,
+  });
+
+  /// Null when no card was skipped.
+  final VoidCallback? onShowSkipped;
+  final VoidCallback onFinish;
+
+  /// The height it takes at [width], with a little to spare.
+  double heightAt(BuildContext context, double width) {
+    final l10n = AppLocalizations.of(context);
+    double button(String label) => math.max(
+      RelaySize.buttonLarge,
+      RelaySpacing.lg +
+          textHeight(
+            context,
+            label,
+            Theme.of(context).textTheme.titleMedium,
+            width - RelaySpacing.xl * 2,
+          ),
+    );
+    return button(l10n.tasteSeeYours) +
+        (onShowSkipped == null
+            ? 0
+            : button(l10n.tasteShowSkipped) + RelaySpacing.sm);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scaler = MediaQuery.textScalerOf(context);
-    return Center(
-      child: SingleChildScrollView(
-        child: Column(
-          children: [
-            if (room >= RelaySize.illustration + scaler.scale(120))
-              const RelayIllustration(kind: RelayIllustrationKind.success),
-            Text(
-              AppLocalizations.of(context).tasteLastCard,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleLarge,
-            ),
-            if (note case final note?) ...[
-              const SizedBox(height: RelaySpacing.xs),
-              Text(
-                note,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
+    final l10n = AppLocalizations.of(context);
+    return Column(
+      spacing: RelaySpacing.sm,
+      children: [
+        if (onShowSkipped != null)
+          RelayButton(
+            label: l10n.tasteShowSkipped,
+            size: RelayButtonSize.large,
+            expand: true,
+            onPressed: onShowSkipped,
+          ),
+        RelayButton(
+          label: l10n.tasteSeeYours,
+          size: RelayButtonSize.large,
+          variant: onShowSkipped != null
+              ? RelayButtonVariant.tonal
+              : RelayButtonVariant.primary,
+          expand: true,
+          onPressed: onFinish,
         ),
-      ),
+      ],
     );
   }
 }

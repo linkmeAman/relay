@@ -1582,7 +1582,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteMoreHelps => 'More answers make it easier to find somebody.';
 
   @override
-  String get tasteYoursHelp => 'What you liked, in numbers. Only you see it.';
+  String get tasteYoursHelp => 'Your counts. Only you see them.';
 
   @override
   String get tasteIntroductionHelp =>
@@ -1628,6 +1628,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteLeaveHelp => 'Hides you at once. This can\'t be undone.';
+
+  @override
+  String get tasteProgressFull => 'You have enough answers.';
+
+  @override
+  String tasteTakeBackOf(String description) {
+    return 'Take back: $description';
+  }
+
+  @override
+  String get tasteEnlarge => 'Show it larger';
 
   @override
   String get lookTitle => 'Look';

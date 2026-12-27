@@ -373,10 +373,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
           fit: StackFit.expand,
           clipBehavior: Clip.none,
           children: [
-            if (card == null)
-              ExcludeSemantics(
-                child: DeckEnd(widget.lastNote, room: constraints.maxHeight),
-              ),
+            if (card == null) ExcludeSemantics(child: DeckEnd(widget.lastNote)),
             if (next != null)
               ExcludeSemantics(
                 child: AnimatedBuilder(

@@ -285,16 +285,33 @@ class _Liked extends StatelessWidget {
   final ValueChanged<TasteCard> onTakeBack;
 
   @override
-  Widget build(BuildContext context) => Column(
-    key: ValueKey('liked-${card.id}'),
-    children: [
-      CardTile(card),
-      RelayButton(
-        label: AppLocalizations.of(context).tasteTakeBack,
-        icon: Icons.undo_rounded,
-        variant: RelayButtonVariant.text,
-        onPressed: () => onTakeBack(card),
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    void takeBack() => onTakeBack(card);
+    // One group: a screen reader reads a card and its button before the next
+    // card, and the button names the card.
+    return Semantics(
+      key: ValueKey('liked-${card.id}'),
+      container: true,
+      explicitChildNodes: true,
+      child: Column(
+        children: [
+          CardTile(card),
+          Semantics(
+            container: true,
+            button: true,
+            label: l10n.tasteTakeBackOf(card.description),
+            onTap: takeBack,
+            excludeSemantics: true,
+            child: RelayButton(
+              label: l10n.tasteTakeBack,
+              icon: Icons.undo_rounded,
+              variant: RelayButtonVariant.text,
+              onPressed: takeBack,
+            ),
+          ),
+        ],
       ),
-    ],
-  );
+    );
+  }
 }

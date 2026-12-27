@@ -394,4 +394,42 @@ void main() {
       greaterThanOrEqualTo(before - notice.height - RelaySpacing.sm),
     );
   });
+
+  testWidgets('after the last card only what is true for this person', (
+    tester,
+  ) async {
+    const next = 'When we find somebody, you see them in Memes.';
+    for (final (member, introduction, says) in [
+      (tasteMember(), null, true),
+      (tasteMember(), tasteIntroduction(), false),
+      (tasteMember(), tasteIntroduction(conversationId: 'c-9'), false),
+      (tasteMember(paused: true), null, false),
+      (tasteMember(introductions: false), null, false),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      area = FakeTasteRepository(member, cards: 21)
+        ..answerCards(20)
+        ..introductionState = (
+          introduction: introduction,
+          reason: introduction == null ? NoIntroduction.waiting : null,
+        );
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName);
+      await tapText(tester, 'I like it');
+      expect(find.text('That was the last card.'), findsOneWidget);
+      expect(find.text(next), says ? findsOneWidget : findsNothing);
+      expect(find.textContaining('go on sorting'), findsNothing);
+      if (says) expect(find.text('You have enough answers.'), findsOneWidget);
+    }
+  });
+
+  testWidgets('the twentieth answer to the last card does not say "go on"', (
+    tester,
+  ) async {
+    await open(tester, cards: 20, answered: 19);
+    await tapText(tester, 'Not for me');
+    expect(app.location, '/memes/cards', reason: 'it has news to tell');
+    expect(find.textContaining('Go on'), findsNothing);
+    expect(find.text('You have enough answers.'), findsOneWidget);
+  });
 }

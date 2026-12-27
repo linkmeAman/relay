@@ -250,6 +250,23 @@ void main() {
     expect(find.text('You are paused'), findsOneWidget);
   });
 
+  testWidgets('nobody yet, and nothing left to sort: to the own counts', (
+    tester,
+  ) async {
+    area = FakeTasteRepository(tasteMember(), cards: 20)
+      ..answerCards(20)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.introductionName);
+    expect(find.text('Nobody right now'), findsOneWidget);
+    expect(find.text('Swipe on cards'), findsNothing);
+    await tapText(tester, 'See your taste');
+    expect(app.location, '/memes/yours');
+  });
+
   testWidgets('answers the server does not know yet are not asked for', (
     tester,
   ) async {
