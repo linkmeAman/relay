@@ -7,7 +7,7 @@ Current folders only; planned crates/features are added with their first consume
 | `.github/` | CI workflows, PR review template, composite actions, and helper scripts. |
 | `.github/actions/` | Composite Actions shared by workflows. |
 | `.github/actions/release-cache/` | Shared cache keys and paths for Android release warm-up and restore jobs. |
-| `.github/scripts/` | Helper scripts and their tests for changelog sections, APK signer verification, post-merge verification, and release workflows. |
+| `.github/scripts/` | Helper scripts and their tests for changelog sections, APK signer and release file checks, post-merge verification, and release workflows. |
 | `.github/workflows/` | GitHub Actions: governance checks, Rust CI, mobile CI, dependency audit, release, and post-merge verification. |
 | `.sqlx/` | Committed SQLx offline query metadata for macros without a database. |
 | `apps/` | Platform entrypoints and application shells. |

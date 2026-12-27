@@ -48,6 +48,9 @@ jobs:
       - name: Run release workflow tests
         run: python3 .github/scripts/test_release_workflow.py
 
+      - name: Run release APK check tests
+        run: python3 .github/scripts/test_release_apks.py
+
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
 

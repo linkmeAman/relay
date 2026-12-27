@@ -1,4 +1,4 @@
-# Android releases: ADR-033, ADR-039, WF-023, WF-035, SEC-032.
+# Android releases: ADR-033, ADR-039, ADR-074, WF-023, WF-035, SEC-032.
 name: Android Release
 on:
   push:
@@ -16,7 +16,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-release-${{ github.ref }}
+  # A dry run on main can wait for the owner's approval; it must not hold up the cache warm-up.
+  group: android-release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   validate:
@@ -29,6 +30,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Validate build number
+        run: python3 .github/scripts/release_apks.py build-number
       - name: Validate ref, version and changelog
         id: validate
         env:
@@ -140,6 +143,9 @@ jobs:
   build-apk:
     needs: [validate, rust-android]
     runs-on: ubuntu-24.04
+    # The only job with the signing secrets. Once the owner has set up this environment, each run
+    # waits here for approval (docs/release-signing.md).
+    environment: release
     env:
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
     steps:
@@ -206,20 +212,27 @@ jobs:
             printf '%s=%s\n' "${property%:*}" "$value" >> apps/mobile/android/key.properties
           done
 
-      - name: Build release APK
+      - name: Build universal APK
         working-directory: apps/mobile
-        run: flutter build apk --release --dart-define=RELAY_VERSION="$RELEASE_VERSION"
-      - name: Verify release signer
+        run: |
+          flutter build apk --release --dart-define=RELAY_VERSION="$RELEASE_VERSION"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          mv build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/dist/relay-v${RELEASE_VERSION}-android.apk"
+      - name: Build one APK per processor type
+        working-directory: apps/mobile
+        # The property switches off Flutter's addition to the build number per type (ADR-074 Decision 7).
+        run: |
+          flutter build apk --release --split-per-abi -P force-version-code-ignoring-abi=true --dart-define=RELAY_VERSION="$RELEASE_VERSION"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mv "build/app/outputs/flutter-apk/app-$abi-release.apk" "$GITHUB_WORKSPACE/dist/relay-v${RELEASE_VERSION}-android-$abi.apk"
+          done
+      - name: Check release APKs
         env:
           ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
-        run: |
-          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          "$apksigner" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-release.apk | bash .github/scripts/verify_apk_signer.sh "$ANDROID_SIGNING_CERT_SHA256"
+        run: python3 .github/scripts/release_apks.py apks dist
 
-      - name: Prepare release assets
+      - name: Write checksums
         run: |
-          mkdir -p dist
-          mv apps/mobile/build/app/outputs/flutter-apk/app-release.apk "dist/relay-v${RELEASE_VERSION}-android.apk"
           cd dist || exit 1
           sha256sum ./*.apk > SHA256SUMS.txt
 
