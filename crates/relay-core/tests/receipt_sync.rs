@@ -643,6 +643,7 @@ async fn repair_reads_every_page_once_and_no_later_connection_repeats_it() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     });
     api.answer([
         page(vec![first], Some("p2")),
@@ -1643,6 +1644,7 @@ async fn a_chat_fetched_for_an_event_or_a_reset_keeps_its_start() {
             blocked_by_me: true,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         api.answer([
             page(vec![first], Some("p2")),
@@ -1735,6 +1737,7 @@ async fn contact_state_from_repair_and_confirmation_is_announced_once() {
                 blocked_by_me: false,
                 ended_by_me: false,
                 can_block: !changed,
+                can_report: false,
             });
         }
         let api = Api::default();
@@ -1797,6 +1800,7 @@ async fn paged_refresh_preserves_contact_state_on_duplicate() {
         blocked_by_me: true,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     });
     api.answer([
         page(vec![first], Some("p2")),
@@ -2006,6 +2010,7 @@ async fn contact_mark_during_fetch_is_retried_once() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     });
     let mut second = first.clone();
     second.contact_state.as_mut().unwrap().blocked_by_me = false;
@@ -2478,6 +2483,7 @@ async fn stale_list_raises_contact_mark_and_fetches_a_correction() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     });
     let mut fresh = old.clone();
     fresh.contact_state.as_mut().unwrap().blocked_by_me = true;
@@ -2716,6 +2722,7 @@ async fn stale_can_block_alone_waits_for_the_next_list() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: false,
+        can_report: false,
     });
     let mut fresh = old.clone();
     fresh.contact_state.as_mut().unwrap().can_block = true;
@@ -2808,6 +2815,7 @@ async fn fetched_contact_announces_list_changes_and_peer_cursor_changes() {
             blocked_by_me: contact_only,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         let api = Api::default();
         api.0.lock().unwrap().contact_answers.push_back(Ok(answer));
@@ -2909,6 +2917,7 @@ async fn open_and_refresh_wake_contact_fetch_after_raising_a_mark() {
             blocked_by_me: true,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         let api = Api::default();
         {

@@ -111,7 +111,7 @@ pub struct Fixture {
             PgMessageRepository,
         >,
     >,
-    auth: Arc<AuthService<TestAuthPorts>>,
+    pub auth: Arc<AuthService<TestAuthPorts>>,
 }
 
 impl Fixture {

@@ -1,8 +1,8 @@
 //! Application service that creates and removes contact stops (ADR-063, ARC-019).
 use super::{
-    BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ContactStop, ContactStopReason,
-    ContactStopRemoval, ContactStopRepository, ConversationRepository, ConversationsError,
-    DirectKey, ReceiptPositions,
+    BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ChatReportsRepository,
+    ContactStop, ContactStopReason, ContactStopRemoval, ContactStopRepository, ConversationListing,
+    ConversationRepository, ConversationsError, DirectKey, ReceiptPositions,
 };
 use crate::infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload};
 use crate::modules::{
@@ -121,6 +121,57 @@ where
             .await?;
         self.uow.commit(tx).await?;
         Ok(changed)
+    }
+
+    /// Reports a direct chat and creates the caller's block in the same transaction (ADR-072).
+    pub async fn report_chat(
+        &self,
+        caller: UserId,
+        chat: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> Result<bool, ConversationsError>
+    where
+        R: ChatReportsRepository<U::Tx> + ConversationListing<U::Tx>,
+    {
+        if reason == relay_protocol::taste::ReportReason::Unknown {
+            return Err(ConversationsError::InvalidRequest);
+        }
+        let mut tx = self.uow.begin().await?;
+        self.repo.lock_shared(&mut tx).await?;
+        let members = self.repo.members(&mut tx, chat).await?;
+        if members.len() != 2 || !members.contains(&caller) {
+            return Err(ConversationsError::NotFound);
+        }
+        let other = *members
+            .iter()
+            .find(|&&user| user != caller)
+            .ok_or(ConversationsError::NotFound)?;
+        let reachable = self.lock_pair_and_users(&mut tx, caller, other).await?;
+        let key = DirectKey::new(caller, other)?;
+        if self
+            .repo
+            .find_direct(&mut tx, &key)
+            .await?
+            .is_none_or(|row| row.id != chat)
+            || self.repo.members(&mut tx, chat).await? != members
+        {
+            return Err(ConversationsError::NotFound);
+        }
+        let blocked = if reachable {
+            self.create_after_users_locked(&mut tx, caller, other, ContactStopReason::Block)
+                .await?;
+            true
+        } else {
+            self.repo
+                .summary(&mut tx, chat, caller)
+                .await?
+                .is_some_and(|summary| summary.blocked_by_me)
+        };
+        self.repo
+            .insert_report(&mut tx, caller, other, chat, reason)
+            .await?;
+        self.uow.commit(tx).await?;
+        Ok(blocked)
     }
 
     /// Takes the pair lock and both user rows in UUID order (`FOR NO KEY UPDATE`), inside a

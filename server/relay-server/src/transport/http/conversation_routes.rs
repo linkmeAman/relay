@@ -118,6 +118,7 @@ fn summary(row: ConversationSummary, can_block: bool) -> Result<WireConversation
             blocked_by_me: row.blocked_by_me,
             ended_by_me: row.ended_by_me,
             can_block,
+            can_report: can_block,
         }),
         created_at: timestamp(row.created_at)?,
     })
@@ -909,6 +910,11 @@ mod tests {
         for enabled in [false, true] {
             let value = serde_json::to_value(summary(row(), enabled).unwrap()).unwrap();
             assert_eq!(value["contact_state"]["can_block"], enabled);
+            if enabled {
+                assert_eq!(value["contact_state"]["can_report"], true);
+            } else {
+                assert!(value["contact_state"].get("can_report").is_none());
+            }
         }
     }
 

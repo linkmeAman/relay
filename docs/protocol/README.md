@@ -410,3 +410,9 @@ The owner-only `contact.changed` event points to the conversation and carries no
 Servers before this release reset on a stored `contact.changed`. Do not write this event while such a server can serve. Once a stop can exist or such an event is stored, do not roll back to a server before this release (ADR-063, Rollout).
 
 Refused `message.send` requests (unknown conversation, non-member, stopped contact, or deleted user) receive an identical non-retryable `forbidden` error with text `"Message not sent"`. `conversation.read` keeps `"not a member of conversation"`.
+
+### Reporting from a chat (ADR-072)
+
+`POST /v1/conversations/{id}/report` requires a bearer token and accepts `{"reason":"spam"}`; the other reasons are `harassment`, `underage`, `sexual`, `threat`, and `other`. It returns `200 {"blocked":true}` when the caller's block exists, or `false` when no caller block exists (including for a deleted or unverified peer). It stores no messages. Repeats leave one unhandled report and restore the block if needed. Unknown, foreign, and non-direct chats return the same `404`; unknown reasons return `400`. The endpoint returns `404` when `RELAY_CONTACT_STOPS` is off. Limits are 10 per hour and 30 per day per account, including repeats and requests rejected after authentication with `400` or `404`; requests refused with `429` do not count against the day window. Limits are per process and return `429`. Update every serving process and the matching round command before enabling the switch.
+
+A direct summary's `contact_state.can_report` is true while the switch is on, including for blocked or deleted peers. It is omitted when false; older clients ignore it and missing means false to newer clients.

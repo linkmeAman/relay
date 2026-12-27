@@ -1088,6 +1088,7 @@ async fn reset_keeps_contact_state_pending_sends_and_draft() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     });
     let mut script = Script::default();
     script.list(None, vec![present], Some("p2"));

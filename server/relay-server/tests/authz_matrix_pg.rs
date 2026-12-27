@@ -42,7 +42,9 @@ use relay_server::{
             email::{EmailError, EmailSender, OutgoingEmail},
             hash_token,
         },
-        conversations::{ConversationApi, ConversationHttpService, ConversationsService},
+        conversations::{
+            ContactStopsService, ConversationApi, ConversationHttpService, ConversationsService,
+        },
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::ReceiptsService,
         sync::SyncService,
@@ -253,6 +255,8 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
 
     let alice = insert_user(&pool, "alice").await;
     let _bob = insert_user(&pool, "bob").await;
+    let _report_peer = insert_user(&pool, "report_matrix_peer").await;
+    let reporter = insert_user(&pool, "report_matrix_owner").await;
     let outsider = insert_user(&pool, "outsider").await;
     let revoked_user = insert_user(&pool, "revoked_user").await;
     let deleted_user = insert_user(&pool, "deleted_user").await;
@@ -269,6 +273,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     )
     .unwrap();
     let (alice_token, alice_device) = issue_token(&pool, &keys, alice).await;
+    let (reporter_token, _) = issue_token(&pool, &keys, reporter).await;
     let (alice_spare_token, alice_spare) = issue_token(&pool, &keys, alice).await;
     let (outsider_token, _) = issue_token(&pool, &keys, outsider).await;
     let (revoked_token, revoked_device) = issue_token(&pool, &keys, revoked_user).await;
@@ -313,6 +318,17 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
             .id,
         conversation.id
     );
+    let (report_chat, _) = conversations
+        .open_direct_by_handle(reporter, Handle::parse("report_matrix_peer").unwrap())
+        .await
+        .unwrap();
+    let stops = Arc::new(ContactStopsService::new(
+        uow.clone(),
+        PgConversationRepository,
+        UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
+    ));
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     messaging
         .send(
@@ -338,7 +354,8 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         registry.clone(),
         cancel.clone(),
     );
-    let state = AppState::new(Arc::clone(&auth));
+    let mut state = AppState::new(Arc::clone(&auth));
+    state.contact_stops_enabled = true;
     let deletion = Arc::new(relay_server::modules::deletion::AccountDeletionService {
         auth: auth.clone(),
         uow: PgUnitOfWork::new(pool.clone()),
@@ -348,9 +365,13 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         wake: Arc::new(tokio::sync::Notify::new()),
     });
     let router = http::apply_matching_gate(
-        http::router_with_chat(state.clone(), Arc::clone(&conversations), ws_state.clone()).merge(
-            http::account_deletion_router(state.clone(), deletion, false),
-        ),
+        http::router_with_chat(state.clone(), Arc::clone(&conversations), ws_state.clone())
+            .merge(http::account_deletion_router(
+                state.clone(),
+                deletion,
+                false,
+            ))
+            .merge(http::contact_stops_router(state.clone(), stops)),
         state,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -360,6 +381,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     // Member rows: every conversation-scoped operation succeeds for a participant.
     let history_path = format!("/v1/conversations/{}/messages", conversation.id);
     let single_path = format!("/v1/conversations/{}", conversation.id);
+    let report_path = format!("/v1/conversations/{}/report", report_chat.id);
     for (method, path, body, status) in [
         (
             "POST",
@@ -394,7 +416,27 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     assert_eq!((unknown_status, outsider_status), (404, 404));
     assert_eq!(unknown_body, outsider_body);
 
+    let (status, body) = http_request(
+        address,
+        Some(&reporter_token),
+        "POST",
+        &report_path,
+        r#"{"reason":"spam"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "member report: {body}");
+
     // Non-member rows: membership is re-checked even for ids a hidden UI would never send.
+    let (status, body) = http_request(
+        address,
+        Some(&outsider_token),
+        "POST",
+        &report_path,
+        r#"{"reason":"spam"}"#,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(json_code(&body), "not_found");
     let (status, body) =
         http_request(address, Some(&outsider_token), "GET", &history_path, "").await;
     assert_eq!(status, 404, "outsider history: {body}");
@@ -452,6 +494,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         ("GET", "/v1/conversations", ""),
         ("GET", history_path.as_str(), ""),
         ("GET", single_path.as_str(), ""),
+        ("POST", report_path.as_str(), r#"{"reason":"spam"}"#),
         ("GET", "/v1/devices", ""),
         ("POST", "/v1/me/deletion", "{}"),
         ("DELETE", &format!("/v1/devices/{}", alice_spare.0), ""),
