@@ -1,0 +1,77 @@
+# Publishes the announcement file for app updates, and nothing else (ADR-074 Decision 1).
+name: Update Announcement
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'updates/**'
+      - '.github/workflows/update-pages.yml'
+permissions: {}
+concurrency:
+  group: update-pages
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.pages.outputs.publish }}
+    steps:
+      # The newest main, so that running an old run again never brings back an old offer.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      # Two pull requests can pass against the same main; only here is their order known.
+      - name: Check the format, and that no higher build was offered before
+        run: python3 .github/scripts/update_offer.py check --base HEAD
+      - name: Check whether GitHub Pages is switched on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o "$RUNNER_TEMP/pages.json" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/pages")
+          if [ "$status" = 200 ]; then
+            if [ "$(jq -r .build_type "$RUNNER_TEMP/pages.json")" != workflow ]; then
+              echo '::error::GitHub Pages must use the source "GitHub Actions" (docs/release.md).'
+              exit 1
+            fi
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 404 ] && jq -e '.offer == null' updates/android.json > /dev/null; then
+            echo '::warning::GitHub Pages is switched off, so nothing was published. No update is offered, so nobody misses one.'
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 404 ]; then
+            echo '::error::GitHub Pages is switched off, so the offered update can not be published (docs/release.md).'
+            exit 1
+          else
+            echo "::error::GitHub answered $status when asked about GitHub Pages."
+            exit 1
+          fi
+      - name: Collect the one file to publish
+        run: |
+          mkdir -p "$RUNNER_TEMP/site/updates"
+          cp updates/android.json "$RUNNER_TEMP/site/updates/"
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.publish == 'true'
+        with:
+          path: ${{ runner.temp }}/site
+          retention-days: 1
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}updates/android.json
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy

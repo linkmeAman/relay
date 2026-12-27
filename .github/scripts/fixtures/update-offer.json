@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "offer": {
+    "version": "1.2.3",
+    "build": 7,
+    "min_sdk": 24,
+    "news": [
+      "Relay can update itself.",
+      "Tap \"Later\" to be asked again in three days – nothing is lost."
+    ],
+    "files": {
+      "universal": {
+        "name": "relay-v1.2.3-android.apk",
+        "size": 98765432,
+        "sha256": "6ea96a3eb11f5e7196e1d8e877a0a510c052a030c9f14eb54f6e5b6a84ce6626"
+      },
+      "arm64-v8a": {
+        "name": "relay-v1.2.3-android-arm64-v8a.apk",
+        "size": 34000000,
+        "sha256": "da6d101d634fe46efa5179b8853c7e7329de880b194c672a7557b412bd5b6077"
+      },
+      "armeabi-v7a": {
+        "name": "relay-v1.2.3-android-armeabi-v7a.apk",
+        "size": 27000000,
+        "sha256": "db7087d59e136f473c6f70405e1ac37670c63b76d2cc406c8148d61f4fa8fd33"
+      },
+      "x86_64": {
+        "name": "relay-v1.2.3-android-x86_64.apk",
+        "size": 36000000,
+        "sha256": "e447cb1ee9270d3ce3584fb6125a9f7660226f6e5c4bc5264b66d4e68de672f6"
+      }
+    }
+  }
+}
