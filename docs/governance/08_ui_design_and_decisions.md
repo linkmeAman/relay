@@ -272,9 +272,9 @@
 
 ### UID-033 — Persisted and server-derived state lives in engine SQLite
 - **Level:** MUST
-- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules).
+- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules). The chosen look is the only exception: it is one key in the phone's key-value store, because it is needed before the engine opens (ADR-073).
 - **Why:** Prevents split-brain state duplication across the FFI boundary.
-- **Source:** doc 02 §2; ADR-018; ADR-021
+- **Source:** doc 02 §2; ADR-018; ADR-021; ADR-073
 - **Enforced by:** ci:check_dart_architecture.py; review:Is persisted state queried from SQLite via data/ repositories on engine notifications?
 - **Gate:** G6
 
