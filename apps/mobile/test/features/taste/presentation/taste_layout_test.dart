@@ -1,9 +1,11 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
+import 'package:relay/features/taste/presentation/widgets/taste_chip.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
 import '../../../support/taste_app.dart';
@@ -90,6 +92,47 @@ void main() {
     await tapText(tester, 'Interested');
     await tapText(tester, 'Report this person');
     expect(tester.takeException(), isNull);
+    await tapText(tester, 'Threats');
+    await tapText(tester, 'Continue');
+    expect(tester.takeException(), isNull);
+    await tapText(tester, 'Report and block');
+    expect(find.text('Report sent'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tapText(tester, 'Back to Memes');
+  });
+
+  _everywhere('the words after a like are whole, also a chosen one', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    await TasteApp(FakeTasteRepository(tasteMember())).pump(
+      tester,
+      name: TasteRoutes.deckName,
+      textScale: textScale,
+      brightness: brightness,
+    );
+    await tapText(tester, 'I like it');
+    for (final word in [
+      'So me',
+      'Dark but funny',
+      'Sending this to a friend',
+    ]) {
+      final chip = find.widgetWithText(TasteChip, word, skipOffstage: false);
+      for (var tap = 0; tap < 2; tap++) {
+        final text = tester.renderObject<RenderParagraph>(
+          find.descendant(of: chip, matching: find.byType(RichText)).last,
+        );
+        expect(
+          text.getMaxIntrinsicHeight(text.size.width),
+          lessThanOrEqualTo(text.size.height),
+          reason: '$word, tapped $tap times',
+        );
+        if (tap == 0) await tapText(tester, word);
+      }
+    }
+    expect(tester.takeException(), isNull);
   });
 
   _everywhere('a match and the end of the deck', (
@@ -173,14 +216,14 @@ void main() {
     final top = find.byKey(const ValueKey('top-card'));
     expect(tester.getSize(top).height, greaterThan(100));
     for (final answer in ['I like it', 'Not for me']) {
-      final button = find.widgetWithText(RelayButton, answer);
+      final button = find.widgetWithText(AnswerButton, answer);
       expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
       await tapText(tester, answer);
     }
     expect(area.kept, hasLength(2));
     // What does not fit is within reach by scrolling beside or on the card.
     if (size == _low) {
-      final button = find.widgetWithText(RelayButton, 'Not for me');
+      final button = find.widgetWithText(AnswerButton, 'Not for me');
       await tester.drag(top, const Offset(0, 400));
       await tester.pumpAndSettle();
       final before = tester.getRect(button).top;
@@ -231,7 +274,7 @@ void main() {
           .pump(tester, name: TasteRoutes.deckName, textScale: textScale);
       final [yes, no] = [
         for (final answer in ['I like it', 'Not for me'])
-          tester.getSize(find.widgetWithText(RelayButton, answer)),
+          tester.getSize(find.widgetWithText(AnswerButton, answer)),
       ];
       expect(yes, no);
     }

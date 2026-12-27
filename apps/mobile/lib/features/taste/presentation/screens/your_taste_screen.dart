@@ -7,17 +7,21 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_hero.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
+import '../../../../core/ui/tokens/relay_radius.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/taste_deck.dart';
 import '../../application/taste_deck_controller.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
+import '../widgets/equal_buttons.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
 import '../widgets/taste_labels.dart';
+import '../widgets/taste_marks.dart';
 import '../widgets/taste_picture.dart';
 
 /// What was counted, and nothing more. Only the owner of the phone sees it.
@@ -29,6 +33,7 @@ class YourTasteScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final columns = isLargeText(context) ? 1 : 2;
     return TasteGate<TasteMember>(
       title: l10n.tasteYours,
       topBanner: topBanner,
@@ -67,7 +72,7 @@ class YourTasteScreen extends ConsumerWidget {
                 horizontal: RelaySpacing.xl,
                 vertical: RelaySpacing.lg,
               ),
-              itemCount: 1 + deck.likes.length,
+              itemCount: 1 + (deck.likes.length / columns).ceil(),
               itemBuilder: (context, index) => Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
@@ -85,8 +90,12 @@ class YourTasteScreen extends ConsumerWidget {
                             }
                           },
                         )
-                      : _Liked(
-                          deck.likes[index - 1],
+                      : _LikedRow(
+                          deck.likes
+                              .skip((index - 1) * columns)
+                              .take(columns)
+                              .toList(),
+                          columns: columns,
                           onTakeBack: ref.read(provider.notifier).takeBack,
                         ),
                 ),
@@ -119,22 +128,8 @@ class _Counts extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Semantics(
-          header: true,
-          child: Text(
-            l10n.tasteLiked(deck.likes.length, deck.answered),
-            style: theme.textTheme.headlineMedium,
-          ),
-        ),
-        const SizedBox(height: RelaySpacing.xs),
-        Text(
-          l10n.tasteRest(
-            deck.count(TasteAnswer.pass),
-            deck.count(TasteAnswer.skip),
-          ),
-          style: quiet,
-        ),
-        const SizedBox(height: RelaySpacing.sm),
+        _CountsHero(deck),
+        const SizedBox(height: RelaySpacing.md),
         Text(l10n.tasteOnlyCounts, style: quiet),
         if (ref.watch(tasteUnsentProvider) || deck.unkept) ...[
           const SizedBox(height: RelaySpacing.lg),
@@ -147,44 +142,140 @@ class _Counts extends ConsumerWidget {
         ],
         if (tones.isNotEmpty) ...[
           const SizedBox(height: RelaySpacing.lg),
-          RelaySection(
-            title: l10n.tasteWords,
+          _title(theme, l10n.tasteWords),
+          const SizedBox(height: RelaySpacing.sm),
+          Wrap(
+            spacing: RelaySpacing.sm,
+            runSpacing: RelaySpacing.sm,
             children: [
               for (final (tone, count) in tones)
-                MergeSemantics(
-                  child: Padding(
-                    padding: const EdgeInsets.all(RelaySpacing.lg),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            toneLabel(l10n, tone),
-                            style: theme.textTheme.bodyLarge,
-                          ),
-                        ),
-                        const SizedBox(width: RelaySpacing.sm),
-                        Text('$count', style: quiet),
-                      ],
-                    ),
-                  ),
-                ),
+                _Word(toneLabel(l10n, tone), count),
             ],
           ),
         ],
         if (deck.likes.isNotEmpty) ...[
           const SizedBox(height: RelaySpacing.xl),
-          Semantics(
-            header: true,
-            child: Text(
-              l10n.tasteLikedCards,
-              style: theme.textTheme.titleMedium,
-            ),
-          ),
+          _title(theme, l10n.tasteLikedCards),
           const SizedBox(height: RelaySpacing.sm),
         ],
       ],
     );
   }
+
+  Widget _title(ThemeData theme, String text) => Semantics(
+    header: true,
+    child: Text(text, style: theme.textTheme.titleLarge),
+  );
+}
+
+/// The likes among all answers, as words and as a bar.
+class _CountsHero extends StatelessWidget {
+  const _CountsHero(this.deck);
+
+  final TasteDeck deck;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final text = Theme.of(context).textTheme;
+    final colors = RelaySemanticColors.of(context).areaMemes;
+    final liked = deck.likes.length;
+    return RelayHero(
+      colors: colors,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              l10n.tasteLiked(liked, deck.answered),
+              style: text.headlineMedium?.copyWith(color: colors.on),
+            ),
+          ),
+          const SizedBox(height: RelaySpacing.md),
+          TasteMeter(
+            value: deck.answered == 0 ? 0 : liked / deck.answered,
+            fill: colors.on,
+            line: colors.on,
+          ),
+          const SizedBox(height: RelaySpacing.md),
+          Text(
+            l10n.tasteRest(
+              deck.count(TasteAnswer.pass),
+              deck.count(TasteAnswer.skip),
+            ),
+            style: text.titleSmall?.copyWith(color: colors.on),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// How often one word was chosen.
+class _Word extends StatelessWidget {
+  const _Word(this.label, this.count);
+
+  final String label;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return MergeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(RelayRadius.sm),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: RelaySpacing.md,
+            vertical: RelaySpacing.sm,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: Text(label, style: theme.textTheme.bodyMedium)),
+              const SizedBox(width: RelaySpacing.sm),
+              Text('$count', style: theme.textTheme.titleSmall),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Liked cards side by side, each with the way to take the answer back.
+class _LikedRow extends StatelessWidget {
+  const _LikedRow(
+    this.cards, {
+    required this.columns,
+    required this.onTakeBack,
+  });
+
+  final List<TasteCard> cards;
+  final int columns;
+  final ValueChanged<TasteCard> onTakeBack;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: RelaySpacing.sm),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < columns; i += 1) ...[
+          if (i > 0) const SizedBox(width: RelaySpacing.lg),
+          Expanded(
+            child: i < cards.length
+                ? _Liked(cards[i], onTakeBack: onTakeBack)
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ],
+    ),
+  );
 }
 
 class _Liked extends StatelessWidget {
@@ -194,26 +285,16 @@ class _Liked extends StatelessWidget {
   final ValueChanged<TasteCard> onTakeBack;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => Column(
     key: ValueKey('liked-${card.id}'),
-    padding: const EdgeInsets.only(bottom: RelaySpacing.sm),
-    child: RelaySection(
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            CardRow(card),
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: RelayButton(
-                label: AppLocalizations.of(context).tasteTakeBack,
-                variant: RelayButtonVariant.text,
-                onPressed: () => onTakeBack(card),
-              ),
-            ),
-          ],
-        ),
-      ],
-    ),
+    children: [
+      CardTile(card),
+      RelayButton(
+        label: AppLocalizations.of(context).tasteTakeBack,
+        icon: Icons.undo_rounded,
+        variant: RelayButtonVariant.text,
+        onPressed: () => onTakeBack(card),
+      ),
+    ],
   );
 }

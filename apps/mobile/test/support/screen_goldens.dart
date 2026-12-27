@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
@@ -63,6 +64,7 @@ class ScreenScene {
     this.arrange,
     this.type,
     this.views = const [ScreenView.phone],
+    this.overrides,
   });
 
   /// Pushed over the first screen (Welcome or Chats); null stays there.
@@ -76,6 +78,9 @@ class ScreenScene {
   /// Puts text in the field, only in views with a keyboard.
   final Future<void> Function(WidgetTester tester)? type;
   final List<ScreenView> views;
+
+  /// What a feature behind a build switch needs beside the usual fakes.
+  final List<Override> Function()? overrides;
 }
 
 /// Every time a picture shows. The screens read the device clock for "Today"
@@ -178,6 +183,7 @@ Future<void> _pumpScene(
         ),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
         mailAppAvailableProvider.overrideWith((ref) async => true),
+        ...?scene.overrides?.call(),
       ],
       child: Stack(
         textDirection: TextDirection.ltr,

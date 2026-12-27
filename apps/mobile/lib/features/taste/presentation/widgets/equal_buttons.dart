@@ -11,8 +11,10 @@ bool isLargeText(BuildContext context) =>
     MediaQuery.textScalerOf(context).scale(1) > 1.3;
 
 /// [chosen] marks the answer given before, which can still be changed.
+/// [explanation] says what the answer leads to.
 typedef ButtonSpec = ({
   String label,
+  String? explanation,
   IconData icon,
   bool chosen,
   VoidCallback? onPressed,
@@ -20,7 +22,7 @@ typedef ButtonSpec = ({
 
 /// Two answers of the same weight, side by side when their labels fit.
 /// "No" stays on the left and "yes" on the right in every language, so that
-/// they match the direction of the swipe.
+/// they match the direction of the swipe in the deck.
 class EqualButtons extends StatelessWidget {
   const EqualButtons({super.key, required this.no, required this.yes});
 
@@ -39,6 +41,7 @@ class EqualButtons extends StatelessWidget {
         selected: spec.chosen ? true : null,
         child: RelayButton(
           label: spec.label,
+          explanation: spec.explanation,
           icon: spec.chosen
               ? Icons.check_rounded
               : icon
@@ -68,13 +71,14 @@ class EqualButtons extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               button(yes),
-              const SizedBox(height: RelaySpacing.sm),
+              const SizedBox(height: RelaySpacing.md),
               button(no),
             ],
           );
         }
         return Row(
           textDirection: TextDirection.ltr,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(child: button(no, icon: icons)),
             const SizedBox(width: RelaySpacing.sm),

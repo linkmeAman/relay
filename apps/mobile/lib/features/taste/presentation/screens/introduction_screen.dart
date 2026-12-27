@@ -10,7 +10,7 @@ import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
-import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/introduction_controller.dart';
 import '../../application/taste_deck.dart';
@@ -18,8 +18,12 @@ import '../../application/taste_deck_controller.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
 import '../widgets/equal_buttons.dart';
+import '../widgets/person_hero.dart';
+import '../widgets/report_sent.dart';
+import '../widgets/report_sheet.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
+import '../widgets/taste_journey.dart';
 import '../widgets/taste_picture.dart';
 
 /// The one open introduction, or why there is none. Nothing here depends on
@@ -63,18 +67,7 @@ class IntroductionScreen extends ConsumerWidget {
                 ),
               ),
             ),
-          IntroductionReported() => message(
-            RelayEmptyView(
-              illustration: RelayIllustrationKind.success,
-              title: l10n.tasteReportSentTitle,
-              message: l10n.tasteReportSentBody,
-              action: RelayButton(
-                label: l10n.tasteBackToMemes,
-                size: RelayButtonSize.large,
-                onPressed: () => context.goNamed(TasteRoutes.hubName),
-              ),
-            ),
-          ),
+          IntroductionReported() => ReportSentPage(topBanner: topBanner),
           IntroductionOpen(:final introduction, :final busy) => _Open(
             introduction,
             busy: busy,
@@ -107,14 +100,16 @@ class _Open extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final locale = Localizations.localeOf(context);
-    final closesAt = introduction.closesAt;
-    final quiet = theme.textTheme.bodyMedium?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    ButtonSpec button(IntroductionReply reply, String label, IconData icon) => (
+    // Large words would hide one of the buttons, so they stand in the page.
+    final large = isLargeText(context);
+    ButtonSpec button(
+      IntroductionReply reply,
+      String label,
+      String means,
+      IconData icon,
+    ) => (
       label: label,
+      explanation: large ? null : means,
       icon: icon,
       chosen: introduction.reply == reply,
       onPressed: busy ? null : () => _reply(context, ref, reply),
@@ -126,44 +121,25 @@ class _Open extends ConsumerWidget {
         no: button(
           IntroductionReply.notNow,
           l10n.tasteNotNow,
+          l10n.tasteNotNowMeans,
           Icons.schedule_rounded,
         ),
         yes: button(
           IntroductionReply.interested,
           l10n.tasteInterested,
+          l10n.tasteInterestedMeans,
           Icons.waving_hand_rounded,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(
-            header: true,
-            child: Text(
-              introduction.nickname,
-              style: theme.textTheme.headlineMedium,
-            ),
-          ),
-          const SizedBox(height: RelaySpacing.xs),
-          Text(
-            l10n.tasteClosesAt(
-              relayFullDateLabel(closesAt, locale: locale),
-              relayClockLabel(
-                closesAt,
-                locale: locale,
-                use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-              ),
-            ),
-            style: quiet,
-          ),
+          const TasteJourney(3),
+          const SizedBox(height: RelaySpacing.lg),
+          PersonHero(introduction),
           if (introduction.shared.isNotEmpty) ...[
             const SizedBox(height: RelaySpacing.lg),
-            RelaySection(
-              title: l10n.tasteBothLike,
-              children: [
-                for (final card in introduction.shared.take(3)) CardRow(card),
-              ],
-            ),
+            _Shared(introduction.shared),
           ],
           const SizedBox(height: RelaySpacing.lg),
           if (introduction.reply case final reply?) ...[
@@ -172,11 +148,17 @@ class _Open extends ConsumerWidget {
                 IntroductionReply.interested => l10n.tasteInterestedDone,
                 IntroductionReply.notNow => l10n.tasteNotNowDone,
               },
-              kind: RelayBannerKind.info,
+              kind: RelayBannerKind.success,
             ),
             const SizedBox(height: RelaySpacing.md),
           ],
-          Text(l10n.tasteOnlyIfBoth, textAlign: TextAlign.center, style: quiet),
+          const _OnlyIfBoth(),
+          if (large) ...[
+            const SizedBox(height: RelaySpacing.lg),
+            _Means(l10n.tasteInterested, l10n.tasteInterestedMeans),
+            const SizedBox(height: RelaySpacing.sm),
+            _Means(l10n.tasteNotNow, l10n.tasteNotNowMeans),
+          ],
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
@@ -197,6 +179,81 @@ class _Open extends ConsumerWidget {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The memes both like, at most three side by side.
+class _Shared extends StatelessWidget {
+  const _Shared(this.cards);
+
+  final List<TasteCard> cards;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        header: true,
+        child: Text(
+          AppLocalizations.of(context).tasteBothLike,
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+      ),
+      const SizedBox(height: RelaySpacing.sm),
+      Row(
+        children: [
+          for (final (i, card) in cards.take(3).indexed) ...[
+            if (i > 0) const SizedBox(width: RelaySpacing.sm),
+            Expanded(child: CardTile(card)),
+          ],
+        ],
+      ),
+    ],
+  );
+}
+
+/// The promise that keeps an answer without risk.
+class _OnlyIfBoth extends StatelessWidget {
+  const _OnlyIfBoth();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colour = theme.colorScheme.onSurfaceVariant;
+    return Row(
+      children: [
+        Icon(Icons.lock_rounded, size: RelaySize.iconDense, color: colour),
+        const SizedBox(width: RelaySpacing.sm),
+        Expanded(
+          child: Text(
+            AppLocalizations.of(context).tasteOnlyIfBoth,
+            style: theme.textTheme.bodyMedium?.copyWith(color: colour),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// What an answer leads to, where the button has no room for it.
+class _Means extends StatelessWidget {
+  const _Means(this.answer, this.means);
+
+  final String answer;
+  final String means;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(answer, style: text.titleSmall),
+          Text(means, style: text.bodyMedium),
         ],
       ),
     );
@@ -235,19 +292,22 @@ class _Nobody extends ConsumerWidget {
         l10n.tasteNotEnoughBody(missing),
         (l10n.tasteDeckOpen, TasteRoutes.deckName),
       ),
-      _ => (l10n.tasteWaitingTitle, l10n.tasteWaitingBody, null),
+      _ => (
+        l10n.tasteWaitingTitle,
+        l10n.tasteWaitingBody,
+        (l10n.tasteDeckOpen, TasteRoutes.deckName),
+      ),
     };
     return RelayEmptyView(
       illustration: RelayIllustrationKind.handoff,
       title: title,
       message: message,
-      action: action == null
-          ? null
-          : RelayButton(
-              label: action.$1,
-              // In place of this page, which is out of date afterwards.
-              onPressed: () => context.pushReplacementNamed(action.$2),
-            ),
+      action: RelayButton(
+        label: action.$1,
+        size: RelayButtonSize.large,
+        // In place of this page, which is out of date afterwards.
+        onPressed: () => context.pushReplacementNamed(action.$2),
+      ),
     );
   }
 }

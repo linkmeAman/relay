@@ -1218,7 +1218,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'Right: I like it. Left: not for me. Skip if you can\'t decide.';
 
   @override
-  String get tasteWhyLiked => 'You liked it. Add a word if you want.';
+  String get tasteWhyLiked =>
+      'You liked it. Add a word if you want, or just go on.';
 
   @override
   String get tasteToneSoMe => 'So me';
@@ -1335,7 +1336,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteWaitingBody =>
-      'We would rather show nobody than the wrong person. We look again in the next round.';
+      'We look again in the next round. It can take a while, and we can\'t promise that we find somebody.';
 
   @override
   String get tasteSwitchedOffTitle => 'Introductions are off';
@@ -1404,7 +1405,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteReportSentBody =>
-      'This person is blocked: you can\'t write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.';
+      'This person is blocked: you can\'t write to each other or be introduced again. They are not told.';
 
   @override
   String get tasteBackToMemes => 'Back to Memes';
@@ -1486,7 +1487,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteNextSwitch => 'Switch on in settings';
 
   @override
-  String get tasteNextSortTitle => 'Step 1 of 3: Sort memes';
+  String get tasteNextSortTitle => 'First, sort some memes';
 
   @override
   String tasteNextSortBody(int needed, int count) {
@@ -1494,14 +1495,14 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get tasteNextWaitTitle => 'Step 2 of 3: We look for somebody';
+  String get tasteNextWaitTitle => 'We are looking for somebody';
 
   @override
   String get tasteNextWaitBody =>
-      'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.';
+      'When we find somebody who laughs at the same things, you see them here. It can take a while, and we can\'t promise it.';
 
   @override
-  String get tasteNextMeetTitle => 'Step 3 of 3: Meet somebody';
+  String get tasteNextMeetTitle => 'Meet somebody';
 
   @override
   String get tasteNextMeetBody =>
@@ -1539,14 +1540,94 @@ class AppLocalizationsEn extends AppLocalizations {
       'Off: you can sort memes, but you will not meet anybody.';
 
   @override
-  String get tasteHowOne => '1. Sort memes.';
+  String get tasteHowOne => 'Sort memes.';
 
   @override
   String get tasteHowTwo =>
-      '2. We look for somebody who laughs at the same things.';
+      'We look for somebody who laughs at the same things.';
 
   @override
-  String get tasteHowThree => '3. You both say yes, and a chat opens.';
+  String get tasteHowThree => 'You both say yes, and a chat opens.';
+
+  @override
+  String get tasteStepSort => 'Sort memes';
+
+  @override
+  String get tasteStepLook => 'We look';
+
+  @override
+  String get tasteStepMeet => 'Meet';
+
+  @override
+  String get tasteStepDone => 'done';
+
+  @override
+  String get tasteStepNow => 'now';
+
+  @override
+  String get tasteStepLater => 'still to come';
+
+  @override
+  String get tasteHowOneHelp => 'Say which ones make you laugh.';
+
+  @override
+  String get tasteHowTwoHelp =>
+      'It can take a while, and we can\'t promise it.';
+
+  @override
+  String get tasteHowThreeHelp =>
+      'Until then they only see your nickname and memes you both like.';
+
+  @override
+  String get tasteMoreHelps => 'More answers make it easier to find somebody.';
+
+  @override
+  String get tasteYoursHelp => 'What you liked, in numbers. Only you see it.';
+
+  @override
+  String get tasteIntroductionHelp =>
+      'When we find somebody, you see them here.';
+
+  @override
+  String get tasteProgressHint => 'Answers until we can look for somebody';
+
+  @override
+  String get tasteProgressDone =>
+      'You have enough answers. You can go on sorting.';
+
+  @override
+  String get tasteLastCardNext =>
+      'When we find somebody, you see them in Memes.';
+
+  @override
+  String get tasteInterestedMeans => 'If they say yes too, a chat opens.';
+
+  @override
+  String get tasteNotNowMeans => 'You can change it until this closes.';
+
+  @override
+  String tasteReportReason(String reason) {
+    return 'Reason: $reason';
+  }
+
+  @override
+  String get tasteReportSentNext => 'We look at your report.';
+
+  @override
+  String get tasteReportSentUnblock =>
+      'To unblock, open You > Settings > Blocked people.';
+
+  @override
+  String get tasteReportSentDanger =>
+      'In danger? Call your local emergency number.';
+
+  @override
+  String tasteProfileSummary(String nickname, String city) {
+    return '$nickname, $city';
+  }
+
+  @override
+  String get tasteLeaveHelp => 'Hides you at once. This can\'t be undone.';
 
   @override
   String get lookTitle => 'Look';

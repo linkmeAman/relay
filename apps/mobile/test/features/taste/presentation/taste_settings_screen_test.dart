@@ -26,7 +26,8 @@ void main() {
     await app.pump(tester, name: name);
   }
 
-  Finder introductions() => find.byType(SwitchListTile);
+  Finder introductions() =>
+      find.widgetWithText(SwitchListTile, 'Introduce me to other people.');
   bool introductionsOn(WidgetTester tester) =>
       tester.widget<SwitchListTile>(introductions()).value;
 
@@ -36,7 +37,13 @@ void main() {
     expect(find.textContaining('You are paused'), findsOneWidget);
     await tapText(tester, 'Resume');
     expect(find.textContaining('You are paused'), findsNothing);
-    expect(area.called('setPaused'), ['setPaused true', 'setPaused false']);
+    // The switch goes both ways too.
+    await tapText(tester, 'Pause');
+    await tapText(tester, 'Pause');
+    expect(find.textContaining('You are paused'), findsNothing);
+    expect(area.called('setPaused'), [
+      for (var i = 0; i < 2; i += 1) ...['setPaused true', 'setPaused false'],
+    ]);
   });
 
   testWidgets('the switch moves only once the server confirmed it', (
@@ -92,7 +99,7 @@ void main() {
     expect(area.saved!.nickname, 'Mango');
     expect(area.saved!.humourTags, [HumourTag.dry]);
     expect(area.saved!.language, 'en');
-    expect(find.text('Mango'), findsOneWidget);
+    expect(find.text('Mango, Pune'), findsOneWidget);
   });
 
   testWidgets('a stale profile shows the newest one to decide again', (
@@ -197,7 +204,9 @@ void main() {
       expect(area.called('leave'), hasLength(1));
       await app.comeBack(tester);
       expect(
-        find.text(fails ? 'Memes settings' : 'See how it works'),
+        fails
+            ? find.byTooltip('Memes settings')
+            : find.text('See how it works'),
         findsOneWidget,
       );
     }

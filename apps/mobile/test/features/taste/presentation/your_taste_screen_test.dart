@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
@@ -56,10 +57,13 @@ void main() {
     expect(find.text('You liked 2 of 3'), findsOneWidget);
     expect(find.text('1 not for you, 1 skipped'), findsOneWidget);
     expect(find.text('Dark but funny'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Meme 2'), 200);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('liked-card-2')),
+      200,
+    );
     await tapText(tester, 'Take back');
     expect(area.kept['card-2']!.answer, TasteAnswer.none);
-    await tester.drag(find.byType(CardRow).first, const Offset(0, 800));
+    await tester.drag(find.byType(CardTile).first, const Offset(0, 800));
     await tester.pumpAndSettle();
     expect(find.text('You liked 1 of 2'), findsOneWidget);
     expect(find.text('Dark but funny'), findsNothing);
@@ -74,9 +78,11 @@ void main() {
         ..failures['answer'] = const RelayFailure(RelayErrorCode.storage);
     });
     await tester.scrollUntilVisible(find.text('Take back').first, 200);
+    await tester.ensureVisible(find.text('Take back').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Take back').first);
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(CardRow).first, const Offset(0, 800));
+    await tester.drag(find.byType(CardTile).first, const Offset(0, 800));
     await tester.pumpAndSettle();
     expect(find.textContaining('not saved yet'), findsOneWidget);
     area.failures.clear();

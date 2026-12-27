@@ -5,6 +5,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_choice.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
@@ -64,7 +65,7 @@ void main() {
     area.failures.clear();
     await tapText(tester, 'Retry');
     expect(find.text('Mango'), findsOneWidget);
-    expect(find.byType(CardRow), findsNWidgets(3));
+    expect(find.byType(CardTile), findsNWidgets(3));
     expect(find.textContaining('Open until January 4, 2027'), findsOneWidget);
     expect(
       find.text('They only find out if you both say yes.'),
@@ -163,7 +164,21 @@ void main() {
   ) async {
     await open(tester);
     await tapText(tester, 'Report this person');
+    // A tap only marks the reason; the way on is there once one is marked.
+    final next = find.widgetWithText(RelayButton, 'Continue');
+    expect(tester.widget<RelayButton>(next).onPressed, isNull);
     await tapText(tester, 'Spam or advertising');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      tester
+          .widget<RelayChoiceRow>(
+            find.widgetWithText(RelayChoiceRow, 'Spam or advertising'),
+          )
+          .selected,
+      isTrue,
+    );
+    await tapText(tester, 'Continue');
+    expect(find.textContaining('Reason: Spam or advertising'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(AlertDialog),
@@ -174,7 +189,9 @@ void main() {
     await tapText(tester, 'Cancel');
     expect(area.called('report'), isEmpty);
     await tapText(tester, 'Report this person');
+    await tapText(tester, 'Threats');
     await tapText(tester, 'Seems to be under 18');
+    await tapText(tester, 'Continue');
     await tapText(tester, 'Report and block');
     expect(area.called('report'), ['report i-1 underage']);
     expect(find.text('Report sent'), findsOneWidget);
@@ -193,6 +210,7 @@ void main() {
     area.failures['report'] = _network;
     await tapText(tester, 'Report this person');
     await tapText(tester, 'Threats');
+    await tapText(tester, 'Continue');
     await tapText(tester, 'Report and block');
     app.router.goNamed(TasteRoutes.hubName);
     await tester.pumpAndSettle();
@@ -271,7 +289,11 @@ void main() {
     await tapText(tester, 'Interested');
     expect(
       tester.getSemantics(find.widgetWithText(RelayButton, 'Interested')),
-      isSemantics(isSelected: true, isButton: true, label: 'Interested'),
+      isSemantics(
+        isSelected: true,
+        isButton: true,
+        label: 'Interested\nIf they say yes too, a chat opens.',
+      ),
     );
     semantics.dispose();
   });

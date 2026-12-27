@@ -5,11 +5,11 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/taste_pictures.dart';
 import '../../domain/taste_models.dart';
-import 'equal_buttons.dart';
 
 /// The picture with this hash, whole, in the room it gets. Its description is
 /// up to the parent. With [compact] a failure is only a button.
@@ -98,7 +98,8 @@ class CardFace extends StatelessWidget {
           side: BorderSide(color: scheme.outlineVariant),
         ),
         child: Padding(
-          padding: const EdgeInsets.all(RelaySpacing.xs),
+          // Inside the round corners, so that they cut nothing off.
+          padding: const EdgeInsets.all(RelaySpacing.md),
           child: _Picture(card.picture),
         ),
       ),
@@ -106,47 +107,30 @@ class CardFace extends StatelessWidget {
   }
 }
 
-/// A card in a list: the picture and what it shows, side by side or, with
-/// large text, below each other.
-class CardRow extends StatelessWidget {
-  const CardRow(this.card, {super.key});
+/// A card among others: a square with its picture. What it shows is read out.
+class CardTile extends StatelessWidget {
+  const CardTile(this.card, {super.key});
 
   final TasteCard card;
 
   @override
-  Widget build(BuildContext context) {
-    final picture = ClipRRect(
-      borderRadius: BorderRadius.circular(RelayRadius.sm),
-      child: SizedBox(
-        width: RelaySize.illustrationCompact,
-        height: RelaySize.chatRow,
-        child: _Picture(card.picture, compact: true),
+  Widget build(BuildContext context) => AspectRatio(
+    aspectRatio: 1,
+    child: Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(RelayRadius.md),
+        side: BorderSide(color: RelaySemanticColors.of(context).cardBorder),
       ),
-    );
-    final words = Text(
-      card.description,
-      semanticsLabel: AppLocalizations.of(context)
-          .tasteReadPicture(card.description),
-      style: Theme.of(context).textTheme.bodyMedium,
-    );
-    return Padding(
-      padding: const EdgeInsets.all(RelaySpacing.md),
-      child: isLargeText(context)
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                picture,
-                const SizedBox(height: RelaySpacing.sm),
-                words,
-              ],
-            )
-          : Row(
-              children: [
-                picture,
-                const SizedBox(width: RelaySpacing.md),
-                Expanded(child: words),
-              ],
-            ),
-    );
-  }
+      child: Semantics(
+        container: true,
+        label: AppLocalizations.of(context).tasteReadPicture(card.description),
+        child: Padding(
+          padding: const EdgeInsets.all(RelaySpacing.sm),
+          child: _Picture(card.picture, compact: true),
+        ),
+      ),
+    ),
+  );
 }

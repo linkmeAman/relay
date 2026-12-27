@@ -12,8 +12,10 @@ import '../../application/taste_access_controller.dart';
 import '../../application/taste_result.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
+import '../widgets/equal_buttons.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
+import '../widgets/taste_marks.dart';
 
 /// The profile, pausing, introductions and leaving. Nothing shows as done
 /// before the server confirmed it.
@@ -37,6 +39,9 @@ class TasteSettingsScreen extends ConsumerWidget {
       builder: (_, member, changing) {
         final membership = member.membership;
         final paused = membership.paused;
+        // Large words need the room of the icon, or they break in the middle.
+        Widget? tile(IconData icon) =>
+            isLargeText(context) ? null : TasteTile.icon(icon);
         return RelayScaffold(
           title: l10n.tasteSettings,
           topBanner: topBanner,
@@ -47,6 +52,9 @@ class TasteSettingsScreen extends ConsumerWidget {
                 RelayBanner(
                   message: l10n.tastePausedNote,
                   kind: RelayBannerKind.info,
+                  actionLabel: l10n.tasteResume,
+                  onAction: () => run(controller.setPaused(membership, false)),
+                  actionEnabled: !changing,
                 ),
                 const SizedBox(height: RelaySpacing.lg),
               ],
@@ -55,12 +63,20 @@ class TasteSettingsScreen extends ConsumerWidget {
                   RelaySettingsRow(
                     icon: Icons.person_rounded,
                     title: l10n.tasteProfileEdit,
-                    subtitle: membership.profile.nickname,
+                    subtitle: l10n.tasteProfileSummary(
+                      membership.profile.nickname,
+                      membership.profile.city,
+                    ),
                     chevron: true,
                     onTap: () => context.pushNamed(TasteRoutes.profileName),
                   ),
+                ],
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+              RelaySection(
+                children: [
                   SwitchListTile(
-                    secondary: const Icon(Icons.waving_hand_rounded),
+                    secondary: tile(Icons.waving_hand_rounded),
                     title: Text(l10n.tasteConsentIntroductions),
                     subtitle: Text(l10n.tasteConsentIntroductionsHelp),
                     value: membership.introductions,
@@ -69,15 +85,14 @@ class TasteSettingsScreen extends ConsumerWidget {
                         : (on) =>
                               run(controller.setIntroductions(membership, on)),
                   ),
-                  RelaySettingsRow(
-                    icon: paused
-                        ? Icons.play_arrow_rounded
-                        : Icons.pause_rounded,
-                    title: paused ? l10n.tasteResume : l10n.tastePause,
-                    subtitle: paused ? null : l10n.tastePauseSubtitle,
-                    onTap: changing
+                  SwitchListTile(
+                    secondary: tile(Icons.pause_rounded),
+                    title: Text(l10n.tastePause),
+                    subtitle: Text(l10n.tastePauseSubtitle),
+                    value: paused,
+                    onChanged: changing
                         ? null
-                        : () => run(controller.setPaused(membership, !paused)),
+                        : (on) => run(controller.setPaused(membership, on)),
                   ),
                 ],
               ),
@@ -87,6 +102,7 @@ class TasteSettingsScreen extends ConsumerWidget {
                   RelaySettingsRow(
                     icon: Icons.delete_rounded,
                     title: l10n.tasteLeave,
+                    subtitle: l10n.tasteLeaveHelp,
                     destructive: true,
                     onTap: changing
                         ? null

@@ -2115,7 +2115,7 @@ abstract class AppLocalizations {
   /// Above the optional words after a like.
   ///
   /// In en, this message translates to:
-  /// **'You liked it. Add a word if you want.'**
+  /// **'You liked it. Add a word if you want, or just go on.'**
   String get tasteWhyLiked;
 
   /// Optional word after a like.
@@ -2313,7 +2313,7 @@ abstract class AppLocalizations {
   /// Under tasteWaitingTitle.
   ///
   /// In en, this message translates to:
-  /// **'We would rather show nobody than the wrong person. We look again in the next round.'**
+  /// **'We look again in the next round. It can take a while, and we can\'t promise that we find somebody.'**
   String get tasteWaitingBody;
 
   /// No introduction: not switched on in the settings.
@@ -2421,7 +2421,7 @@ abstract class AppLocalizations {
   /// What a report did, and how to undo the block (ADR-063).
   ///
   /// In en, this message translates to:
-  /// **'This person is blocked: you can\'t write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.'**
+  /// **'This person is blocked: you can\'t write to each other or be introduced again. They are not told.'**
   String get tasteReportSentBody;
 
   /// Leads to the first page of Memes.
@@ -2577,7 +2577,7 @@ abstract class AppLocalizations {
   /// No description provided for @tasteNextSortTitle.
   ///
   /// In en, this message translates to:
-  /// **'Step 1 of 3: Sort memes'**
+  /// **'First, sort some memes'**
   String get tasteNextSortTitle;
 
   /// No description provided for @tasteNextSortBody.
@@ -2589,19 +2589,19 @@ abstract class AppLocalizations {
   /// No description provided for @tasteNextWaitTitle.
   ///
   /// In en, this message translates to:
-  /// **'Step 2 of 3: We look for somebody'**
+  /// **'We are looking for somebody'**
   String get tasteNextWaitTitle;
 
   /// No description provided for @tasteNextWaitBody.
   ///
   /// In en, this message translates to:
-  /// **'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.'**
+  /// **'When we find somebody who laughs at the same things, you see them here. It can take a while, and we can\'t promise it.'**
   String get tasteNextWaitBody;
 
   /// No description provided for @tasteNextMeetTitle.
   ///
   /// In en, this message translates to:
-  /// **'Step 3 of 3: Meet somebody'**
+  /// **'Meet somebody'**
   String get tasteNextMeetTitle;
 
   /// No description provided for @tasteNextMeetBody.
@@ -2661,20 +2661,158 @@ abstract class AppLocalizations {
   /// No description provided for @tasteHowOne.
   ///
   /// In en, this message translates to:
-  /// **'1. Sort memes.'**
+  /// **'Sort memes.'**
   String get tasteHowOne;
 
   /// No description provided for @tasteHowTwo.
   ///
   /// In en, this message translates to:
-  /// **'2. We look for somebody who laughs at the same things.'**
+  /// **'We look for somebody who laughs at the same things.'**
   String get tasteHowTwo;
 
   /// No description provided for @tasteHowThree.
   ///
   /// In en, this message translates to:
-  /// **'3. You both say yes, and a chat opens.'**
+  /// **'You both say yes, and a chat opens.'**
   String get tasteHowThree;
+
+  /// Name of the first of the three steps in Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Sort memes'**
+  String get tasteStepSort;
+
+  /// Name of the second step: Relay looks for somebody.
+  ///
+  /// In en, this message translates to:
+  /// **'We look'**
+  String get tasteStepLook;
+
+  /// Name of the third step: an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Meet'**
+  String get tasteStepMeet;
+
+  /// State of a step, read out after its name.
+  ///
+  /// In en, this message translates to:
+  /// **'done'**
+  String get tasteStepDone;
+
+  /// State of a step, read out after its name.
+  ///
+  /// In en, this message translates to:
+  /// **'now'**
+  String get tasteStepNow;
+
+  /// State of a step, read out after its name.
+  ///
+  /// In en, this message translates to:
+  /// **'still to come'**
+  String get tasteStepLater;
+
+  /// Under tasteHowOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Say which ones make you laugh.'**
+  String get tasteHowOneHelp;
+
+  /// Under tasteHowTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'It can take a while, and we can\'t promise it.'**
+  String get tasteHowTwoHelp;
+
+  /// Under tasteHowThree.
+  ///
+  /// In en, this message translates to:
+  /// **'Until then they only see your nickname and memes you both like.'**
+  String get tasteHowThreeHelp;
+
+  /// Beside the next card, once there are enough answers.
+  ///
+  /// In en, this message translates to:
+  /// **'More answers make it easier to find somebody.'**
+  String get tasteMoreHelps;
+
+  /// Under the row that opens the own counts.
+  ///
+  /// In en, this message translates to:
+  /// **'What you liked, in numbers. Only you see it.'**
+  String get tasteYoursHelp;
+
+  /// Under the row that opens the introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'When we find somebody, you see them here.'**
+  String get tasteIntroductionHelp;
+
+  /// Under the progress bar, which has the numbers beside it.
+  ///
+  /// In en, this message translates to:
+  /// **'Answers until we can look for somebody'**
+  String get tasteProgressHint;
+
+  /// Under the full progress bar.
+  ///
+  /// In en, this message translates to:
+  /// **'You have enough answers. You can go on sorting.'**
+  String get tasteProgressDone;
+
+  /// After the last card, for somebody with enough answers.
+  ///
+  /// In en, this message translates to:
+  /// **'When we find somebody, you see them in Memes.'**
+  String get tasteLastCardNext;
+
+  /// Under the button "Interested".
+  ///
+  /// In en, this message translates to:
+  /// **'If they say yes too, a chat opens.'**
+  String get tasteInterestedMeans;
+
+  /// Under the button "Not now".
+  ///
+  /// In en, this message translates to:
+  /// **'You can change it until this closes.'**
+  String get tasteNotNowMeans;
+
+  /// The chosen reason, in the confirmation of a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Reason: {reason}'**
+  String tasteReportReason(String reason);
+
+  /// After a report: what happens next.
+  ///
+  /// In en, this message translates to:
+  /// **'We look at your report.'**
+  String get tasteReportSentNext;
+
+  /// After a report: how to unblock.
+  ///
+  /// In en, this message translates to:
+  /// **'To unblock, open You > Settings > Blocked people.'**
+  String get tasteReportSentUnblock;
+
+  /// After a report.
+  ///
+  /// In en, this message translates to:
+  /// **'In danger? Call your local emergency number.'**
+  String get tasteReportSentDanger;
+
+  /// The own profile in one line, in the Memes settings.
+  ///
+  /// In en, this message translates to:
+  /// **'{nickname}, {city}'**
+  String tasteProfileSummary(String nickname, String city);
+
+  /// Under the row that leaves Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Hides you at once. This can\'t be undone.'**
+  String get tasteLeaveHelp;
 
   /// Title of the device appearance choice page.
   ///
