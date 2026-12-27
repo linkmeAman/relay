@@ -224,9 +224,18 @@ impl BlockedPeopleReader<PgTx> for PgConversationRepository {
         let limit = i64::try_from(limit).map_err(|_| StorageError)?;
         let rows = sqlx::query!(
             r#"
-            SELECT s.to_user, u.handle, s.created_at
+            SELECT s.to_user, CASE WHEN visibility.name_hidden THEN '' ELSE u.handle END AS "handle!",
+                   s.created_at, visibility.name_hidden AS "name_hidden!"
             FROM contact_stops s
             JOIN users u ON u.id = s.to_user
+            CROSS JOIN LATERAL (
+                SELECT NOT EXISTS (
+                    SELECT 1 FROM conversations c
+                    WHERE c.kind = 'direct' AND c.direct_key =
+                        LEAST(s.from_user, s.to_user)::text || ':' ||
+                        GREATEST(s.from_user, s.to_user)::text
+                ) AS name_hidden
+            ) visibility
             WHERE s.from_user = $1
               AND s.reason = 'block'
               AND u.deleted_at IS NULL
@@ -251,6 +260,7 @@ impl BlockedPeopleReader<PgTx> for PgConversationRepository {
             .map(|row| BlockedPerson {
                 user_id: UserId(row.to_user),
                 handle: row.handle,
+                name_hidden: row.name_hidden,
                 created_at: row.created_at,
             })
             .collect())

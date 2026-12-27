@@ -10,19 +10,25 @@ final contactsRepositoryProvider = Provider<ContactsRepository>(
 
 /// One person currently blocked by the signed-in account (ADR-063).
 class BlockedPerson {
-  const BlockedPerson({required this.userId, required this.handle});
+  const BlockedPerson({
+    required this.userId,
+    required this.handle,
+    this.nameHidden = false,
+  });
 
   final String userId;
   final String handle;
+  final bool nameHidden;
 
   @override
   bool operator ==(Object other) =>
       other is BlockedPerson &&
       other.userId == userId &&
-      other.handle == handle;
+      other.handle == handle &&
+      other.nameHidden == nameHidden;
 
   @override
-  int get hashCode => Object.hash(userId, handle);
+  int get hashCode => Object.hash(userId, handle, nameHidden);
 }
 
 /// One page of blocked people from `GET /v1/contacts/blocked` (ADR-063).

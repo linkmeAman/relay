@@ -156,6 +156,10 @@ pub async fn run() -> anyhow::Result<()> {
     let matching = MatchingAccess::from_env(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     })?;
+    let contact_stops_enabled = crate::config::contact_stops_enabled(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })?;
+    crate::config::validate_matching_contact_stops(matching.enabled(), contact_stops_enabled)?;
     let deletion_enabled = crate::config::deletion_enabled(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     })?;
@@ -184,8 +188,6 @@ pub async fn run() -> anyhow::Result<()> {
         auth_config.public_base_url,
     );
     let auth = Arc::new(auth);
-    let contact_stops_enabled =
-        crate::config::contact_stops_enabled(|name| std::env::var(name).ok())?;
     if contact_stops_enabled {
         tracing::info!("contact stops enabled");
     }

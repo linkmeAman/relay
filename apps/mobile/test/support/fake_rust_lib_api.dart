@@ -50,6 +50,7 @@ class FakeRustLibApi implements RustLibApi {
   })?
   onChatSetBlocked;
   Future<BlockedPeoplePage> Function({String? cursor})? onChatBlockedPeople;
+  Future<BlockedPeoplePageV2> Function({String? cursor})? onChatBlockedPeopleV2;
   Future<OpenedDraft> Function({required String conversationId})? onDraftOpen;
   Future<DraftSaveResult> Function({
     required String conversationId,
@@ -165,6 +166,11 @@ class FakeRustLibApi implements RustLibApi {
   @override
   Future<BlockedPeoplePage> crateApiChatChatBlockedPeople({String? cursor}) =>
       onChatBlockedPeople!(cursor: cursor);
+
+  @override
+  Future<BlockedPeoplePageV2> crateApiChatChatBlockedPeopleV2({
+    String? cursor,
+  }) => onChatBlockedPeopleV2!(cursor: cursor);
 
   @override
   Future<OpenedDraft> crateApiDraftDraftOpen({

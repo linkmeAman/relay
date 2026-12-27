@@ -11,7 +11,7 @@ abstract class ContactsBridgeApi {
     required bool blocked,
   });
 
-  Future<bridge_chat.BlockedPeoplePage> blockedPeople({String? cursor});
+  Future<bridge_chat.BlockedPeoplePageV2> blockedPeople({String? cursor});
 }
 
 /// Default [ContactsBridgeApi] over the generated `flutter_rust_bridge`
@@ -33,7 +33,7 @@ class FrbContactsBridgeApi implements ContactsBridgeApi {
   }
 
   @override
-  Future<bridge_chat.BlockedPeoplePage> blockedPeople({String? cursor}) {
-    return bridge_chat.chatBlockedPeople(cursor: cursor);
+  Future<bridge_chat.BlockedPeoplePageV2> blockedPeople({String? cursor}) {
+    return bridge_chat.chatBlockedPeopleV2(cursor: cursor);
   }
 }

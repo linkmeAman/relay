@@ -124,7 +124,7 @@ async fn empty_list_scope_filtering_chatless_and_no_pii_logs() {
         body,
         json!({
             "people": [
-                { "user_id": peer_chatless.to_string(), "handle": "peer_chatless" },
+                { "user_id": peer_chatless.to_string(), "handle": "", "name_hidden": true },
                 { "user_id": peer_chat.to_string(), "handle": "peer_chat" }
             ]
         })

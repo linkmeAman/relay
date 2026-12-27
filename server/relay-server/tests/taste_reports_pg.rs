@@ -565,6 +565,19 @@ async fn report_creates_stop_event_wake_across_open_closed_and_matched_introduct
     assert_eq!(world.stop_count(alice, bob).await, 1);
     assert_eq!(world.stop_count(bob, alice).await, 0);
     assert!(world.contact_changed_events(alice).await.is_empty());
+    let hidden = world.stops.blocked_people(alice.0, 50, None).await.unwrap();
+    assert_eq!(hidden.people.len(), 1);
+    assert_eq!(hidden.people[0].user_id, bob.0);
+    assert!(hidden.people[0].name_hidden);
+    assert!(hidden.people[0].handle.is_empty());
+    sqlx::query("DELETE FROM taste_reports WHERE reporter = $1")
+        .bind(alice.0.0)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let hidden = world.stops.blocked_people(alice.0, 50, None).await.unwrap();
+    assert!(hidden.people[0].name_hidden);
+    assert!(hidden.people[0].handle.is_empty());
     let chats = ConversationsService::new(
         PgUnitOfWork::new(world.pool.clone()),
         PgConversationRepository,
@@ -581,6 +594,60 @@ async fn report_creates_stop_event_wake_across_open_closed_and_matched_introduct
         Err(ConversationsError::NotFound)
     );
 
+    assert!(world.stops.remove(alice.0, bob.0, Block).await.unwrap());
+    assert!(
+        world
+            .stops
+            .blocked_people(alice.0, 50, None)
+            .await
+            .unwrap()
+            .people
+            .is_empty()
+    );
+    assert!(world.stops.create(alice.0, bob.0, Block).await.unwrap());
+    let hidden = world.stops.blocked_people(alice.0, 50, None).await.unwrap();
+    assert_eq!(hidden.people.len(), 1);
+    assert_eq!(hidden.people[0].user_id, bob.0);
+    assert!(hidden.people[0].name_hidden);
+    assert!(hidden.people[0].handle.is_empty());
+
+    assert!(world.stops.remove(alice.0, bob.0, Block).await.unwrap());
+    sqlx::query("INSERT INTO contact_stops (from_user, to_user, reason) VALUES ($1, $2, 'block')")
+        .bind(alice.0.0)
+        .bind(bob.0.0)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let hidden = world.stops.blocked_people(alice.0, 50, None).await.unwrap();
+    assert_eq!(hidden.people.len(), 1);
+    assert!(hidden.people[0].name_hidden);
+    assert!(hidden.people[0].handle.is_empty());
+
+    // A direct conversation appearing later changes the visibility of the existing block.
+    let mut tx = world.pool.begin().await.unwrap();
+    let key = relay_server::modules::conversations::DirectKey::new(alice.0, bob.0).unwrap();
+    let mut ordered = [alice.0, bob.0];
+    ordered.sort_unstable_by_key(|user| user.0);
+    PgConversationRepository
+        .create_direct(
+            &mut tx,
+            ConversationId(Uuid::now_v7()),
+            &key,
+            ordered[0],
+            ordered[1],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let visible = world.stops.blocked_people(alice.0, 50, None).await.unwrap();
+    assert!(!visible.people[0].name_hidden);
+    let handle: String = sqlx::query_scalar("SELECT handle FROM users WHERE id = $1")
+        .bind(bob.0.0)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(visible.people[0].handle, handle);
+
     // 2. Closed introduction with an existing chat: freezes true positions and wakes only reporter.
     let chat = world.chat(carol, dave).await;
     let (closed_intro, _, _) = world.introduction(carol, dave, true).await;
@@ -591,6 +658,16 @@ async fn report_creates_stop_event_wake_across_open_closed_and_matched_introduct
         .report(carol.0, closed_intro, ReportReason::Threat)
         .await
         .unwrap();
+    let visible = world.stops.blocked_people(carol.0, 50, None).await.unwrap();
+    assert_eq!(visible.people.len(), 1);
+    assert_eq!(visible.people[0].user_id, dave.0);
+    assert!(!visible.people[0].name_hidden);
+    let handle: String = sqlx::query_scalar("SELECT handle FROM users WHERE id = $1")
+        .bind(dave.0.0)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(visible.people[0].handle, handle);
     let frozen: (Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT frozen_delivered_sequence, frozen_read_sequence FROM contact_stops
          WHERE from_user = $1 AND to_user = $2 AND reason = 'block'",

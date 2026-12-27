@@ -34,7 +34,7 @@ class _Engine extends FakeRustLibApi {
   /// When set, a contact call waits for it before it answers.
   Completer<void>? gate;
 
-  bridge_chat.BlockedPeoplePage page = const bridge_chat.BlockedPeoplePage(
+  bridge_chat.BlockedPeoplePageV2 page = const bridge_chat.BlockedPeoplePageV2(
     people: [],
   );
   bridge_chat.ChatContactState? contactState;
@@ -62,7 +62,7 @@ class _Engine extends FakeRustLibApi {
   }) => _answer('blocked=$blocked $userId $conversationId');
 
   @override
-  Future<bridge_chat.BlockedPeoplePage> crateApiChatChatBlockedPeople({
+  Future<bridge_chat.BlockedPeoplePageV2> crateApiChatChatBlockedPeopleV2({
     String? cursor,
   }) async {
     await _answer('list $cursor');
@@ -164,10 +164,18 @@ void main() {
   );
 
   test('the list passes its cursor and maps a page', () async {
-    engine.page = const bridge_chat.BlockedPeoplePage(
+    engine.page = const bridge_chat.BlockedPeoplePageV2(
       people: [
-        bridge_chat.BlockedPersonRow(userId: 'u-2', handle: 'alice'),
-        bridge_chat.BlockedPersonRow(userId: 'u-3', handle: 'bob'),
+        bridge_chat.BlockedPersonRowV2(
+          userId: 'u-2',
+          handle: 'alice',
+          nameHidden: false,
+        ),
+        bridge_chat.BlockedPersonRowV2(
+          userId: 'u-3',
+          handle: 'bob',
+          nameHidden: false,
+        ),
       ],
       nextCursor: 'p2',
     );
@@ -178,7 +186,7 @@ void main() {
     ]);
     expect(first.nextCursor, 'p2');
 
-    engine.page = const bridge_chat.BlockedPeoplePage(people: []);
+    engine.page = const bridge_chat.BlockedPeoplePageV2(people: []);
     final last = await contacts.blockedPeople(cursor: 'p2');
     expect(last.people, isEmpty);
     expect(last.nextCursor, isNull);

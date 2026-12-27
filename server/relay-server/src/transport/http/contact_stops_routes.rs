@@ -158,6 +158,7 @@ async fn blocked_people<C: ContactStopsApi>(
             .map(|person| BlockedPerson {
                 user_id: person.user_id,
                 handle: person.handle,
+                name_hidden: person.name_hidden,
             })
             .collect(),
         next_cursor: rows.next_cursor.map(BlockedPersonCursor::encode),

@@ -63,16 +63,28 @@ class _BlockedPeopleScreenState extends ConsumerState<BlockedPeopleScreen> {
   }
 
   Future<void> _unblock(BlockedPersonItem person) async {
+    final l10n = AppLocalizations.of(context);
     final result = await ref
         .read(blockedPeopleControllerProvider.notifier)
         .unblock(person.userId);
     if (!mounted || result == null) return;
-    final l10n = AppLocalizations.of(context);
     if (result is UnblockFailed) RelayHaptics.error();
     RelaySnackbar.show(
       context,
       message: switch (result) {
-        Unblocked() => l10n.blockedPeopleUnblocked(person.handle),
+        Unblocked() =>
+          person.nameHidden
+              ? l10n.blockedPeopleHiddenUnblocked
+              : l10n.blockedPeopleUnblocked(person.handle),
+        UnblockFailed(:final failure)
+            when person.nameHidden &&
+                failure.code != RelayErrorCode.rateLimited &&
+                failure.code != RelayErrorCode.unauthorized &&
+                failure.code != RelayErrorCode.tokenReused &&
+                failure.code != RelayErrorCode.notSignedIn &&
+                failure.code != RelayErrorCode.network &&
+                failure.code != RelayErrorCode.storage =>
+          l10n.blockedPeopleHiddenUnblockFailed,
         UnblockFailed(:final failure) => contactFailureText(
           l10n,
           failure,
@@ -218,6 +230,7 @@ class _BlockedPeopleList extends StatelessWidget {
           final row = _BlockedPersonRow(
             key: ValueKey(person.userId),
             handle: person.handle,
+            nameHidden: person.nameHidden,
             first: index == 0,
             last: index == people.length - 1,
             unblocking: unblockingIds.contains(person.userId),
@@ -255,6 +268,7 @@ class _BlockedPersonRow extends StatelessWidget {
   const _BlockedPersonRow({
     super.key,
     required this.handle,
+    required this.nameHidden,
     required this.first,
     required this.last,
     required this.unblocking,
@@ -262,6 +276,7 @@ class _BlockedPersonRow extends StatelessWidget {
   });
 
   final String handle;
+  final bool nameHidden;
 
   /// Where the card ends; it is built row by row, so each draws its corners.
   final bool first;
@@ -280,7 +295,8 @@ class _BlockedPersonRow extends StatelessWidget {
     );
     final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
     final row = RelaySettingsRow(
-      title: '@$handle',
+      title: nameHidden ? l10n.blockedPeopleHiddenName : '@$handle',
+      icon: nameHidden ? Icons.person_outline_rounded : null,
       trailing: stacked ? null : button,
     );
     final content = !stacked

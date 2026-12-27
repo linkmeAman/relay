@@ -560,11 +560,15 @@ void main() {
           conversationId,
           required blocked,
         }) async => calls.add('$blocked $userId $conversationId'))
-        ..onChatBlockedPeople = ({cursor}) async {
+        ..onChatBlockedPeopleV2 = ({cursor}) async {
           calls.add('list $cursor');
-          return const bridge_chat.BlockedPeoplePage(
+          return const bridge_chat.BlockedPeoplePageV2(
             people: [
-              bridge_chat.BlockedPersonRow(userId: 'u-2', handle: 'alice'),
+              bridge_chat.BlockedPersonRowV2(
+                userId: 'u-2',
+                handle: 'alice',
+                nameHidden: false,
+              ),
             ],
           );
         };

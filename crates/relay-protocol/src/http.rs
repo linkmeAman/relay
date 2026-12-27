@@ -489,8 +489,11 @@ pub struct ConversationListResponse {
 pub struct BlockedPerson {
     /// Blocked account UUID.
     pub user_id: UserId,
-    /// Blocked account handle.
+    /// Blocked account handle, empty when the name is hidden.
     pub handle: String,
+    /// Whether the name is hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_hidden: bool,
 }
 
 /// Response body for `GET /v1/contacts/blocked`.
@@ -1040,6 +1043,36 @@ mod tests {
         round_trip::<BlockedPeopleResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/blocked_people_response_with_cursor.json"
         ));
+    }
+
+    #[test]
+    fn blocked_person_defaults_to_visible_for_old_answers() {
+        let person: super::BlockedPerson = serde_json::from_value(json!({
+            "user_id": "019b0000-0000-7000-8000-000000000010", "handle": "alice"
+        }))
+        .unwrap();
+        assert!(!person.name_hidden);
+    }
+
+    #[test]
+    fn legacy_blocked_person_ignores_name_hidden() {
+        #[derive(Deserialize)]
+        struct LegacyBlockedPerson {
+            user_id: UserId,
+            handle: String,
+        }
+
+        let person: LegacyBlockedPerson = serde_json::from_value(json!({
+            "user_id": "019b0000-0000-7000-8000-000000000010",
+            "handle": "",
+            "name_hidden": true
+        }))
+        .unwrap();
+        assert_eq!(
+            person.user_id.to_string(),
+            "019b0000-0000-7000-8000-000000000010"
+        );
+        assert!(person.handle.is_empty());
     }
 
     #[test]

@@ -930,6 +930,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get blockedPeopleLoadingMore => 'Loading more';
 
   @override
+  String get blockedPeopleHiddenName => 'Somebody from Memes';
+
+  @override
+  String get blockedPeopleHiddenUnblocked => 'Unblocked somebody from Memes.';
+
+  @override
+  String get blockedPeopleHiddenUnblockFailed =>
+      'Couldn\'t unblock somebody from Memes. Try again.';
+
+  @override
   String blockedPeopleUnblocked(String handle) {
     return 'Unblocked @$handle.';
   }
