@@ -172,6 +172,11 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - **API:** `RelaySection({String? title, required List<Widget> children})`
 - An optional titleSmall header in `onSurfaceVariant` with `lg` padding, then a `surfaceContainerLow` card (radius `lg`, `cardBorder` edge) containing the children. The children are separated by `outlineVariant` dividers inset by `lg`.
 
+### RelayCardSlice (New)
+- **API:** `RelayCardSlice({required int index, required int length, required Widget child})`
+- One row's part of a card with the look of `RelaySection`, for lists built row by row: chats, blocked people, and the found person on New chat (a card of one). `surfaceContainerLow`; every slice draws the `cardBorder` side edges, the first and the last also the top and bottom edge with `lg` corners. All but the first start with an `outlineVariant` divider inset by `lg`.
+- **Goldens:** `card_slices` (one, two and three rows).
+
 ### RelaySettingsRow (New; replaces RelayListTile for non-chat rows)
 - **API:** `RelaySettingsRow({required String title, String? subtitle, IconData? icon, Widget? trailing, VoidCallback? onTap, bool destructive = false, bool chevron = false})`
 - At least 56 dp tall (72 with a subtitle). The leading icon stands on the `iconTile` pair; a destructive row keeps the tile and has icon and title in `error`, with a clear verb (ADR-073). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget (a value text, colour dots) or `chevron_right_rounded`.
@@ -212,9 +217,11 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
       - `draft`: "Draft:" in `secondary` at weight 600, then the unsent text. Two texts, each with its own reading direction. Only the unsent text is cut, also at 200 % text; the word is cut only if it has no room even alone. No status icon.
   - Right column, top-aligned: the time (labelMedium tabular).
   - Below the time: a `RelayBadge` when `unreadCount > 0`.
+  - **Large text:** from 130 % text, or when the time would take half of the room beside the avatar, time and badge stand on one line below the preview (time at the start, badge at the end). The title and the app's own words in the preview ("Message deleted", "No messages yet", "Tap to start chatting") then wrap instead of being cut; a message or draft stays on one line.
+  - **Right-to-left:** the row mirrors, the name does not: the `@` stays in front and a cut is at the end of the name. The screens pass the name through `shownName`.
 - **Unread:** the title and preview switch to `onSurface` at weight 600, and the time turns `primary`. Paired with the badge, so it is not color alone.
 - **Semantics:** one merged node with `semanticsLabel` (built by the screen from ARB plurals), plus button semantics.
-- **Goldens:** `chat_row` (read), `chat_row_unread`, `chat_row_self_pending`, `chat_row_failed`, `chat_row_draft`, `chat_row_parked`.
+- **Goldens:** `chat_row` (read), `chat_row_unread`, `chat_row_self_pending`, `chat_row_failed`, `chat_row_draft`, `chat_row_parked`, `chat_row_long_unread`.
 
 ### RelayMessageBubble (Upd)
 - **Added params:** `RelayBubblePosition position = single` (`single | first | middle | last`), `VoidCallback? onLongPress`. Removed: the internal "Tap to retry" row moves into a status line (see below). `retryLabel` stays as the text of that line.
@@ -225,15 +232,16 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - **Colors:**
   - Outgoing uses the calm `bubbleOutgoing` tone of the chosen look (ADR-073).
   - Incoming uses `bubbleIncoming`.
-  - Failed outgoing uses `bubbleFailed`, with a status line under the text: `error_rounded` + "Not sent · Tap for options".
-- **Shape:** the baton corners from `design/10` §5, chosen by `position` and direction.
+  - Failed outgoing uses `bubbleFailed` with a 1 dp `error` border and a status line under the text: `error_rounded` + "Not sent · Tap for options".
+- **Shape:** the baton corners from `design/10` §5, chosen by `position` and direction. The small corner is on the sender's side in both reading directions.
 - **Parked:** italic "Message deleted" with `block_rounded`, `onSurfaceVariant`, no status icon.
 - **Spacing:** `xs` (4) between bubbles in a group and `md` (12) between groups. Only the UID-004 scale is allowed; there are no 2 dp gaps.
 - **Semantics:** see `design/10` §12. Exclude the inner icons from semantics.
 - **Goldens:**
   - `bubbles`: incoming single, outgoing sent, outgoing pending, outgoing failed, parked.
   - `bubble_group`: first, middle and last for both directions.
-  - Both at 200% text.
+  - `bubble_long_failed`: a long failed message with a link and an emoji.
+  - All at 200% text.
 
 ### RelayDateChip (New; replaces RelayDateSeparator, which becomes a deprecated alias)
 - **API:** `RelayDateChip({required String label})`
@@ -241,7 +249,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 
 ### RelayUnreadDivider (New)
 - **API:** `RelayUnreadDivider({required String label})` ("New messages")
-- A 1 dp `primary` line with the label chip (primaryContainer) in the middle. Shown above the first unread message when a chat opens.
+- A 1 dp `outlineVariant` line across the column with the label in the middle: labelSmall in `onSurfaceVariant` on `surface`, without a chip. Shown above the first unread message when a chat opens.
 
 ## 6. Brand (`core/ui/brand/`)
 

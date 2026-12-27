@@ -162,7 +162,7 @@ void main() {
   ) async {
     usePhone(tester, size: const Size(320, 800));
     const labels = ['Sort memes', 'We look', 'You meet'];
-    for (final scale in [1.0, 1.3, 2.0]) {
+    for (final scale in [1.0, 1.2999999, 1.3, 2.0]) {
       await tester.pumpWidget(
         harness(
           textScaler: TextScaler.linear(scale),
@@ -195,10 +195,7 @@ void main() {
       }
       final first = tester.getTopLeft(find.text(labels.first));
       final second = tester.getTopLeft(find.text(labels[1]));
-      expect(
-        scale >= 1.3 ? second.dy > first.dy : second.dy == first.dy,
-        isTrue,
-      );
+      expect(scale > 1 ? second.dy > first.dy : second.dy == first.dy, isTrue);
       final circles = find.descendant(
         of: find.byType(RelayJourney),
         matching: find.byWidgetPredicate(

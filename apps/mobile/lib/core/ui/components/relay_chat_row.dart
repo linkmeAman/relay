@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' show Bidi;
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../tokens/relay_layout.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import 'relay_avatar.dart';
@@ -25,6 +26,10 @@ TextDirection? _directionOf(String text) {
 
 /// One chat in the chats list (`design/11` §5): a 56 dp avatar, the title and
 /// a one-line preview, the time and an unread badge.
+///
+/// From 130% text, or when the time would take half of the room beside the
+/// avatar, time and badge get their own line below the preview. The title and
+/// the app's own words in the preview then wrap instead of being cut (UID-011).
 ///
 /// Unread rows switch the title and preview to `onSurface` at weight 600 and
 /// the time to `primary`, always together with the badge, so unread is never
@@ -89,55 +94,87 @@ class RelayChatRow extends StatelessWidget {
               horizontal: RelaySpacing.lg,
               vertical: RelaySpacing.md,
             ),
-            child: Row(
-              children: [
-                RelayAvatar(
-                  handle: peerDeleted ? null : handle,
-                  size: RelayAvatarSize.xl,
-                ),
-                const SizedBox(width: RelaySpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: RelaySpacing.xs),
-                      _preview(context, l10n, previewStyle),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: RelaySpacing.sm),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (time != null)
-                      Text(
-                        time,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: unread
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    if (unread) ...[
-                      const SizedBox(height: RelaySpacing.xs),
-                      RelayBadge(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final timeStyle = theme.textTheme.labelMedium?.copyWith(
+                  color: unread ? scheme.primary : scheme.onSurfaceVariant,
+                );
+                final room =
+                    box.maxWidth - RelayAvatarSize.xl - RelaySpacing.md;
+                final stacked =
+                    MediaQuery.textScalerOf(context).scale(1) >=
+                        RelayLayout.stackTextScale ||
+                    time != null &&
+                        _widthOf(context, time, timeStyle) + RelaySpacing.sm >
+                            room / 2;
+                final timeText = time == null
+                    ? null
+                    : Text(time, style: timeStyle);
+                final badge = unread
+                    ? RelayBadge(
                         count: unreadCount,
                         semanticsLabel: RelayBadge.textOf(unreadCount),
+                      )
+                    : null;
+                return Row(
+                  children: [
+                    RelayAvatar(
+                      handle: peerDeleted ? null : handle,
+                      size: RelayAvatarSize.xl,
+                    ),
+                    const SizedBox(width: RelaySpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            title,
+                            // A cut belongs at the end of the name.
+                            textDirection: stacked ? null : _directionOf(title),
+                            maxLines: stacked ? null : 1,
+                            overflow: stacked ? null : TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: RelaySpacing.xs),
+                          _preview(context, l10n, previewStyle, wrap: stacked),
+                          if (stacked &&
+                              (timeText != null || badge != null)) ...[
+                            const SizedBox(height: RelaySpacing.xs),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: timeText ?? const SizedBox.shrink(),
+                                ),
+                                if (badge != null) ...[
+                                  const SizedBox(width: RelaySpacing.sm),
+                                  badge,
+                                ],
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (!stacked) ...[
+                      const SizedBox(width: RelaySpacing.sm),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ?timeText,
+                          if (badge != null) ...[
+                            const SizedBox(height: RelaySpacing.xs),
+                            badge,
+                          ],
+                        ],
                       ),
                     ],
                   ],
-                ),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -145,11 +182,23 @@ class RelayChatRow extends StatelessWidget {
     );
   }
 
+  static double _widthOf(BuildContext context, String text, TextStyle? style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
   Widget _preview(
     BuildContext context,
     AppLocalizations l10n,
-    TextStyle? style,
-  ) {
+    TextStyle? style, {
+    required bool wrap,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final preview = this.preview ?? '';
     Widget line(
@@ -157,12 +206,13 @@ class RelayChatRow extends StatelessWidget {
       TextStyle? override,
       Widget? lead,
       TextDirection? direction,
+      bool wrap = false,
     }) {
       final label = Text(
         text,
         textDirection: direction,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+        maxLines: wrap ? null : 1,
+        overflow: wrap ? null : TextOverflow.ellipsis,
         style: override ?? style,
       );
       if (lead == null) return label;
@@ -180,6 +230,7 @@ class RelayChatRow extends StatelessWidget {
         return line(
           l10n.uiMessageRemoved,
           override: style?.copyWith(fontStyle: FontStyle.italic),
+          wrap: wrap,
         );
       case RelayPreviewKind.failed:
         return line(
@@ -234,8 +285,9 @@ class RelayChatRow extends StatelessWidget {
           ),
         );
       case RelayPreviewKind.peer:
-      case RelayPreviewKind.none:
         return line(preview);
+      case RelayPreviewKind.none:
+        return line(preview, wrap: wrap);
     }
   }
 }

@@ -696,6 +696,12 @@ abstract class AppLocalizations {
   /// **'friend_username'**
   String get newChatSearchHint;
 
+  /// Label for the signed-in username on New chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Your username'**
+  String get newChatYourUsername;
+
   /// Helper under the empty New chat field (design/14 §2).
   ///
   /// In en, this message translates to:

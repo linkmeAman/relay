@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_card_slice.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/presentation/screens/blocked_people_screen.dart';
 
@@ -86,6 +87,21 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Somebody from Memes'), findsOneWidget);
+  });
+
+  testWidgets('the rows make one card, like the chats', (tester) async {
+    await _pump(tester, _twoPages());
+    List<(int, int)> slices() => [
+      for (final slice in tester.widgetList<RelayCardSlice>(
+        find.byType(RelayCardSlice),
+      ))
+        (slice.index, slice.length),
+    ];
+    // "Load more" stands below the card, not in it.
+    expect(slices(), [(0, 1)]);
+    await tester.tap(find.text('Load more'));
+    await tester.pumpAndSettle();
+    expect(slices(), [(0, 2), (1, 2)]);
   });
 
   testWidgets('loading, then nobody', (tester) async {
@@ -270,6 +286,30 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a long name stays above Unblock at 320 dp and 200% text', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final handle = 'm' * 32;
+    await _pump(
+      tester,
+      _with({
+        null: BlockedPeoplePage(
+          people: [BlockedPerson(userId: 'u-long', handle: handle)],
+        ),
+      }),
+      textScaler: doubleTextScaler,
+    );
+    expect(
+      tester.getBottomLeft(find.text('@$handle')).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.text('Unblock')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('every state fits at 200% text on a small phone', (tester) async {
     tester.view
       ..physicalSize = const Size(360, 640)
@@ -282,9 +322,9 @@ void main() {
     await _pump(tester, contacts, textScaler: doubleTextScaler);
     expect(tester.takeException(), isNull);
     contacts.readFailure = _network;
-    await tester.tap(find.text('Load more'));
+    // Near its end the list loads more by itself; here that fails.
+    await tester.scrollUntilVisible(find.text(_networkText), 100);
     await tester.pumpAndSettle();
-    expect(find.text(_networkText), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

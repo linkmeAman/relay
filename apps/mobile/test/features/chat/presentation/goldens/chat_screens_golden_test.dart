@@ -12,13 +12,25 @@ import '../../../../support/screen_goldens.dart';
 /// options, and its info page (UID-040).
 void main() {
   screenGoldens({
-    'chats': const ScreenScene(chat: _chats),
+    'chats': const ScreenScene(chat: _chats, views: criticalViews),
     'chats_draft': const ScreenScene(chat: _drafts, views: criticalViews),
     'chats_empty': const ScreenScene(chat: _noChats),
     'new_chat': const ScreenScene(
       location: AppRoutes.newChat,
       chat: _chats,
       arrange: _findRohan,
+      views: criticalFieldViews,
+    ),
+    'new_chat_idle': const ScreenScene(
+      location: AppRoutes.newChat,
+      chat: _chats,
+      views: [ScreenView.phone, ScreenView.smallText200],
+    ),
+    'new_chat_not_found': const ScreenScene(
+      location: AppRoutes.newChat,
+      chat: _chats,
+      arrange: _findNobody,
+      views: [ScreenView.phone, ScreenView.smallText200],
     ),
     'conversation': const ScreenScene(
       location: '/conversations/c-1',
@@ -92,8 +104,12 @@ void main() {
 Future<void> _openOptions(WidgetTester tester) =>
     tester.tap(find.byTooltip('More chat options'));
 
-Future<void> _findRohan(WidgetTester tester) async {
-  await tester.enterText(find.byType(TextField), 'rohan');
+Future<void> _findRohan(WidgetTester tester) => _find(tester, 'rohan');
+
+Future<void> _findNobody(WidgetTester tester) => _find(tester, 'nobody');
+
+Future<void> _find(WidgetTester tester, String handle) async {
+  await tester.enterText(find.byType(TextField), handle);
   // Past the pause the search waits for before it asks.
   await tester.pump(const Duration(seconds: 1));
 }

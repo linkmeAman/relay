@@ -360,6 +360,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get newChatSearchHint => 'friend_username';
 
   @override
+  String get newChatYourUsername => 'Your username';
+
+  @override
   String get newChatHelp =>
       'Relay finds people by their exact username. Ask your friend for theirs.';
 

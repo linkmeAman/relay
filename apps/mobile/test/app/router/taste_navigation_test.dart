@@ -310,6 +310,8 @@ void main() {
         list.padding,
         const EdgeInsets.only(
           top: RelaySpacing.xs,
+          left: RelaySpacing.lg,
+          right: RelaySpacing.lg,
           // The button's own height and the space around it.
           bottom: RelaySize.fab + RelaySpacing.xl,
         ),

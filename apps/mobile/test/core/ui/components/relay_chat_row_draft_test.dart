@@ -127,8 +127,8 @@ void main() {
       final text = tester.getRect(find.text(long));
       expect(text.left, word.right + 4);
       expect(
-        text.right,
-        lessThanOrEqualTo(tester.getRect(find.text('Dec 25, 2025')).left - 8),
+        text.bottom,
+        lessThanOrEqualTo(tester.getRect(find.text('Dec 25, 2025')).top - 4),
       );
     });
   }

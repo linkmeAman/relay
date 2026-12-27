@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../tokens/relay_layout.dart';
 import '../tokens/relay_semantic_colors.dart';
 import '../tokens/relay_spacing.dart';
 
@@ -30,7 +31,8 @@ class RelayJourney extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final vertical =
-            MediaQuery.textScalerOf(context).scale(1) >= 1.3 ||
+            MediaQuery.textScalerOf(context).scale(1) >=
+                RelayLayout.stackTextScale ||
             constraints.maxWidth / 3 < 88;
         final line = Padding(
           padding: const EdgeInsetsDirectional.only(start: 13),

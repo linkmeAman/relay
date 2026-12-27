@@ -13,6 +13,7 @@ import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_card_slice.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_choice.dart';
 import 'package:relay/core/ui/components/relay_code_field.dart';
@@ -749,6 +750,39 @@ final Map<String, GoldenCase> components = {
       onTap: _noop,
     ),
   ),
+  // One, two and three rows in a card.
+  'card_slices': GoldenCase(
+    () => _column([
+      for (final names in const [
+        ['asha'],
+        ['asha', 'bob'],
+        ['asha', 'bob', 'carol_w'],
+      ])
+        Column(
+          children: [
+            for (final (index, name) in names.indexed)
+              RelayCardSlice(
+                index: index,
+                length: names.length,
+                child: RelaySettingsRow(title: '@$name'),
+              ),
+          ],
+        ),
+    ]),
+  ),
+  // The longest name and date wrap instead of being cut at 200% text.
+  'chat_row_long_unread': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'wilhelmina_montgomery_waterhouse',
+      title: '@wilhelmina_montgomery_waterhouse',
+      preview: 'Are we still on for lunch?',
+      previewKind: RelayPreviewKind.peer,
+      time: 'Dec 25, 2025',
+      unreadCount: 120,
+      semanticsLabel: '@wilhelmina_montgomery_waterhouse, 120 unread',
+      onTap: _noop,
+    ),
+  ),
   'bubbles': GoldenCase(
     () => _column([
       _bubble('Are we still on for lunch?', outgoing: false),
@@ -786,6 +820,13 @@ final Map<String, GoldenCase> components = {
           status: RelayMessageStatus.delivered,
         ),
     ]),
+  ),
+  'bubble_long_failed': GoldenCase(
+    () => _bubble(
+      'A long message with a link https://example.com and emoji 👋',
+      outgoing: true,
+      status: RelayMessageStatus.failed,
+    ),
   ),
   'date_chip': GoldenCase(() => const RelayDateChip(label: 'Yesterday')),
   'unread_divider': GoldenCase(

@@ -2,12 +2,13 @@ import 'package:relay/core/ui/theme/relay_look.dart';
 
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
@@ -22,6 +23,8 @@ import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 
+import '../../../core/ui/components/harness.dart' show usePhone;
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/chat_fakes.dart';
 import '../../../support/chat_info_fakes.dart';
 import '../../../support/pump.dart';
@@ -937,15 +940,49 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('chats survive 200% text', (tester) async {
-    final repository = FakeChatRepository()
-      ..conversations = [
-        conversation(preview: 'A preview long enough to wrap', unread: 12),
-      ];
-    await pumpChats(tester, repository, textScaler: doubleTextScaler);
+  group('with the fonts of a phone', () {
+    setUpAll(loadGoldenFonts);
 
-    expect(tester.takeException(), isNull);
-    expect(find.text('@alice'), findsOneWidget);
+    testWidgets('chats survive 200% text', (tester) async {
+      usePhone(tester, size: const Size(320, 640));
+      final repository = FakeChatRepository()
+        ..conversations = [
+          conversation(preview: 'A preview long enough to wrap', unread: 12),
+          conversation(id: 'c-2', peerHandle: 'bob'),
+        ]
+        ..drafts['c-2'] = 'I will bring the tickets';
+      await pumpChats(tester, repository, textScaler: doubleTextScaler);
+
+      expect(tester.takeException(), isNull);
+      for (final text in ['@alice', '@bob', 'Draft:']) {
+        final drawn = tester.renderObject<RenderParagraph>(find.text(text));
+        expect(drawn.didExceedMaxLines, isFalse, reason: text);
+        expect(
+          drawn.size.width,
+          greaterThanOrEqualTo(drawn.getMaxIntrinsicWidth(double.infinity)),
+          reason: '$text stands on one line',
+        );
+      }
+    });
+  });
+
+  testWidgets('right to left the @ stays in front of the name', (tester) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        const Directionality(
+          textDirection: TextDirection.rtl,
+          child: ChatsScreen(),
+        ),
+        overrides: overrides(FakeChatRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('\u2066@alice\u2069'), findsOneWidget);
+    // Read out without the marks.
+    expect(
+      tester.widget<RelayChatRow>(find.byType(RelayChatRow)).semanticsLabel,
+      startsWith('@alice, '),
+    );
   });
 
   testWidgets('dismissing during clipboard copy does not pop ChatsScreen', (
