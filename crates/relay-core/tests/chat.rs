@@ -978,6 +978,7 @@ async fn open_and_list_keep_and_announce_contact_state() {
         blocked_by_me: false,
         ended_by_me: true,
         can_block: true,
+        can_report: false,
     };
     api.0.lock().unwrap().contact_state = Some(state.clone());
     service.open_direct("bob".into()).await.unwrap();

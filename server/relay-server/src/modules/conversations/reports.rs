@@ -1,7 +1,7 @@
 //! Chat report administration (ADR-072).
 use std::{fmt, future::Future};
 
-use relay_domain::UserId;
+use relay_domain::{ConversationId, UserId};
 use sqlx::types::Uuid;
 use time::OffsetDateTime;
 
@@ -24,6 +24,14 @@ impl fmt::Debug for ChatReport {
 }
 
 pub trait ChatReportsRepository<Tx: Send>: Send + Sync {
+    fn insert_report(
+        &self,
+        tx: &mut Tx,
+        reporter: UserId,
+        reported: UserId,
+        chat: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
     fn list_unhandled(
         &self,
         tx: &mut Tx,

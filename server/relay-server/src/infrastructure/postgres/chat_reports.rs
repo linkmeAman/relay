@@ -1,5 +1,5 @@
 //! Conversation-owned PostgreSQL chat report queries (ADR-072, ARC-022).
-use relay_domain::UserId;
+use relay_domain::{ConversationId, UserId};
 use sqlx::types::Uuid;
 
 use crate::{
@@ -13,6 +13,30 @@ use crate::{
 };
 
 impl ChatReportsRepository<PgTx> for PgConversationRepository {
+    async fn insert_report(
+        &self,
+        tx: &mut PgTx,
+        reporter: UserId,
+        reported: UserId,
+        chat: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> Result<(), StorageError> {
+        sqlx::query!(
+            "INSERT INTO chat_reports (id, reporter, reported, conversation_id, reason)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (reporter, conversation_id) WHERE handled_at IS NULL DO NOTHING",
+            Uuid::now_v7(),
+            reporter.0,
+            reported.0,
+            chat.0,
+            reason.as_str(),
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.report_insert"))?;
+        Ok(())
+    }
+
     async fn list_unhandled(&self, tx: &mut PgTx) -> Result<Vec<ChatReport>, StorageError> {
         let rows = sqlx::query!(
             "SELECT id, created_at, reason, reporter, reported, conversation_id FROM chat_reports

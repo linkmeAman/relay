@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO chat_reports (id, reporter, reported, conversation_id, reason)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (reporter, conversation_id) WHERE handled_at IS NULL DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8195cf1208739da8d5444e4ab75b5d29dc69fe2240a2f845ac70eab2ddaf4222"
+}

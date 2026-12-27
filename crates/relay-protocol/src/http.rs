@@ -49,6 +49,8 @@ pub mod paths {
     pub const CONVERSATION_PREFIX: &str = "/v1/conversations/";
     /// History suffix appended to a conversation path.
     pub const CONVERSATION_MESSAGES_SUFFIX: &str = "/messages";
+    /// Reports the other member of a direct conversation.
+    pub const CONVERSATION_REPORT: &str = "/v1/conversations/{id}/report";
     /// Authenticated Memes availability.
     pub const MATCHING_STATUS: &str = "/v1/matching/status";
     /// Authenticated WebSocket upgrade.
@@ -57,6 +59,11 @@ pub mod paths {
     /// Builds the history path `/v1/conversations/{id}/messages`.
     pub fn conversation_messages_path(id: ConversationId) -> String {
         format!("{CONVERSATION_PREFIX}{id}{CONVERSATION_MESSAGES_SUFFIX}")
+    }
+
+    /// Builds the report path for a conversation.
+    pub fn conversation_report_path(id: ConversationId) -> String {
+        CONVERSATION_REPORT.replace("{id}", &id.to_string())
     }
 
     /// Builds the conversation path `/v1/conversations/{id}`.
@@ -438,6 +445,16 @@ pub struct ContactState {
     pub ended_by_me: bool,
     /// New blocks are available.
     pub can_block: bool,
+    /// Reporting is available for this chat.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_report: bool,
+}
+
+/// Result of reporting a direct chat (ADR-072).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatReportResponse {
+    /// Whether the caller's block exists.
+    pub blocked: bool,
 }
 
 /// Conversation summary returned by direct-open and list endpoints (ADR-027 §6).
@@ -1105,6 +1122,26 @@ mod tests {
             .remove("deleted");
         let old: DirectConversationResponse = serde_json::from_value(value).unwrap();
         assert!(!old.conversation.peer.deleted);
+    }
+
+    #[test]
+    fn contact_report_capability_is_compatible_in_both_directions() {
+        #[derive(Deserialize)]
+        struct OldContactState {
+            blocked_by_me: bool,
+            ended_by_me: bool,
+            can_block: bool,
+        }
+        let old = json!({"blocked_by_me": false, "ended_by_me": false, "can_block": true});
+        let state: ContactState = serde_json::from_value(old.clone()).unwrap();
+        assert!(!state.can_report);
+        assert_eq!(serde_json::to_value(&state).unwrap(), old);
+        let mut new = state;
+        new.can_report = true;
+        let value = serde_json::to_value(new).unwrap();
+        let legacy: OldContactState = serde_json::from_value(value.clone()).unwrap();
+        assert!(!legacy.blocked_by_me && !legacy.ended_by_me && legacy.can_block);
+        assert_eq!(value["can_report"], true);
     }
 
     #[test]

@@ -8,9 +8,9 @@ use axum::{
         rejection::{PathRejection, QueryRejection},
     },
     http::StatusCode,
-    routing::{get, put},
+    routing::{get, post, put},
 };
-use relay_domain::UserId;
+use relay_domain::{ConversationId, UserId};
 use relay_protocol::http::{
     BLOCKED_CONTACTS_DEFAULT_LIMIT, BLOCKED_CONTACTS_MAX_LIMIT, BlockedPeopleResponse,
     BlockedPerson, paths,
@@ -22,8 +22,9 @@ use crate::infrastructure::outbox::OutboxWriter;
 use crate::modules::{
     auth::{AuthPorts, AuthenticatedCaller},
     conversations::{
-        BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ContactStopReason,
-        ContactStopRepository, ContactStopsService, ConversationRepository, ConversationsError,
+        BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ChatReportsRepository,
+        ContactStopReason, ContactStopRepository, ContactStopsService, ConversationListing,
+        ConversationRepository, ConversationsError,
     },
     sync::SyncRepository,
     uow::{EligibilityBarrier, UnitOfWork},
@@ -31,6 +32,13 @@ use crate::modules::{
 };
 
 pub trait ContactStopsApi: Send + Sync + 'static {
+    fn report_chat(
+        &self,
+        owner: UserId,
+        chat: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> impl Future<Output = Result<bool, ConversationsError>> + Send;
+
     fn change(
         &self,
         owner: UserId,
@@ -51,7 +59,9 @@ where
     U: UnitOfWork + 'static,
     U::Tx: 'static,
     R: ConversationRepository<U::Tx>
+        + ConversationListing<U::Tx>
         + ContactStopRepository<U::Tx>
+        + ChatReportsRepository<U::Tx>
         + BlockedPeopleReader<U::Tx>
         + EligibilityBarrier<U::Tx>
         + 'static,
@@ -59,6 +69,15 @@ where
     S: SyncRepository<U::Tx> + 'static,
     O: OutboxWriter<U::Tx> + 'static,
 {
+    async fn report_chat(
+        &self,
+        owner: UserId,
+        chat: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> Result<bool, ConversationsError> {
+        self.report_chat(owner, chat, reason).await
+    }
+
     async fn change(
         &self,
         owner: UserId,
@@ -92,9 +111,35 @@ pub(super) fn router<P: AuthPorts, C: ContactStopsApi>(
             put(block::<P, C>).delete(unblock::<P, C>),
         )
         .route(paths::BLOCKED_CONTACTS, get(blocked_people::<C>))
+        .route(paths::CONVERSATION_REPORT, post(report_chat::<P, C>))
         .layer(Extension(service))
         .layer(axum::middleware::from_fn(super::trace_route))
         .with_state(state)
+}
+
+async fn report_chat<P: AuthPorts, C: ContactStopsApi>(
+    State(state): State<AppState<P>>,
+    Extension(service): Extension<Arc<C>>,
+    caller: AuthenticatedCaller,
+    id: Result<Path<String>, PathRejection>,
+    body: Body,
+) -> Result<Json<relay_protocol::http::ChatReportResponse>, ApiError> {
+    state.rate_limits.check_chat_report(caller.user_id)?;
+    if !state.contact_stops_enabled {
+        return Err(ApiError::NotFound);
+    }
+    let Path(id) = id.map_err(|_| ApiError::InvalidRequest)?;
+    let chat = ConversationId(id.parse().map_err(|_| ApiError::InvalidRequest)?);
+    let bytes = to_bytes(body, 32 * 1024)
+        .await
+        .map_err(|_| ApiError::InvalidRequest)?;
+    let request: relay_protocol::taste::ReportRequest =
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidRequest)?;
+    let blocked = service
+        .report_chat(caller.user_id, chat, request.reason)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(relay_protocol::http::ChatReportResponse { blocked }))
 }
 
 #[derive(Default, Deserialize)]

@@ -110,6 +110,8 @@ pub struct HttpRateLimits {
     taste_introduction: WindowLimiter<relay_domain::UserId>,
     taste_replies: WindowLimiter<relay_domain::UserId>,
     taste_reports: WindowLimiter<relay_domain::UserId>,
+    chat_reports_hour: WindowLimiter<relay_domain::UserId>,
+    chat_reports_day: WindowLimiter<relay_domain::UserId>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -189,6 +191,16 @@ impl HttpRateLimits {
             ),
             taste_replies: WindowLimiter::new(
                 Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            chat_reports_hour: WindowLimiter::new(
+                Window::new(10, Duration::from_secs(3600)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            chat_reports_day: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(86400)),
                 MAX_TRACKED_KEYS,
                 now.clone(),
             ),
@@ -275,6 +287,12 @@ impl HttpRateLimits {
         self.taste_replies.check(user).map_err(limited)
     }
 
+    pub fn check_chat_report(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.chat_reports_hour.check(user).map_err(limited)?;
+        // shortcut: a daily refusal uses an hourly slot, upgrade when windows support atomic admission.
+        self.chat_reports_day.check(user).map_err(limited)
+    }
+
     pub fn check_taste_report(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
         self.taste_reports.check(user).map_err(limited)
     }
@@ -324,6 +342,31 @@ pub(super) mod tests {
             atomic::{AtomicU64, Ordering},
         },
     };
+
+    #[test]
+    fn chat_report_hour_refusals_do_not_count_against_day() {
+        let (limits, clock) = manual_limits();
+        let user = relay_domain::UserId(uuid::Uuid::now_v7());
+        let other = relay_domain::UserId(uuid::Uuid::now_v7());
+        for _ in 0..10 {
+            assert!(limits.check_chat_report(user).is_ok());
+        }
+        assert!(limits.check_chat_report(user).is_err());
+        assert!(limits.check_chat_report(other).is_ok());
+        clock.store(3600, Ordering::SeqCst);
+        for _ in 0..10 {
+            assert!(limits.check_chat_report(user).is_ok());
+        }
+        clock.store(7200, Ordering::SeqCst);
+        for _ in 0..10 {
+            assert!(limits.check_chat_report(user).is_ok());
+        }
+        assert!(limits.check_chat_report(user).is_err());
+        clock.store(10800, Ordering::SeqCst);
+        assert!(limits.check_chat_report(user).is_err());
+        clock.store(86400, Ordering::SeqCst);
+        assert!(limits.check_chat_report(user).is_ok());
+    }
 
     fn manual_limits() -> (HttpRateLimits, Arc<AtomicU64>) {
         let start = Instant::now();
