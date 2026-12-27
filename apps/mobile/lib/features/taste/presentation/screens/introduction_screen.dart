@@ -8,6 +8,7 @@ import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
+import '../../../../core/ui/components/relay_report_sent_page.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
@@ -21,7 +22,6 @@ import '../taste_routes.dart';
 import '../widgets/cards_button.dart';
 import '../widgets/equal_buttons.dart';
 import '../widgets/person_hero.dart';
-import '../widgets/report_sent.dart';
 import '../widgets/report_sheet.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
@@ -69,7 +69,19 @@ class IntroductionScreen extends ConsumerWidget {
                 ),
               ),
             ),
-          IntroductionReported() => ReportSentPage(topBanner: topBanner),
+          IntroductionReported() => RelayReportSentPage(
+            title: l10n.tasteIntroduction,
+            topBanner: topBanner,
+            heading: l10n.tasteReportSentTitle,
+            body: l10n.tasteReportSentBody,
+            lines: [
+              (Icons.phone_rounded, l10n.tasteReportSentDanger),
+              (Icons.schedule_rounded, l10n.tasteReportSentNext),
+              (Icons.lock_open_rounded, l10n.tasteReportSentUnblock),
+            ],
+            actionLabel: l10n.tasteBackToMemes,
+            onAction: () => context.goNamed(TasteRoutes.hubName),
+          ),
           IntroductionOpen(:final introduction, :final busy) => _Open(
             introduction,
             busy: busy,
