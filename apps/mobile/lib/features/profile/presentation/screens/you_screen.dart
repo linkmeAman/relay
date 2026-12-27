@@ -6,6 +6,8 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/theme/look_controller.dart';
+import '../../../../core/ui/theme/look_text.dart';
 import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
@@ -39,6 +41,7 @@ class YouScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final profile = ref.watch(profileControllerProvider);
+    final look = ref.watch(lookControllerProvider).look;
     final onSignOut = this.onSignOut;
     return RelayScaffold(
       title: l10n.youTitle,
@@ -80,6 +83,13 @@ class YouScreen extends ConsumerWidget {
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
+              RelaySettingsRow(
+                icon: Icons.palette_rounded,
+                title: l10n.lookTitle,
+                subtitle: lookName(l10n, look),
+                chevron: true,
+                onTap: () => context.pushNamed(AppRoutes.lookName),
+              ),
               RelaySettingsRow(
                 icon: Icons.devices_rounded,
                 title: l10n.devicesTitle,

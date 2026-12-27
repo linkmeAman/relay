@@ -24,6 +24,7 @@ import '../../features/chat/presentation/widgets/credentials_unsaved_banner.dart
 import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
 import '../../features/settings/presentation/screens/licenses_screen.dart';
+import '../../features/settings/presentation/screens/look_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
 import '../../features/settings/presentation/screens/delete_account_screen.dart';
 import '../screens/boot_screen.dart';
@@ -62,6 +63,7 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.blockedPeople,
   AppRoutes.deleteAccount,
   AppRoutes.licenses,
+  AppRoutes.look,
 };
 
 /// A chat, one conversation-ID segment, or its info page. Nothing else may
@@ -219,6 +221,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
         ),
         routes: [
+          GoRoute(
+            path: AppRoutes.lookSegment,
+            name: AppRoutes.lookName,
+            pageBuilder: (context, state) =>
+                _drillDown(state, const LookScreen()),
+          ),
           GoRoute(
             path: AppRoutes.deleteAccountSegment,
             name: AppRoutes.deleteAccountName,

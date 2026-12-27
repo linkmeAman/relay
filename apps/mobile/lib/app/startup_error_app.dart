@@ -6,6 +6,7 @@ import '../core/ui/components/relay_error_view.dart';
 import '../core/ui/theme/app_theme.dart';
 import '../core/ui/theme/relay_look.dart';
 import 'bootstrap.dart';
+import 'screens/boot_screen.dart';
 
 /// Holds the startup attempt so a failure can be retried without restarting.
 class StartupGate extends StatefulWidget {
@@ -47,12 +48,14 @@ class _StartupGateState extends State<StartupGate> {
       }
       if (snapshot.hasData) return widget.appBuilder(snapshot.requireData);
       return MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.forLook(widget.look),
         builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
           value: AppTheme.overlayFor(Theme.of(context).colorScheme),
           child: child!,
         ),
-        home: const Scaffold(body: Center(child: CircularProgressIndicator())),
+        home: const BootScreen(),
       );
     },
   );

@@ -7,8 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/app.dart';
 import 'package:relay/app/bootstrap.dart';
 import 'package:relay/app/startup_error_app.dart';
+import 'package:relay/core/ui/brand/relay_mark.dart';
+import 'package:relay/core/ui/brand/relay_splash.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/core/ui/theme/look_controller.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
@@ -58,6 +62,52 @@ void main() {
     });
   }
 
+  for (final look in RelayLook.values) {
+    testWidgets('startup splash continues the launch screen for ${look.name}', (
+      tester,
+    ) async {
+      final pending = Completer<AppServices>();
+      final colors = AppTheme.forLook(look).extension<RelaySemanticColors>()!;
+      await tester.pumpWidget(
+        StartupGate(
+          look: look,
+          bootstrap: () => pending.future,
+          appBuilder: (_) => const SizedBox.shrink(),
+        ),
+      );
+      final splash = find.byType(RelaySplash);
+      expect(splash, findsOneWidget);
+      expect(
+        tester
+            .widget<ColoredBox>(
+              find
+                  .descendant(of: splash, matching: find.byType(ColoredBox))
+                  .first,
+            )
+            .color,
+        colors.brandSplash,
+      );
+      final mark = tester.widget<RelayMark>(find.byType(RelayMark));
+      expect(mark.color, colors.brandGlyphOnSplash);
+      expect(mark.size, RelaySplash.markSize);
+      final style = tester
+          .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+            find.descendant(
+              of: splash,
+              matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+            ),
+          )
+          .value;
+      expect(style.statusBarColor, colors.brandSplash);
+      expect(style.systemNavigationBarColor, colors.brandSplash);
+      expect(style.statusBarIconBrightness, Brightness.light);
+      expect(style.systemNavigationBarIconBrightness, Brightness.light);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pump(RelaySplash.defaultStatusDelay);
+      expect(find.text('Getting things ready…'), findsOneWidget);
+    });
+  }
+
   for (final look in [RelayLook.fresh, RelayLook.sunset]) {
     for (final page in ['app', 'loading', 'error']) {
       testWidgets('$page uses ${look.name} with a dark phone', (tester) async {
@@ -67,10 +117,11 @@ void main() {
         final Widget root = switch (page) {
           'app' => ProviderScope(
             overrides: [
+              initialLookProvider.overrideWithValue(look),
               authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
               sessionStoreProvider.overrideWithValue(FakeSessionStore()),
             ],
-            child: RelayApp(look: look),
+            child: const RelayApp(),
           ),
           'loading' => StartupGate(
             look: look,

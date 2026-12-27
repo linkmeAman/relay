@@ -115,7 +115,14 @@
   - The licenses route.
   - Technical details expand and show the ids.
 
-## 4. Shared copy (add once, reuse)
+## 4. LookScreen (`/you/settings/look`, feature `settings`)
+
+- Opens from the row "Look" on the You page and on Settings; the row's subtitle names the active look.
+- Three cards, *Fresh*, *Sunset* and *Pop*, each with a small preview in that look's own colours. The chosen card has a `primary` border and a check mark; the others have the `cardBorder` edge. One column at 200% text.
+- A tap changes the whole app at once and saves the choice on this phone (ADR-073). If saving fails or takes longer than 5 s, a banner says so and offers "Try again"; the choice stays until Relay closes.
+- Until the engine is ready, the ember splash of the launch screen continues in every look.
+
+## 5. Shared copy (add once, reuse)
 
 | Key | Text |
 |---|---|

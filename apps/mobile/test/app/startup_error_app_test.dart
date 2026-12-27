@@ -6,7 +6,13 @@ import 'package:relay/app/bootstrap.dart';
 import 'package:relay/app/once_async.dart';
 import 'package:relay/app/startup_error_app.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/brand/relay_splash.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/services/secure_storage/look_store.dart';
+
+import '../services/secure_storage/session_store_test.dart'
+    show FakeKeyValueStore;
 
 import '../services/engine/engine_service_test.dart';
 import '../support/fakes.dart';
@@ -59,6 +65,33 @@ class _FailOnceStartBridge extends _OnceBridge {
 }
 
 void main() {
+  testWidgets('stored look is used on the first loading and error frames', (
+    tester,
+  ) async {
+    final storage = FakeKeyValueStore();
+    await LookStore(storage).write(RelayLook.sunset);
+    final look = await LookStore(storage).read();
+    final startup = Completer<AppServices>();
+    await tester.pumpWidget(
+      StartupGate(
+        look: look,
+        bootstrap: () => startup.future,
+        appBuilder: (_) => const SizedBox(),
+      ),
+    );
+    expect(
+      Theme.of(tester.element(find.byType(RelaySplash))).colorScheme,
+      AppTheme.forLook(RelayLook.sunset).colorScheme,
+    );
+    startup.completeError(StateError('startup'));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      Theme.of(tester.element(find.text('Try again'))).colorScheme,
+      AppTheme.forLook(RelayLook.sunset).colorScheme,
+    );
+  });
+
   testWidgets(
     'silent session stream reaches startup retry after its deadline',
     (tester) async {
@@ -77,7 +110,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(RelaySplash), findsOneWidget);
       expect(find.text('Normal app'), findsNothing);
       await tester.pump(const Duration(seconds: 10));
       await tester.pump();

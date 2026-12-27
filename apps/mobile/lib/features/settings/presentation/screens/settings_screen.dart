@@ -7,6 +7,8 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/theme/look_controller.dart';
+import '../../../../core/ui/theme/look_text.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
@@ -22,21 +24,33 @@ import '../../application/technical_details_controller.dart';
 /// Settings (`design/15` §3): the read-only server, the version, the licenses
 /// and the expandable technical ids. [serverUrl] is injected by the router
 /// because the session belongs to the auth feature (UIA-010).
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key, this.serverUrl, this.topBanner});
 
   final String? serverUrl;
   final Widget? topBanner;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final look = ref.watch(lookControllerProvider).look;
     return RelayScaffold(
       title: l10n.settingsTitle,
       topBanner: topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          RelaySection(
+            children: [
+              RelaySettingsRow(
+                icon: Icons.palette_rounded,
+                title: l10n.lookTitle,
+                subtitle: lookName(l10n, look),
+                chevron: true,
+                onTap: () => context.pushNamed(AppRoutes.lookName),
+              ),
+            ],
+          ),
           RelaySection(
             title: l10n.settingsServerSection,
             children: [
