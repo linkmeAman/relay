@@ -87,11 +87,26 @@ void main() {
     expect(
       find.text(
         "If an account uses b•••@example.com, we've sent it a "
-        '6-digit code.',
+        '6-digit code. $authCodeHelp',
       ),
       findsOneWidget,
     );
     expect(authField('Email'), findsNothing);
+    expect(find.bySemanticsLabel('Step 2 of 2'), findsOneWidget);
+  });
+
+  testWidgets('without an email it says to enter it and the code', (
+    tester,
+  ) async {
+    await _pump(tester, location: AppRoutes.resetPassword);
+
+    expect(
+      find.text(
+        "Enter your account's email and the 6-digit code. $authCodeHelp",
+      ),
+      findsOneWidget,
+    );
+    expect(authField('Email'), findsOneWidget);
   });
 
   testWidgets('the keyboard does not correct the email when asked', (

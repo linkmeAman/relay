@@ -6,16 +6,17 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
-import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
-import '../../../../core/ui/tokens/relay_size.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_field_rules.dart';
 import '../../application/forgot_password_controller.dart';
 import '../widgets/auth_failure_banner.dart';
+import '../widgets/auth_header.dart';
+import '../widgets/auth_step_bar.dart';
+import '../widgets/reset_steps.dart';
 
 /// Forgot password (`design/13` §7): the account's email, then "Send code",
 /// which always continues to Reset password (the server answers 202 whether
@@ -66,6 +67,8 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
         ? l10n.validationEmailInvalid
         : null;
     return RelayScaffold(
+      showAppBar: false,
+      topBanner: const AuthStepBar(step: 1, count: ResetSteps.count),
       bottomBar: RelayButton(
         label: l10n.actionSendCode,
         size: RelayButtonSize.large,
@@ -76,13 +79,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Center(
-            child: RelayIllustration(
-              kind: RelayIllustrationKind.inbox,
-              size: RelaySize.illustrationCompact,
-            ),
+          AuthHeader(
+            icon: Icons.key_rounded,
+            colors: RelaySemanticColors.of(context).stepNow,
+            title: l10n.forgotTitle,
+            body: l10n.forgotBody,
           ),
-          RelayStepHeader(title: l10n.forgotTitle, body: l10n.forgotBody),
           const SizedBox(height: RelaySpacing.xl),
           if (failure != null) ...[
             AuthFailureBanner(
@@ -109,6 +111,8 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
               onSubmitted: (_) => _submit(),
             ),
           ),
+          const SizedBox(height: RelaySpacing.xl),
+          const ResetSteps(),
         ],
       ),
     );

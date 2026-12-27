@@ -121,6 +121,10 @@ Finder get authCodeInput => find.descendant(
   matching: find.byType(TextField),
 );
 
+/// What to do when no code comes, on every page with a code.
+const String authCodeHelp =
+    'No code? Check your spam folder or request a new one.';
+
 /// The copy both verification screens show (ADR-051).
 const String choosePasswordNote =
     'Choose the password you will use to sign in. This replaces any password '

@@ -12,6 +12,7 @@ import '../../../../core/ui/brand/relay_wordmark.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/session_controller.dart';
 import '../widgets/server_chip.dart';
@@ -46,7 +47,6 @@ class WelcomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
     final signedOut = ref.watch(
       sessionControllerProvider.select(
         (session) => _signedOutRemotely(session.failure),
@@ -75,7 +75,7 @@ class WelcomeScreen extends ConsumerWidget {
           const SizedBox(height: RelaySpacing.sm),
           RelayButton(
             label: l10n.actionIAlreadyHaveAccount,
-            variant: RelayButtonVariant.text,
+            variant: RelayButtonVariant.outlined,
             size: RelayButtonSize.large,
             expand: true,
             onPressed: () => _open(context, ref, AppRoutes.signInName),
@@ -84,56 +84,99 @@ class WelcomeScreen extends ConsumerWidget {
           ServerChip(releaseMode: releaseMode),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (accountDeleted) ...[
-            RelayBanner(
-              message: l10n.accountDeleted,
-              kind: RelayBannerKind.success,
-            ),
-            const SizedBox(height: RelaySpacing.xl),
-          ] else if (signedOut) ...[
-            RelayBanner(
-              message: l10n.bannerDeviceSignedOut,
-              kind: RelayBannerKind.info,
-            ),
-            const SizedBox(height: RelaySpacing.xl),
-          ],
-          if (credentialsNotCleared) ...[
-            RelayBanner(
-              message: l10n.bannerCredentialsNotCleared,
-              kind: RelayBannerKind.warning,
-            ),
-            const SizedBox(height: RelaySpacing.lg),
-          ],
-          const Center(
-            child: RelayIllustration(kind: RelayIllustrationKind.handoff),
-          ),
-          const SizedBox(height: RelaySpacing.xl),
-          const Row(
-            children: [
-              RelayMark(size: _wordmarkHeight, animate: true, tight: true),
-              SizedBox(width: RelaySpacing.sm),
-              Flexible(
-                child: RelayWordmark(height: _wordmarkHeight, withMark: false),
+      // The page lays itself out, to stand in the middle of the free space.
+      scroll: false,
+      child: LayoutBuilder(
+        builder: (context, page) => SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: RelaySpacing.xl),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: RelayLayout.formWidth,
+                minHeight: page.maxHeight,
               ),
-            ],
-          ),
-          const SizedBox(height: RelaySpacing.lg),
-          Semantics(
-            header: true,
-            child: Text(l10n.welcomeTitle, style: theme.textTheme.displaySmall),
-          ),
-          const SizedBox(height: RelaySpacing.sm),
-          Text(
-            l10n.welcomeBody,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+              // Banners at the top, nothing at the bottom: the rest is centred
+              // in the space between.
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: RelaySpacing.lg),
+                      if (accountDeleted)
+                        RelayBanner(
+                          message: l10n.accountDeleted,
+                          kind: RelayBannerKind.success,
+                        )
+                      else if (signedOut)
+                        RelayBanner(
+                          message: l10n.bannerDeviceSignedOut,
+                          kind: RelayBannerKind.info,
+                        ),
+                      if (credentialsNotCleared) ...[
+                        if (accountDeleted || signedOut)
+                          const SizedBox(height: RelaySpacing.lg),
+                        RelayBanner(
+                          message: l10n.bannerCredentialsNotCleared,
+                          kind: RelayBannerKind.warning,
+                        ),
+                      ],
+                    ],
+                  ),
+                  const _Introduction(),
+                  const SizedBox(height: RelaySpacing.lg),
+                ],
+              ),
             ),
           ),
-        ],
+        ),
       ),
+    );
+  }
+}
+
+/// The drawing, the logo, the title and the sentence, all centred.
+class _Introduction extends StatelessWidget {
+  const _Introduction();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        const RelayIllustration(kind: RelayIllustrationKind.handoff),
+        const SizedBox(height: RelaySpacing.xl),
+        const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            RelayMark(size: _wordmarkHeight, animate: true, tight: true),
+            SizedBox(width: RelaySpacing.sm),
+            Flexible(
+              child: RelayWordmark(height: _wordmarkHeight, withMark: false),
+            ),
+          ],
+        ),
+        const SizedBox(height: RelaySpacing.lg),
+        Semantics(
+          header: true,
+          child: Text(
+            l10n.welcomeTitle,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.displaySmall,
+          ),
+        ),
+        const SizedBox(height: RelaySpacing.sm),
+        Text(
+          l10n.welcomeBody,
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
     );
   }
 }

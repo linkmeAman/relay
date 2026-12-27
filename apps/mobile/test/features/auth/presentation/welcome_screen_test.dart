@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/brand/relay_illustration.dart';
 import 'package:relay/core/ui/brand/relay_mark.dart';
+import 'package:relay/core/ui/brand/relay_wordmark.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
@@ -212,6 +214,38 @@ void main() {
     expect(
       tester.widget<RelayMark>(find.byType(RelayMark).first).animate,
       isTrue,
+    );
+  });
+
+  testWidgets('the drawing, the logo and the words stand centred between '
+      'equal spaces', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(392, 800);
+    addTearDown(tester.view.reset);
+    await _pump(tester);
+
+    final drawing = tester.getRect(find.byType(RelayIllustration));
+    final words = tester.getRect(find.text('Private one-to-one chats.'));
+    final word = find.descendant(
+      of: find.byType(RelayWordmark),
+      matching: find.byType(Text),
+    );
+    final logo = tester
+        .getRect(find.byType(RelayMark))
+        .expandToInclude(tester.getRect(word));
+    for (final rect in [drawing, logo, words]) {
+      expect(rect.center.dx, moreOrLessEquals(196, epsilon: 1));
+    }
+    final page = tester.getRect(
+      find.ancestor(
+        of: find.byType(RelayIllustration),
+        matching: find.byType(SingleChildScrollView),
+      ),
+    );
+    expect(
+      drawing.top - page.top,
+      moreOrLessEquals(page.bottom - words.bottom, epsilon: 1),
     );
   });
 

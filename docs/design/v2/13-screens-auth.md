@@ -30,23 +30,36 @@ Conventions for every screen file:
 - Copy: `bootLoading` "Getting things ready…"
 - Tests: renders the mark; no spinner before 1.5 s, spinner after; the guard leaves on each status.
 
+## Redraw (ADR-073)
+
+- **One arrangement for every form:** top row, feature icon, title, one or two sentences, fields, main button at the bottom.
+- **Feature icons** use existing role pairs: username `areaChats`; email, code and reset key `stepNow`; passwords `stepDone`; sign in `primary`/`onPrimary`; server, restore and update `iconTile`.
+- **Top row with progress** (`auth_step_bar.dart`): back arrow, `RelayStepProgress` and "Step 1 of 3" in words, heard once by a screen reader. It takes the place of the app bar and stays while the form scrolls. Sign-up has 3 steps, password recovery 2.
+- **Pages with a code** say in the same paragraph what to do when no code comes (`authCodeHelp` "No code? Check your spam folder or request a new one."). Order: code, resend line, Paste and Open email app (sign-up), password, the remark about the username.
+- **Server line:** `onSurfaceVariant`, 48 dp tall, quieter than the actions. "Set server" keeps the look of an action.
+- **Focus and reading order follow the visible order.** On sign in, "Verify email" and the server line therefore come before the fixed "Sign in" button. This is decided.
+- **A new failure banner is scrolled into view once** (`AuthFailureBanner`), because the button that caused it is far below. A wrong code and a taken username move the focus instead.
+- Routes, validation, account-neutral answers and what is sent to the server are unchanged.
+
+The drawings' separate code and password pages are not used: verification and reset send both together. The server line and "Verify email" stay although some drawings leave them out.
+
 ## 2. WelcomeScreen (`/welcome`)
 
 ```
 ┌──────────────────────────┐
-│                          │
+│                          │   the free space above and below the group is equal
 │     [handoff illus.]     │   RelayIllustration.handoff 160 dp (mark draws in once; static if reduced)
 │                          │
-│  relay                   │   RelayWordmark height 28, left-aligned
-│  Pass it on.             │   displaySmall
+│          relay           │   RelayWordmark height 28; logo, title and sentence are centred
+│       Pass it on.        │   displaySmall
 │  Private one-to-one      │   bodyLarge onSurfaceVariant
 │  chats that always get   │
 │  there.                  │
 │                          │
 │ [   Create account    ]  │   RelayButton primary large expand
-│ [ I already have an account ] │ RelayButton text large expand
+│ [ I already have an account ] │ RelayButton outlined large expand
 │                          │
-│   ⓢ relay.example.com ›  │   server chip (labelMedium, dns_rounded); tap → Server sheet
+│   ⓢ relay.example.com ›  │   server line (onSurfaceVariant, dns_rounded); tap → Server sheet
 └──────────────────────────┘
 ```
 
@@ -87,8 +100,8 @@ Conventions for every screen file:
 One route, one `autoDispose` controller (`signUpControllerProvider`) holding `step`, `handle`, `email`, `busy`, `failure` and `phase` (`form | code | verified`). The password lives **only** in a `TextEditingController` inside the screen's `State` (UID-034/044). It is never in the provider and never logged. Steps change with `RelaySharedAxis` (forward on Next, reverse on back).
 
 Common to steps 1–3:
-- The top bar has a back arrow (tooltip "Back") and `RelayStepProgress(step, 3)` with the semantics label "Step {n} of 3".
-- `RelayStepHeader` gives the question and helper text.
+- The top row has a back arrow (tooltip "Back"), `RelayStepProgress(step, 3)` and "Step {n} of 3" in words.
+- `AuthHeader` gives the feature icon, the question and helper text.
 - There is one field, autofocused.
 - The bottom CTA is "Next" (step 3: "Create account"), disabled until the local validation passes.
 - Validation runs **when the field loses focus or on submit**. After the first error, it re-validates live as the user types. There are no errors while typing first time.
@@ -130,18 +143,19 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 ```
 ┌──────────────────────────┐
 │ ←                        │   no progress bar
-│        [inbox illus.]    │   96 dp
+│  [✉]                     │   feature icon, stepNow
 │  Check your inbox        │   headlineLarge
-│  Enter the 6-digit code  │   bodyLarge
-│  we sent to a•••@gmail.com
+│  Enter the 6-digit code  │   bodyLarge, one paragraph with authCodeHelp
+│  we sent to a•••@gmail.com. No code? Check your …
 │                          │
 │  [ 4 ][ 8 ][ 3 ][  ][  ][  ]   RelayCodeField (completion focuses password)
-│  [Choose your password 👁]│
 │  ⚠ That code didn't match…│   error row (when any)
-│                          │
+│     Resend code in 0:42  │   text; becomes RelayButton.text "Resend code" at 0:00
 │  (Paste)  (Open email app)│  RelayButton.tonal small pair (Open email only if available)
 │                          │
-│  Resend code in 0:42     │   text; becomes RelayButton.text "Resend code" at 0:00
+│  Choose the password …   │   verifyPasswordNote
+│  [Choose your password 👁]│
+│  Your username is …      │   verifyHandleNote
 │  Wrong email? Start over │   RelayButton.text
 └──────────────────────────┘
 ```
@@ -191,19 +205,23 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 ```
 ┌──────────────────────────┐
 │ ←                        │
+│  [👋]                    │   feature icon, primary
 │  Welcome back            │   headlineLarge
 │  Sign in with your       │   bodyLarge
 │  username.               │
 │  [@ Username          ]  │
 │  [  Password       👁 ]  │
 │            Forgot password?  RelayButton.text, right-aligned
+│       Verify email       │   RelayButton.text, end of the scrolling form
+│   ⓢ relay.example.com ›  │   server line, end of the scrolling form
 │                          │
 │ [        Sign in       ] │   bottomBar primary large
-│  New here? Create account│   RelayButton.text
-│       Verify email       │   RelayButton.text
-│   ⓢ relay.example.com ›  │   server chip
+│  New here? Create account│   RelayButton.text, bottomBar
 └──────────────────────────┘
 ```
+
+- "Create account" is fixed under the main button while at least `RelayLayout.compactHeight` is free above the keyboard. On a lower page it is the first of the actions at the end of the form.
+- With the keyboard open on the password, the form scrolls until "Forgot password?" is in view, too, also under a new error row.
 
 | Element | Spec |
 |---|---|
@@ -222,7 +240,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 ## 6. VerifyEmailScreen (`/verify-email?email=`): the "verify later" path
 
 - **Title** `verifyLaterScreenTitle` "Verify your email".
-- **Body** `verifyLaterScreenBody` "Enter the email you signed up with and the 6-digit code we sent."
+- **Body** `verifyLaterScreenBody` "Enter the email you signed up with and the 6-digit code we sent.", then `authCodeHelp` in the same paragraph.
 - **Email field:** prefilled from the query.
 - **Below it:** `RelayButton.text` "Send me a code" → `resend(email)`. Starts the 60 s countdown and shows the snackbar `codeResent`.
 - **Code field:** `RelayCodeField`; completion/paste moves focus to password without submitting.
@@ -234,17 +252,19 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 
 ## 7. ForgotPasswordScreen (`/forgot-password`)
 
-- `RelayIllustration.inbox` (96).
+- **Top row:** "Step 1 of 2". Feature icon `key_rounded`.
 - **Title** `forgotTitle` "Reset your password".
 - **Body** `forgotBody` "Enter your account's email. We'll send a 6-digit code."
 - **Email field.**
+- **Steps** (`reset_steps.dart`): a card with numbered circles, the current one in `stepNow`: `authResetStepCode` "Get a code by email", `authResetStepPassword` "Enter the code and choose a new password".
 - **CTA:** `actionSendCode` "Send code" → `forgotPassword(email)` → always `pushReplacementNamed(resetPassword, {email})`. The server always returns 202.
 - **Errors:** only `network` / `internal`, mapped as above.
 
 ## 8. ResetPasswordScreen (`/reset-password?email=`)
 
+- **Top row:** "Step 2 of 2". Feature icon `lock_outline_rounded`.
 - **Title** `resetTitle` "Enter your code".
-- **Body** `resetBody` "If an account uses {maskedEmail}, we've sent it a 6-digit code."
+- **Body** `resetBody` "If an account uses {maskedEmail}, we've sent it a 6-digit code." Opened without a valid email it asks for it: `resetAskBody` "Enter your account's email and the 6-digit code." Either is followed by `authCodeHelp` in the same paragraph.
 - **Code field:** `RelayCodeField`. On completion, move focus to the password field; **no** auto-submit.
 - **New password field:** label `fieldNewPassword`, newPassword autofill, toggle, plus the `password_rule` length rule.
 - **CTA:** `actionSetPassword` "Set new password" → `resetPassword(email, code, newPassword)`.
@@ -258,7 +278,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 
 ## 9. RestoreScreen (`/restore`)
 
-- `RelayIllustration.offline`.
+- Feature icon `cloud_off_rounded`.
 - **Title** `restoreTitle` "Couldn't reach your account".
 - **Body:** the mapped failure text (network → `errorServerUnreachable(address)`).
 - **Buttons:**
@@ -268,7 +288,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 
 ## 10. UpdateRequiredScreen (`/update-required`)
 
-- `RelayIllustration.offline` and `RelayMark`.
+- Feature icon `system_update_rounded` and `RelayMark`.
 - **Title** `errorUpdateRequired` (existing key, reworded) "Update required".
 - **Body** `updateRequiredBody` "This version of Relay can't talk to the server any more. Install the latest version to keep chatting."
 - No actions, no back (`PopScope(canPop: false)`). See `design/12` §5 for wiring.

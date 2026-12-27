@@ -30,7 +30,8 @@ Future<bool> ensureServer(
 }
 
 /// The server chip on Welcome and Sign in (`design/13` §2): the saved host
-/// and port, or a warning and "Set server" when no usable server is saved.
+/// and port, quieter than the actions around it, or a warning and "Set
+/// server" when no usable server is saved.
 /// Tapping it opens the Server sheet.
 class ServerChip extends ConsumerWidget {
   const ServerChip({
@@ -67,7 +68,7 @@ class ServerChip extends ConsumerWidget {
         ),
       );
     }
-    return Center(
+    final chip = Center(
       child: RelayButton(
         label: usable && url != null
             ? l10n.welcomeServerChip(serverHostLabel(url))
@@ -78,6 +79,18 @@ class ServerChip extends ConsumerWidget {
             ? () => showServerSheet(context, releaseMode: releaseMode)
             : null,
       ),
+    );
+    // "Set server" has to be done first, so it looks like an action.
+    if (!usable) return chip;
+    final quiet = Theme.of(context).colorScheme.onSurfaceVariant;
+    return TextButtonTheme(
+      data: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: quiet,
+          iconColor: quiet,
+        ).merge(TextButtonTheme.of(context).style),
+      ),
+      child: chip,
     );
   }
 }

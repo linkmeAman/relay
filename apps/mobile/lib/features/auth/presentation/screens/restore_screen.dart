@@ -4,11 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
-import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
+import '../../../../core/ui/components/relay_feature_icon.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_step_header.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_providers.dart';
 import '../../application/session_controller.dart';
@@ -70,9 +71,11 @@ class RestoreScreen extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: RelaySpacing.xl),
-          const Center(
-            child: RelayIllustration(kind: RelayIllustrationKind.offline),
+          RelayFeatureIcon(
+            icon: Icons.cloud_off_rounded,
+            colors: RelaySemanticColors.of(context).iconTile,
           ),
+          const SizedBox(height: RelaySpacing.xl),
           Semantics(
             liveRegion: true,
             child: RelayStepHeader(
