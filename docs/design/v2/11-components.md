@@ -182,8 +182,8 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - At least 56 dp tall (72 with a subtitle). The leading icon stands on the `iconTile` pair; a destructive row keeps the tile and has icon and title in `error`, with a clear verb (ADR-073). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget (a value text, colour dots) or `chevron_right_rounded`.
 
 ### RelaySheet (New)
-- **API:** `RelaySheet.show<T>(BuildContext context, {required String title, required Widget child, bool scrollControlled = true})`
-- A modal bottom sheet in `surfaceContainerHigh` with `lg` top radius, a drag handle (32×4 dp, `outline`), the title in headlineSmall, and `xl` padding. It respects the keyboard (padding by `viewInsets`). A close button is optional.
+- **API:** `RelaySheet.show<T>(BuildContext context, {required String title, required Widget child, bool scrollControlled = true, bool draggable = true})`
+- A modal bottom sheet in `surfaceContainerHigh` with `lg` top radius, a drag handle (32×4 dp, `outline`), the title in headlineSmall, and `xl` padding. It respects the keyboard (padding by `viewInsets`). A close button is optional. A sheet that must stay open while it works is not `draggable`: it has no handle, and Back and a tap beside it can be held with `PopScope`.
 
 ### RelayDialog (New)
 - **API:** `RelayDialog.confirm(BuildContext context, {required String title, required String body, required String confirmLabel, required String cancelLabel, bool destructive = false}) → Future<bool>`

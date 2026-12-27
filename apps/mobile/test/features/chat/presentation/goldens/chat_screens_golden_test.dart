@@ -1,11 +1,15 @@
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/data/draft_models.dart';
+import 'package:relay/features/chat/domain/chat_report.dart';
 
 import '../../../../support/chat_fakes.dart';
+import '../../../../support/contact_fakes.dart';
 import '../../../../support/screen_goldens.dart';
 
 /// Whole-screen pictures of the chat list, New chat, one conversation with its
@@ -86,6 +90,52 @@ void main() {
       chat: _longName,
       views: [ScreenView.smallText200],
     ),
+    // Reporting the person: the rows, the steps and the two answers.
+    'chat_options_report': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _mayReport,
+      arrange: _openOptions,
+      views: criticalViews,
+    ),
+    'chat_info_report': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      views: criticalViews,
+    ),
+    'report_reasons': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      arrange: _chooseReason,
+      views: criticalViews,
+    ),
+    'report_explained': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      arrange: _toExplanation,
+      views: criticalViews,
+    ),
+    'report_not_confirmed': ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      arrange: _sendReport,
+      views: criticalViews,
+      overrides: () =>
+          _answers(const ChatReportNotConfirmed(ChatReportProblem.unclear)),
+    ),
+    'report_sent_blocked': ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      arrange: _sendReport,
+      views: criticalViews,
+      overrides: () => _answers(const ChatReportSent(blocked: true)),
+    ),
+    'report_sent_not_blocked': ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _mayReport,
+      arrange: _sendReport,
+      views: criticalViews,
+      overrides: () => _answers(const ChatReportSent(blocked: false)),
+    ),
     // The other person deleted their account.
     'chats_deleted': const ScreenScene(chat: _deleted),
     'conversation_deleted': const ScreenScene(
@@ -103,6 +153,44 @@ void main() {
 
 Future<void> _openOptions(WidgetTester tester) =>
     tester.tap(find.byTooltip('More chat options'));
+
+Future<void> _press(WidgetTester tester, String text) async {
+  await tester.ensureVisible(find.text(text));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(text));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _chooseReason(WidgetTester tester) async {
+  await _press(tester, 'Report this person');
+  await _press(tester, 'Insults or harassment');
+}
+
+Future<void> _toExplanation(WidgetTester tester) async {
+  await _chooseReason(tester);
+  await _press(tester, 'Continue');
+}
+
+Future<void> _sendReport(WidgetTester tester) async {
+  await _toExplanation(tester);
+  await _press(tester, 'Report and block');
+}
+
+List<Override> _answers(ChatReportResult answer) => [
+  contactsRepositoryProvider.overrideWithValue(
+    FakeContactsRepository()..reportAnswer = answer,
+  ),
+];
+
+FakeChatRepository _mayReport() => FakeChatRepository()
+  ..myHandle = 'meera'
+  ..conversations = [
+    conversation(
+      peerHandle: 'asha',
+      startedAt: sampleTime(18, 20, month: 9, day: 27),
+      contact: mayReport,
+    ),
+  ];
 
 Future<void> _findRohan(WidgetTester tester) => _find(tester, 'rohan');
 

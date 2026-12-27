@@ -1272,6 +1272,46 @@
       }
     }
   },
+  "chatReportHelp": "Tell us what is wrong. It also blocks this person.",
+  "@chatReportHelp": {
+    "description": "Under the row \"Report this person\" in the chat options and in Chat info (ADR-072)."
+  },
+  "chatReportExplain": "We get your reason and who is involved, not your messages. It also blocks this person: you can't write to each other. They are not told.",
+  "@chatReportExplain": {
+    "description": "What a report from a chat does, before it is sent (ADR-072)."
+  },
+  "chatReportUnclear": "We don't know if your report arrived. Check your connection and try again.",
+  "@chatReportUnclear": {
+    "description": "Nobody knows whether the report arrived (ADR-072)."
+  },
+  "chatReportTooMany": "You sent many reports in a short time. This one was not sent. Try again later.",
+  "@chatReportTooMany": {
+    "description": "The limit for reports was reached (ADR-072)."
+  },
+  "chatReportChatGone": "The server no longer knows this chat. Your report was not sent.",
+  "@chatReportChatGone": {
+    "description": "The server doesn't know the chat of a report any more (ADR-072)."
+  },
+  "chatReportRefused": "Your report was not sent. Try again.",
+  "@chatReportRefused": {
+    "description": "The server refused a report for another reason (ADR-072)."
+  },
+  "chatReportBlocked": "This person is blocked: you can't write to each other. They are not told.",
+  "@chatReportBlocked": {
+    "description": "After a report from a chat that also blocked the person (ADR-072)."
+  },
+  "chatReportNotBlocked": "This person is not blocked: the account no longer exists or can't be blocked. They are not told.",
+  "@chatReportNotBlocked": {
+    "description": "After a report from a chat whose person could not be blocked (ADR-072)."
+  },
+  "chatReportBack": "Back to Chats",
+  "@chatReportBack": {
+    "description": "Button on the page after a report from a chat (ADR-072)."
+  },
+  "actionClose": "Close",
+  "@actionClose": {
+    "description": "Closes a sheet that has nothing left to do."
+  },
   "navigationTab": "{label}, tab {position} of {total}",
   "@navigationTab": {
     "description": "Tab label and position.",

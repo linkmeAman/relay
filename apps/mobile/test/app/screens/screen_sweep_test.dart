@@ -25,6 +25,7 @@ import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
+import 'package:relay/features/chat/presentation/screens/report_sent_screen.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
@@ -61,6 +62,8 @@ const Map<String, String> sweepScreens = {
   'chat with a blocked person': '/conversations/c-blocked',
   'chat info of a blocked person': '/conversations/c-blocked/info',
   'chat info with Block': '/conversations/c-may-block/info',
+  'chat info with Block and Report': '/conversations/c-may-report/info',
+  'report sent': '/conversations/c-1/reported',
   'you': AppRoutes.you,
   'devices': AppRoutes.devices,
   'settings': AppRoutes.settings,
@@ -175,6 +178,11 @@ Future<GoRouter> pumpSweepScreen(
                   state.pathParameters[AppRoutes.conversationIdParam] ?? 'c-1',
             ),
           ),
+          GoRoute(
+            path: AppRoutes.reportSentSegment,
+            name: AppRoutes.reportSentName,
+            builder: (context, state) => const ReportSentScreen(blocked: true),
+          ),
         ],
       ),
       GoRoute(
@@ -241,6 +249,11 @@ Future<GoRouter> pumpSweepScreen(
                 id: 'c-may-block',
                 peerHandle: 'carol',
                 contact: mayBlock,
+              ),
+              conversation(
+                id: 'c-may-report',
+                peerHandle: 'dave',
+                contact: mayReport,
               ),
             ],
         ),
@@ -359,6 +372,7 @@ void main() {
       ('c-1', 'the chat', null),
       ('c-blocked', 'the chat with a blocked person', 'Unblock'),
       ('c-may-block', 'the chat with Block', 'Block'),
+      ('c-may-report', 'the chat with Block and Report', 'Block'),
     ]) {
       testWidgets('CI-114 $name with its options open passes the sweep in '
           '$themeName mode', (tester) async {

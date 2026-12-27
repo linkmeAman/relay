@@ -21,6 +21,7 @@ import '../../application/conversation_controller.dart';
 import '../widgets/block_actions.dart';
 import '../widgets/copy_username.dart';
 import '../widgets/peer_name.dart';
+import '../widgets/report_person.dart';
 
 /// Who a chat is with (`design/14` §3.6). It shows only what this phone holds
 /// and asks the server for nothing.
@@ -60,6 +61,9 @@ class ChatInfoScreen extends ConsumerWidget {
               onChangeBlocked: contact == null
                   ? null
                   : () => changeBlocked(context, ref, conversationId, contact),
+              onReport: ref.watch(chatCanReportProvider(conversationId))
+                  ? () => reportPerson(context, ref, conversationId)
+                  : null,
             )
           : Center(
               child: SingleChildScrollView(
@@ -96,6 +100,7 @@ class _Identity extends StatelessWidget {
     required this.busy,
     required this.onCopy,
     required this.onChangeBlocked,
+    required this.onReport,
   });
 
   final String handle;
@@ -106,9 +111,14 @@ class _Identity extends StatelessWidget {
   final VoidCallback onCopy;
   final VoidCallback? onChangeBlocked;
 
+  /// Null when the server doesn't let the caller report.
+  final VoidCallback? onReport;
+
   @override
   Widget build(BuildContext context) {
     final contact = this.contact;
+    final onReport = this.onReport;
+    final canChange = contact != null && contact.canChange;
     return Padding(
       // With the scaffold's own `lg` this is `xl` above and below.
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.sm),
@@ -166,15 +176,17 @@ class _Identity extends StatelessWidget {
                 ),
               ],
             ),
-          if (contact != null && contact.canChange) ...[
+          if (canChange || onReport != null) ...[
             const SizedBox(height: RelaySpacing.lg),
             RelaySection(
               children: [
-                ContactBlockRow(
-                  blockedByMe: contact.blockedByMe,
-                  busy: busy,
-                  onTap: onChangeBlocked,
-                ),
+                if (canChange)
+                  ContactBlockRow(
+                    blockedByMe: contact.blockedByMe,
+                    busy: busy,
+                    onTap: onChangeBlocked,
+                  ),
+                if (onReport != null) ReportPersonRow(onTap: onReport),
               ],
             ),
             const SizedBox(height: RelaySpacing.xl),

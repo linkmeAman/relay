@@ -127,6 +127,14 @@ class _Engine extends FakeRustLibApi {
           await _late(blockGate);
           if (blockError case final error?) throw error;
         };
+    onChatReport = ({required conversationId, required reason}) async {
+      _ask('report $conversationId ${reason.name}');
+      await _late(reportGate);
+      return const bridge_chat.ChatReportResult(
+        status: bridge_chat.ChatReportStatus.sent,
+        blocked: true,
+      );
+    };
     onChatOpenOutcome = () async {
       _finishReset();
       final broken = _isBroken;
@@ -175,6 +183,7 @@ class _Engine extends FakeRustLibApi {
   _Gate? logoutGate;
   _Gate? chatGate;
   _Gate? blockGate;
+  _Gate? reportGate;
 
   /// When set, the list waits for it, whoever is signed in.
   _Gate? listGate;
@@ -250,7 +259,7 @@ class _Engine extends FakeRustLibApi {
       blockedByMe: false,
       endedByMe: false,
       canBlock: true,
-      canReport: false,
+      canReport: true,
     ),
     lastSequence: BigInt.zero,
     lastActivity: '2026-12-08T10:05:00Z',
@@ -353,6 +362,13 @@ Future<void> _openBlock(WidgetTester tester) async {
   await _tap(tester, find.text('@alice'));
   await _tap(tester, find.byTooltip('More chat options'));
   await _tap(tester, find.text('Block'));
+}
+
+Future<void> _openReasons(WidgetTester tester) async {
+  await _tap(tester, find.text('@alice'));
+  await _tap(tester, find.byTooltip('More chat options'));
+  await _tap(tester, find.text('Report this person'));
+  await _tap(tester, find.text('Threats'));
 }
 
 Future<void> _openYou(WidgetTester tester) =>
@@ -604,6 +620,22 @@ final _questions = [
     title: 'Block @alice?',
     action: 'Block',
     hold: (world, gate) => world.engine.blockGate = gate,
+  ),
+  const _Question(
+    'the reasons for a report',
+    open: _openReasons,
+    title: 'Why do you report this person?',
+    action: 'Continue',
+  ),
+  _Question(
+    'the question before a report',
+    open: (tester) async {
+      await _openReasons(tester);
+      await _tap(tester, find.text('Continue'));
+    },
+    title: 'Report and block this person?',
+    action: 'Report and block',
+    hold: (world, gate) => world.engine.reportGate = gate,
   ),
   _Question(
     'the question before signing out a device',

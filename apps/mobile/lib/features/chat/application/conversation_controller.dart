@@ -116,6 +116,17 @@ final chatContactProvider = Provider.autoDispose.family<ChatContact?, String>((
   );
 });
 
+/// Whether the server lets the caller report the person in one chat (ADR-072):
+/// also somebody who is blocked or whose account is deleted. False while the
+/// chat loads and when the server is too old to tell.
+final chatCanReportProvider = Provider.autoDispose.family<bool, String>((
+  ref,
+  conversationId,
+) {
+  final summary = ref.watch(conversationSummaryProvider(conversationId));
+  return _current(summary).value?.contactState?.canReport ?? false;
+});
+
 /// What one open conversation tracks beyond its messages (`design/14` §3.2).
 class ConversationViewState {
   const ConversationViewState({

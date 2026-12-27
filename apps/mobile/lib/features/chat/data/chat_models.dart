@@ -19,27 +19,30 @@ enum PreviewKind {
 enum PreviewState { none, pending, failed, sent }
 
 /// Who has stopped contact on a direct conversation, and whether the server
-/// lets the caller block (ADR-063).
+/// lets the caller block (ADR-063) and report (ADR-072).
 class ContactState {
   const ContactState({
     required this.blockedByMe,
     required this.endedByMe,
     required this.canBlock,
+    this.canReport = false,
   });
 
   final bool blockedByMe;
   final bool endedByMe;
   final bool canBlock;
+  final bool canReport;
 
   @override
   bool operator ==(Object other) =>
       other is ContactState &&
       other.blockedByMe == blockedByMe &&
       other.endedByMe == endedByMe &&
-      other.canBlock == canBlock;
+      other.canBlock == canBlock &&
+      other.canReport == canReport;
 
   @override
-  int get hashCode => Object.hash(blockedByMe, endedByMe, canBlock);
+  int get hashCode => Object.hash(blockedByMe, endedByMe, canBlock, canReport);
 }
 
 /// One-to-one conversation as the chat list shows it (UIA-018, UID-019,

@@ -18,6 +18,7 @@ import '../../application/conversation_controller.dart';
 import 'block_actions.dart';
 import 'copy_username.dart';
 import 'peer_name.dart';
+import 'report_person.dart';
 
 /// The peer's avatar and "@handle", one button that opens the info page of the
 /// chat (`design/14` §3.1). Empty while the name loads. Only the title "Chat"
@@ -94,7 +95,7 @@ class ChatHeader extends ConsumerWidget {
   }
 }
 
-enum _ChatOption { info, copyUsername, block, unblock }
+enum _ChatOption { info, copyUsername, block, unblock, report }
 
 /// The three-dot button of a chat and its sheet (`design/14` §3.1). It is there
 /// exactly when [ChatHeader] is a button.
@@ -153,6 +154,10 @@ class ChatOptionsButton extends ConsumerWidget {
                         : _ChatOption.block,
                   ),
                 ),
+              if (ref.watch(chatCanReportProvider(conversationId)))
+                ReportPersonRow(
+                  onTap: () => _choose(sheet, _ChatOption.report),
+                ),
             ],
           );
         },
@@ -172,6 +177,8 @@ class ChatOptionsButton extends ConsumerWidget {
             contact.blockedByMe == (option == _ChatOption.unblock)) {
           await changeBlocked(context, ref, conversationId, contact);
         }
+      case _ChatOption.report:
+        await reportPerson(context, ref, conversationId);
       case null:
     }
   }
