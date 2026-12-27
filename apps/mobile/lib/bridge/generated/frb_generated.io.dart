@@ -82,6 +82,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatOpenOutcome dco_decode_chat_open_outcome(dynamic raw);
 
+@protected ChatReportReason dco_decode_chat_report_reason(dynamic raw);
+
+@protected ChatReportResult dco_decode_chat_report_result(dynamic raw);
+
+@protected ChatReportStatus dco_decode_chat_report_status(dynamic raw);
+
 @protected ChatSummary dco_decode_chat_summary(dynamic raw);
 
 @protected ChatSyncState dco_decode_chat_sync_state(dynamic raw);
@@ -234,6 +240,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatOpenOutcome sse_decode_chat_open_outcome(SseDeserializer deserializer);
 
+@protected ChatReportReason sse_decode_chat_report_reason(SseDeserializer deserializer);
+
+@protected ChatReportResult sse_decode_chat_report_result(SseDeserializer deserializer);
+
+@protected ChatReportStatus sse_decode_chat_report_status(SseDeserializer deserializer);
+
 @protected ChatSummary sse_decode_chat_summary(SseDeserializer deserializer);
 
 @protected ChatSyncState sse_decode_chat_sync_state(SseDeserializer deserializer);
@@ -385,6 +397,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
 
 @protected void sse_encode_chat_open_outcome(ChatOpenOutcome self, SseSerializer serializer);
+
+@protected void sse_encode_chat_report_reason(ChatReportReason self, SseSerializer serializer);
+
+@protected void sse_encode_chat_report_result(ChatReportResult self, SseSerializer serializer);
+
+@protected void sse_encode_chat_report_status(ChatReportStatus self, SseSerializer serializer);
 
 @protected void sse_encode_chat_summary(ChatSummary self, SseSerializer serializer);
 

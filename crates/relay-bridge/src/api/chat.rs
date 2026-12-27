@@ -59,6 +59,8 @@ pub struct ChatContactState {
     pub ended_by_me: bool,
     /// Whether blocking is available.
     pub can_block: bool,
+    /// Whether reporting is available.
+    pub can_report: bool,
 }
 
 /// A blocked person.
@@ -105,6 +107,7 @@ impl From<ConversationOverview> for ChatSummary {
                 blocked_by_me: state.blocked_by_me,
                 ended_by_me: state.ended_by_me,
                 can_block: state.can_block,
+                can_report: state.can_report,
             }),
             peer_handle: row.peer_handle,
             peer_deleted: row.peer_deleted,
@@ -457,6 +460,85 @@ pub async fn chat_set_blocked(
             .map(|id| id.parse().map_err(|_| CoreError::InvalidInput))
             .transpose()?;
         Ok(chat.set_blocked(user, conversation, blocked).await?)
+    }))
+    .await
+}
+
+/// Reasons for reporting a chat.
+pub enum ChatReportReason {
+    /// Spam.
+    Spam,
+    /// Harassment.
+    Harassment,
+    /// The person may be underage.
+    Underage,
+    /// Unwanted sexual content.
+    Sexual,
+    /// A threat.
+    Threat,
+    /// Another reason.
+    Other,
+}
+
+/// What the server answered to a report.
+pub enum ChatReportStatus {
+    /// The server confirmed the report.
+    Sent,
+    /// No reliable answer was received.
+    Unclear,
+    /// The report limit was reached.
+    LimitReached,
+    /// This chat or endpoint is unavailable.
+    NotAvailable,
+    /// The server refused the request.
+    Refused,
+}
+
+/// Report status and, when sent, whether the peer was blocked.
+pub struct ChatReportResult {
+    /// Status of the request.
+    pub status: ChatReportStatus,
+    /// True only when the server confirmed a block.
+    pub blocked: bool,
+}
+
+impl From<ChatReportReason> for relay_core::taste::ReportReason {
+    fn from(reason: ChatReportReason) -> Self {
+        match reason {
+            ChatReportReason::Spam => Self::Spam,
+            ChatReportReason::Harassment => Self::Harassment,
+            ChatReportReason::Underage => Self::Underage,
+            ChatReportReason::Sexual => Self::Sexual,
+            ChatReportReason::Threat => Self::Threat,
+            ChatReportReason::Other => Self::Other,
+        }
+    }
+}
+
+impl From<relay_core::chat::contacts::ChatReportOutcome> for ChatReportResult {
+    fn from(outcome: relay_core::chat::contacts::ChatReportOutcome) -> Self {
+        use relay_core::chat::contacts::ChatReportOutcome;
+        let (status, blocked) = match outcome {
+            ChatReportOutcome::Sent { blocked } => (ChatReportStatus::Sent, blocked),
+            ChatReportOutcome::Unclear => (ChatReportStatus::Unclear, false),
+            ChatReportOutcome::LimitReached => (ChatReportStatus::LimitReached, false),
+            ChatReportOutcome::NotAvailable => (ChatReportStatus::NotAvailable, false),
+            ChatReportOutcome::Refused => (ChatReportStatus::Refused, false),
+        };
+        Self { status, blocked }
+    }
+}
+
+/// Send one report for a chat.
+pub async fn chat_report(
+    conversation_id: String,
+    reason: ChatReportReason,
+) -> Result<ChatReportResult, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.report_chat(id, reason.into()).await?.into())
     }))
     .await
 }
@@ -849,6 +931,40 @@ mod tests {
         let _ = std::net::TcpStream::connect(address);
         server.join().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn report_bridge_maps_all_reasons_and_outcomes() {
+        use relay_core::chat::contacts::ChatReportOutcome as O;
+        for (reason, wire) in [
+            (ChatReportReason::Spam, "spam"),
+            (ChatReportReason::Harassment, "harassment"),
+            (ChatReportReason::Underage, "underage"),
+            (ChatReportReason::Sexual, "sexual"),
+            (ChatReportReason::Threat, "threat"),
+            (ChatReportReason::Other, "other"),
+        ] {
+            let reason: relay_core::taste::ReportReason = reason.into();
+            assert_eq!(reason.as_str(), wire);
+        }
+        for (outcome, expected, blocked) in [
+            (O::Sent { blocked: true }, 0, true),
+            (O::Sent { blocked: false }, 0, false),
+            (O::Unclear, 1, false),
+            (O::LimitReached, 2, false),
+            (O::NotAvailable, 3, false),
+            (O::Refused, 4, false),
+        ] {
+            let result: ChatReportResult = outcome.into();
+            let actual = match result.status {
+                ChatReportStatus::Sent => 0,
+                ChatReportStatus::Unclear => 1,
+                ChatReportStatus::LimitReached => 2,
+                ChatReportStatus::NotAvailable => 3,
+                ChatReportStatus::Refused => 4,
+            };
+            assert_eq!((actual, result.blocked), (expected, blocked));
+        }
     }
 
     #[test]

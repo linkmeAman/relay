@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
             // These functions are ignored because they are not marked as `pub`: `from_row`, `next_change`, `signed_in_chat`, `with_chat`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SignedInChat`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 
             /// Subscribe to bounded chat invalidations until shutdown or listener disposal.
@@ -30,6 +30,9 @@ Future<void>  chatReconnect() => RustLib.instance.api.crateApiChatChatReconnect(
 
 /// Change a person's block and refresh its conversation when supplied.
 Future<void>  chatSetBlocked({required String userId , String? conversationId , required bool blocked }) => RustLib.instance.api.crateApiChatChatSetBlocked(userId: userId, conversationId: conversationId, blocked: blocked);
+
+/// Send one report for a chat.
+Future<ChatReportResult>  chatReport({required String conversationId , required ChatReportReason reason }) => RustLib.instance.api.crateApiChatChatReport(conversationId: conversationId, reason: reason);
 
 /// Read one page of blocked people.
 Future<BlockedPeoplePage>  chatBlockedPeople({String? cursor }) => RustLib.instance.api.crateApiChatChatBlockedPeople(cursor: cursor);
@@ -219,15 +222,17 @@ final bool blockedByMe;
 final bool endedByMe;
 /// Whether blocking is available.
 final bool canBlock;
+/// Whether reporting is available.
+final bool canReport;
 
-                const ChatContactState({required this.blockedByMe ,required this.endedByMe ,required this.canBlock ,});
+                const ChatContactState({required this.blockedByMe ,required this.endedByMe ,required this.canBlock ,required this.canReport ,});
 
 
 
 
 
         @override
-        int get hashCode => blockedByMe.hashCode^endedByMe.hashCode^canBlock.hashCode;
+        int get hashCode => blockedByMe.hashCode^endedByMe.hashCode^canBlock.hashCode^canReport.hashCode;
 
 
 
@@ -236,7 +241,7 @@ final bool canBlock;
             identical(this, other) ||
             other is ChatContactState &&
                 runtimeType == other.runtimeType
-                && blockedByMe == other.blockedByMe&& endedByMe == other.endedByMe&& canBlock == other.canBlock;
+                && blockedByMe == other.blockedByMe&& endedByMe == other.endedByMe&& canBlock == other.canBlock&& canReport == other.canReport;
 
             }
 
@@ -307,6 +312,67 @@ final BigInt pendingLost;
                 && recovered == other.recovered&& pendingRestored == other.pendingRestored&& pendingLost == other.pendingLost;
 
             }
+
+/// Reasons for reporting a chat.
+enum ChatReportReason {
+                    /// Spam.
+spam,
+/// Harassment.
+harassment,
+/// The person may be underage.
+underage,
+/// Unwanted sexual content.
+sexual,
+/// A threat.
+threat,
+/// Another reason.
+other,
+                    ;
+                    
+                }
+
+/// Report status and, when sent, whether the peer was blocked.
+class ChatReportResult  {
+                /// Status of the request.
+final ChatReportStatus status;
+/// True only when the server confirmed a block.
+final bool blocked;
+
+                const ChatReportResult({required this.status ,required this.blocked ,});
+
+
+
+
+
+        @override
+        int get hashCode => status.hashCode^blocked.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatReportResult &&
+                runtimeType == other.runtimeType
+                && status == other.status&& blocked == other.blocked;
+
+            }
+
+/// What the server answered to a report.
+enum ChatReportStatus {
+                    /// The server confirmed the report.
+sent,
+/// No reliable answer was received.
+unclear,
+/// The report limit was reached.
+limitReached,
+/// This chat or endpoint is unavailable.
+notAvailable,
+/// The server refused the request.
+refused,
+                    ;
+                    
+                }
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 class ChatSummary  {

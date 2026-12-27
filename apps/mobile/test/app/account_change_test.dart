@@ -250,6 +250,7 @@ class _Engine extends FakeRustLibApi {
       blockedByMe: false,
       endedByMe: false,
       canBlock: true,
+      canReport: false,
     ),
     lastSequence: BigInt.zero,
     lastActivity: '2026-12-08T10:05:00Z',

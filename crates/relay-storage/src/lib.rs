@@ -73,7 +73,7 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
@@ -82,6 +82,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("../migrations/0006_contact_state.sql"),
     include_str!("../migrations/0007_deleted_authors.sql"),
     include_str!("../migrations/0008_taste.sql"),
+    include_str!("../migrations/0009_can_report.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -147,6 +148,8 @@ pub struct ContactState {
     pub ended_by_me: bool,
     /// The server currently permits blocking.
     pub can_block: bool,
+    /// The server permits reporting this chat.
+    pub can_report: bool,
 }
 /// Optional receipt cursors of one server summary. `None` means the server did not
 /// report the cursor, so the stored value stays as it is (ADR-053 §2).
@@ -403,6 +406,7 @@ fn decode_contact(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<Conta
             blocked_by_me,
             ended_by_me: row.get(column + 1)?,
             can_block: row.get(column + 2)?,
+            can_report: row.get(column + 3)?,
         }),
         None => None,
     })
@@ -481,6 +485,15 @@ pub(crate) fn open_keyed_connection(
 }
 
 impl Store {
+    /// Apply the block confirmed by a report and schedule its authoritative refresh.
+    pub fn confirm_report_block(&mut self, id: ConversationId) -> Result<(), StorageError> {
+        self.conn.execute(
+            "UPDATE conversations SET blocked_by_me = 1, ended_by_me = coalesce(ended_by_me, 0), can_block = coalesce(can_block, 0), contact_done = contact_wanted, contact_wanted = contact_wanted + 1 WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// Opens or creates the encrypted database at `path` and applies any pending
     /// migrations (CE-019, CE-024).
     pub fn open(path: impl AsRef<Path>, key: &[u8; 32]) -> Result<Self, StorageError> {
@@ -532,7 +545,7 @@ impl Store {
     }
     /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
-        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) FROM conversations ORDER BY last_activity DESC, id")?;
+        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, can_report, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], decode_conversation_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -596,7 +609,7 @@ impl Store {
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body, c.blocked_by_me, c.ended_by_me, c.can_block, \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body, c.blocked_by_me, c.ended_by_me, c.can_block, c.can_report, \
              EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = c.id AND a.actor_id = c.peer_user_id) \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
@@ -624,7 +637,7 @@ impl Store {
                     created_at: r.get(15)?,
                     reported: ReportedCursors::default(),
                     contact_state: decode_contact(r, 17)?,
-                    peer_deleted: r.get(20)?,
+                    peer_deleted: r.get(21)?,
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
                 let confirmed: Option<String> = r.get(8)?;
@@ -1174,11 +1187,18 @@ impl Store {
                 .collect::<Result<_, _>>()?
         };
         let mut contacts: HashMap<String, StoredContact> = {
-            let mut s = tx.prepare("SELECT id, blocked_by_me, ended_by_me, can_block, contact_wanted, contact_done FROM conversations")?;
+            let mut s = tx.prepare("SELECT id, blocked_by_me, ended_by_me, can_block, can_report, contact_wanted, contact_done FROM conversations")?;
             s.query_map([], |r| {
                 Ok((
                     r.get(0)?,
-                    (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ),
                 ))
             })?
             .collect::<Result<_, _>>()?
@@ -1191,14 +1211,16 @@ impl Store {
             // row written here, not on the state from before the reset.
             let id = conversation.id.to_string();
             let written = reset_cursors(&tx, conversation, known.get(&id))?;
-            if let Some((blocked, ended, can_block, wanted, done)) = contacts.remove(&id) {
+            if let Some((blocked, ended, can_block, can_report, wanted, done)) =
+                contacts.remove(&id)
+            {
                 // Bump due chats so a fetch started before the reset cannot overwrite snapshot state or clear the mark.
                 let (wanted, done) = if wanted > done {
                     (wanted.checked_add(1).ok_or(StorageError::Database)?, wanted)
                 } else {
                     (wanted, done)
                 };
-                tx.execute("UPDATE conversations SET blocked_by_me = coalesce(blocked_by_me, ?2), ended_by_me = coalesce(ended_by_me, ?3), can_block = coalesce(can_block, ?4), contact_wanted = ?5, contact_done = ?6 WHERE id = ?1", params![id, blocked, ended, can_block, wanted, done])?;
+                tx.execute("UPDATE conversations SET blocked_by_me = coalesce(blocked_by_me, ?2), ended_by_me = coalesce(ended_by_me, ?3), can_block = coalesce(can_block, ?4), can_report = CASE WHEN blocked_by_me IS NULL THEN ?5 ELSE can_report END, contact_wanted = ?6, contact_done = ?7 WHERE id = ?1", params![id, blocked, ended, can_block, can_report, wanted, done])?;
             }
             if let Some(start) = starts.get(&id) {
                 tx.execute(
@@ -1246,7 +1268,7 @@ impl Store {
 /// The local read cursor, then the synced read, peer delivery and peer read cursors.
 type StoredCursors = [i64; 4];
 /// The three optional contact flags and the wanted and completed fetch marks.
-type StoredContact = (Option<bool>, Option<bool>, Option<bool>, i64, i64);
+type StoredContact = (Option<bool>, Option<bool>, Option<bool>, bool, i64, i64);
 
 /// A reported cursor as a SQL value. One too large for SQLite is cut to the largest value
 /// it has; every statement then limits it to `last_sequence`.
@@ -1289,13 +1311,13 @@ fn upsert_conversation(
         )?;
     }
     conn.execute(
-        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at, blocked_by_me, ended_by_me, can_block) \
-         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9, ?10, ?11, ?12) \
+        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at, blocked_by_me, ended_by_me, can_block, can_report) \
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9, ?10, ?11, ?12, coalesce(?14, 0)) \
          ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, \
          last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity), \
          created_at=coalesce(excluded.created_at, created_at), \
          contact_wanted=contact_wanted + CASE WHEN ?13 != 0 AND blocked_by_me IS NOT NULL AND excluded.blocked_by_me IS NOT NULL AND (excluded.blocked_by_me != blocked_by_me OR excluded.ended_by_me != ended_by_me) THEN 1 ELSE 0 END, \
-         blocked_by_me=coalesce(excluded.blocked_by_me, blocked_by_me), ended_by_me=coalesce(excluded.ended_by_me, ended_by_me), can_block=coalesce(excluded.can_block, can_block), \
+         blocked_by_me=coalesce(excluded.blocked_by_me, blocked_by_me), ended_by_me=coalesce(excluded.ended_by_me, ended_by_me), can_block=coalesce(excluded.can_block, can_block), can_report=CASE WHEN excluded.blocked_by_me IS NULL THEN can_report ELSE excluded.can_report END, \
          last_read_sequence=max(last_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          synced_read_sequence=max(synced_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          peer_delivered_sequence=max(peer_delivered_sequence, coalesce(min(?7, max(last_sequence, excluded.last_sequence)), 0)), \
@@ -1314,6 +1336,7 @@ fn upsert_conversation(
             c.contact_state.map(|s| s.ended_by_me),
             c.contact_state.map(|s| s.can_block),
             raise_on_stop_change,
+            c.contact_state.map(|s| s.can_report),
         ],
     )?;
     Ok(())
@@ -1407,7 +1430,7 @@ fn decode_conversation_row(r: &Row<'_>) -> rusqlite::Result<ConversationRow> {
         created_at: r.get(5)?,
         reported: ReportedCursors::default(),
         contact_state: decode_contact(r, 6)?,
-        peer_deleted: r.get(9)?,
+        peer_deleted: r.get(10)?,
     })
 }
 fn conversation_row_tx(
@@ -1416,7 +1439,7 @@ fn conversation_row_tx(
 ) -> Result<Option<ConversationRow>, StorageError> {
     Ok(conn
         .query_row(
-            "SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) \
+            "SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, can_report, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) \
              FROM conversations WHERE id = ?1",
             [id.to_string()],
             decode_conversation_row,

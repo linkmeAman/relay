@@ -329,6 +329,40 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Send one chat report; failures do not retry this request.
+    pub async fn report_chat(
+        &self,
+        access: &str,
+        id: ConversationId,
+        reason: relay_protocol::taste::ReportReason,
+    ) -> Result<ChatReportResponse, Error> {
+        let path = format!("/v1/conversations/{id}/report");
+        let response = self
+            .request(Method::POST, &path)?
+            .bearer_auth(access)
+            .json(&relay_protocol::taste::ReportRequest { reason })
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        let code = match response.status() {
+            StatusCode::NOT_FOUND => Some(HttpErrorCode::NotFound),
+            StatusCode::TOO_MANY_REQUESTS => Some(HttpErrorCode::RateLimited),
+            _ => None,
+        };
+        if let Some(code) = code {
+            return Err(ApiError {
+                status: response.status().as_u16(),
+                code,
+            }
+            .into());
+        }
+        Self::check_response(response)
+            .await?
+            .json()
+            .await
+            .map_err(|_| Error::Decode)
+    }
+
     /// Read one page of the caller's blocked people.
     pub async fn blocked_people(
         &self,

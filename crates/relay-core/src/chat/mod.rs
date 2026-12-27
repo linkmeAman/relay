@@ -139,6 +139,7 @@ fn conversation_row(summary: ConversationSummary) -> ConversationRow {
                 blocked_by_me: state.blocked_by_me,
                 ended_by_me: state.ended_by_me,
                 can_block: state.can_block,
+                can_report: state.can_report,
             }),
     }
 }

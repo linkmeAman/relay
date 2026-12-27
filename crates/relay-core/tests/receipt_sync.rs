@@ -106,6 +106,7 @@ struct Lists {
     contact_answers: VecDeque<Result<ConversationSummary, CoreError>>,
     contact_error: Option<(ConversationId, CoreError)>,
     direct_answers: VecDeque<Result<ConversationSummary, CoreError>>,
+    report_calls: usize,
 }
 /// Chat list with scripted answers; a request without one fails like a lost network.
 #[derive(Clone, Default)]
@@ -135,6 +136,27 @@ impl Api {
         let (release, release_rx) = oneshot::channel();
         self.0.lock().unwrap().history_gate = Some((started, release_rx));
         (started_rx, release)
+    }
+}
+impl relay_core::chat::contacts::ContactApi for Api {
+    async fn set_blocked(&self, _: String, _: UserId, _: bool) -> Result<(), CoreError> {
+        unreachable!()
+    }
+    async fn blocked_people(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<BlockedPeopleResponse, CoreError> {
+        unreachable!()
+    }
+    async fn report_chat(
+        &self,
+        _: String,
+        _: ConversationId,
+        _: relay_core::taste::ReportReason,
+    ) -> Result<ChatReportResponse, CoreError> {
+        self.0.lock().unwrap().report_calls += 1;
+        Err(CoreError::Network)
     }
 }
 impl ChatApi for Api {
@@ -675,7 +697,8 @@ async fn repair_reads_every_page_once_and_no_later_connection_repeats_it() {
         Some(relay_storage::ContactState {
             blocked_by_me: true,
             ended_by_me: false,
-            can_block: true
+            can_block: true,
+            can_report: false,
         })
     );
     assert_eq!(app.positions(1), (7, 7, 9, 8));
@@ -1675,7 +1698,8 @@ async fn a_chat_fetched_for_an_event_or_a_reset_keeps_its_start() {
             Some(relay_storage::ContactState {
                 blocked_by_me: true,
                 ended_by_me: false,
-                can_block: true
+                can_block: true,
+                can_report: false,
             })
         );
         assert_eq!(app.started(3).as_deref(), Some(START), "reset {reset}");
@@ -1728,6 +1752,7 @@ async fn contact_state_from_repair_and_confirmation_is_announced_once() {
             blocked_by_me: false,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         store.upsert_conversation(&row).unwrap();
         drop(store);
@@ -1834,7 +1859,8 @@ async fn paged_refresh_preserves_contact_state_on_duplicate() {
         Some(relay_storage::ContactState {
             blocked_by_me: true,
             ended_by_me: true,
-            can_block: false
+            can_block: false,
+            can_report: false,
         })
     );
 }
@@ -2799,6 +2825,7 @@ async fn fetched_contact_announces_list_changes_and_peer_cursor_changes() {
             blocked_by_me: false,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         store.upsert_conversation(&row).unwrap();
         drop(store);
@@ -2859,6 +2886,7 @@ async fn legacy_contact_summary_preserves_cached_state_and_completes_mark() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     row.contact_state = Some(cached);
     store.upsert_conversation(&row).unwrap();
@@ -2909,6 +2937,7 @@ async fn open_and_refresh_wake_contact_fetch_after_raising_a_mark() {
             blocked_by_me: false,
             ended_by_me: false,
             can_block: true,
+            can_report: false,
         });
         store.upsert_conversation(&row).unwrap();
         drop(store);
@@ -3174,4 +3203,30 @@ async fn park_event_commits_before_ack() {
             .peer_deleted
     );
     app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_with_a_lost_answer_is_not_repeated_after_reconnect() {
+    use relay_core::chat::contacts::ChatReportOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], false);
+    let api = Api::default();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    assert_eq!(
+        app.chat
+            .report_chat(chat(1), relay_core::taste::ReportReason::Spam)
+            .await
+            .unwrap(),
+        ChatReportOutcome::Unclear
+    );
+    app.reconnect().await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.stop().await;
+    assert_eq!(api.0.lock().unwrap().report_calls, 1);
 }

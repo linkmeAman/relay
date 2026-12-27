@@ -2981,6 +2981,7 @@ mod tests {
                 blocked_by_me: true,
                 ended_by_me: false,
                 can_block: true,
+                can_report: false,
             });
             let (held_tx, held_rx) = oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();

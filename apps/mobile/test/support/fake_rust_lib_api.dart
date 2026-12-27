@@ -153,6 +153,12 @@ class FakeRustLibApi implements RustLibApi {
   }) => onChatConfigure!(dataDir: dataDir, dbKey: dbKey);
 
   @override
+  Future<ChatReportResult> crateApiChatChatReport({
+    required String conversationId,
+    required ChatReportReason reason,
+  }) => throw UnimplementedError();
+
+  @override
   Future<void> crateApiChatChatSetBlocked({
     required String userId,
     String? conversationId,
