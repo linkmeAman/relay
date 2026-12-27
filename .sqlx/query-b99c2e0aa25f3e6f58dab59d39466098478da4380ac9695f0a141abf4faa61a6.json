@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE push_delivery_control SET enabled = $1, started_at = CASE WHEN $1 THEN COALESCE(started_at, clock_timestamp()) ELSE started_at END WHERE singleton RETURNING enabled, started_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "push_delivery_control",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "push_delivery_control",
+            "name": "started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "b99c2e0aa25f3e6f58dab59d39466098478da4380ac9695f0a141abf4faa61a6"
+}
