@@ -54,9 +54,38 @@ On Linux use `sha256sum -c SHA256SUMS.txt`. Compare every signer SHA-256 digest 
 
 Install with `adb install -r relay-v<MAJOR.MINOR.PATCH>-android.apk`, or open the APK on Android and allow **Install unknown apps** for the opening app. An update requires the same signing key and a higher version code. Run [the phone test](qa/phone-test.md) on the published APK; sign-up, sign-in, send or receive failure blocks sharing. For different cities use the [remote friend guide](qa/remote-friend-test.md).
 
+## Offer the update
+
+Publishing a release tells nobody about it. The app offers what [`updates/android.json`](../updates/android.json) says, and that file changes only through a pull request (ADR-074 Decision 1).
+
+**Not in use yet.** Updates in the app are not released before `dev.relay.app` is registered with the release key for Android developer verification (ADR-074 Decision 10), and nothing is offered before the signing secrets are behind the [approval](release-signing.md#4-one-time-move-existing-repository-secrets-into-the-environment) (Decision 8). Until then the file stays at `"offer": null`.
+
+Once, the owner chooses **Settings → Pages → Source: GitHub Actions**. Then choose **Re-run all jobs** on the latest **Update Announcement** run, or wait for the next change of the file.
+
+For each release:
+
+1. Check that the phone test of the published APK passed, including the update of a phone that has real chats, and that the version works with every server version still supported. The offer also reaches people on servers that others run.
+2. On a new branch from the latest `main`, let the script write the offer. It downloads the release, checks the files and fills in sizes and hashes. News is optional: at most two lines of 120 characters, plain text.
+
+   ```sh
+   git fetch origin main
+   export ANDROID_HOME=<android-sdk>
+   export ANDROID_SIGNING_CERT_SHA256=$(gh variable get ANDROID_SIGNING_CERT_SHA256)
+   python3 .github/scripts/update_offer.py write <MAJOR.MINOR.PATCH> --news "First line" --news "Second line"
+   ```
+
+3. Open a pull request with that one file. The Governance check downloads the release again and compares size, SHA-256, signer, package name, build number and processor types. It refuses a build number lower than one offered before.
+4. After the merge, **Update Announcement** compares the offer with everything `main` offered before and publishes the file. If a pull request with a higher build was merged in the meantime, it fails and publishes nothing; offer the higher version again, or nothing. Wait until it is green and open <https://linkmeaman.github.io/relay/updates/android.json>; the old text can stay visible for some minutes.
+
+## Take an offer back
+
+Run `python3 .github/scripts/update_offer.py withdraw`, merge that pull request and check the published file as above. Don't revert the pull request instead: that can bring back an older offer, which the check refuses.
+
+Relay then offers the version to nobody new. A phone that has already downloaded it deletes the file at its next check, and doesn't install it once its last confirmation is older than 24 hours. A phone that has installed it keeps it and needs a fixed version with a higher build number.
+
 ## Rollback and hotfix
 
-If a release is unsafe, stop sharing and tell anyone who received it. In GitHub Releases open the release, select **Edit**, mark it pre-release if needed, and delete the affected assets; this cannot recall downloaded APKs. The workflow already publishes as a pre-release. Diagnose, merge a reviewed patch with a higher SemVer and a never-used higher build number, update the changelog, then tag, verify and smoke-test the new release. Android generally cannot install an older version over a newer one; do not advise uninstalling without understanding the potential loss of local data. Restore server state only using the project's verified recovery procedure.
+If a release is unsafe, [take the offer back](#take-an-offer-back) first if there is one, stop sharing and tell anyone who received it. In GitHub Releases open the release, select **Edit**, mark it pre-release if needed, and delete the affected assets; this cannot recall downloaded APKs. The workflow already publishes as a pre-release. Diagnose, merge a reviewed patch with a higher SemVer and a never-used higher build number, update the changelog, then tag, verify and smoke-test the new release. Android generally cannot install an older version over a newer one; do not advise uninstalling without understanding the potential loss of local data. Restore server state only using the project's verified recovery procedure.
 
 ## Upgrade the server from v0.2.0 to v0.3.0 (migrations 0009 to 0015)
 

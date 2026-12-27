@@ -19,7 +19,7 @@ Every pull request targeting `main` runs the required workflows (`WF-011`) with 
 
    A macOS job may queue while runners are busy. If it is cancelled or fails, inspect the run before rerunning it.
 3. **Governance** (`.github/workflows/governance.yml`)
-   - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, `check_todos.py` tracking-reference check, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
+   - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, the update announcement (format and earlier offers on every run; on a pull request that changes the offer, also against the published release, ADR-074), `check_todos.py` tracking-reference check, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
    - **Rust crate architecture and cargo-deny**: `check_architecture.py` and `cargo deny check` (`WF-020`, `WF-021`).
    - **Dart layer and import architecture**: `check_dart_architecture.py` (`TST-041`).
    - **Governance conformance report**: generates and uploads `docs/governance/CONFORMANCE.md`; report-generation failures fail the job.
@@ -76,6 +76,7 @@ The Android Release workflow also runs a read-only warm-up on pushes to `main` i
 ## Release and scheduled workflows
 
 - **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`) or a main-only dry run, validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing, checking and publishing the universal APK and one APK per processor type (ADR-074). The build number must be higher than that of every other release tag. The signing job uses the environment `release`. See [release.md](release.md).
+- **Update announcement** (`.github/workflows/update-pages.yml`): publishes only `updates/android.json` with GitHub Pages when that file or the workflow changes on `main` (ADR-074). While Pages is switched off it ends green with a warning if nothing is offered, and fails if an update is offered. With Pages on, every error fails the run. See [release.md](release.md#offer-the-update).
 - **Scheduled security audit** (`.github/workflows/audit.yml`): runs weekly (`cargo deny` and `cargo audit`) to detect new advisories and license issues (`WF-020`, `TST-035`).
 
 ## Concurrency

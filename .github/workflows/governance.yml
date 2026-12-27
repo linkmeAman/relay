@@ -51,6 +51,20 @@ jobs:
       - name: Run release APK check tests
         run: python3 .github/scripts/test_release_apks.py
 
+      - name: Run update announcement tests
+        run: python3 .github/scripts/test_update_offer.py
+
+      - name: Check the update announcement (ADR-074)
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/update_offer.py check --base HEAD
+
+      - name: Check the update announcement, and a changed offer against the published release (ADR-074)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: python3 .github/scripts/update_offer.py check --base origin/main
+
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
 
