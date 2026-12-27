@@ -6,8 +6,10 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
+import 'package:relay/core/ui/components/relay_hero.dart';
 import 'package:relay/core/ui/components/relay_settings_row.dart';
 import 'package:relay/core/ui/tokens/relay_layout.dart';
+import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/core/ui/tokens/relay_size.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
@@ -109,9 +111,12 @@ void main() {
       final avatar = tester.getRect(find.byType(RelayAvatar));
       final name = tester.getRect(find.text('@alice'));
       final copy = tester.getRect(find.byType(RelaySettingsRow));
-      expect(avatar.top - tester.getRect(find.byType(AppBar)).bottom, 24);
+      final hero = tester.getRect(find.byType(RelayHero));
+      expect(hero.top - tester.getRect(find.byType(AppBar)).bottom, 24);
+      expect(avatar.top - hero.top, 24);
       expect(name.top - avatar.bottom, 16);
-      expect(copy.top - name.bottom, 24);
+      expect(hero.bottom - name.bottom, 24);
+      expect(copy.top - hero.bottom, 24);
       expect(name.center.dx, avatar.center.dx);
       expect(copy.width, RelayLayout.listWidth);
       final theme = Theme.of(tester.element(find.text('@alice')));
@@ -272,12 +277,14 @@ void main() {
       final date = tester.getRect(_date);
       final copy = tester.getRect(find.byType(RelaySettingsRow));
       expect(date.top - name.bottom, 4);
-      expect(copy.top - date.bottom, 24);
+      final hero = tester.getRect(find.byType(RelayHero));
+      expect(hero.bottom - date.bottom, 24);
+      expect(copy.top - hero.bottom, 24);
       expect(date.center.dx, name.center.dx);
       final theme = Theme.of(tester.element(_date));
       final style = tester.renderObject<RenderParagraph>(_date).text.style!;
       expect(style.fontSize, theme.textTheme.bodyMedium!.fontSize);
-      expect(style.color, theme.colorScheme.onSurfaceVariant);
+      expect(style.color, theme.extension<RelaySemanticColors>()!.areaChats.on);
     });
 
     testWidgets('CI-61 unknown: there is no such row', (tester) async {
@@ -544,7 +551,7 @@ void main() {
         greaterThan(tester.getCenter(_copy).dx),
       );
       final paragraph = tester.renderObject<RenderParagraph>(
-        find.text('@alice'),
+        find.text('\u2066@alice\u2069'),
       );
       double left(int offset) => paragraph
           .getBoxesForSelection(
@@ -552,7 +559,8 @@ void main() {
           )
           .single
           .left;
-      expect(left(0), lessThan(left(1)));
+      // 0 is the mark that keeps the name together.
+      expect(left(1), lessThan(left(2)));
     });
 
     testWidgets('CI-122 the page moves nothing by itself', (tester) async {

@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../tokens/relay_spacing.dart';
 
 /// "New messages" marker above the first unread message (`design/11` §5): a
-/// 1 dp `primary` line with a `primaryContainer` label chip in the middle.
+/// 1 dp line with a label in the middle.
 class RelayUnreadDivider extends StatelessWidget {
   const RelayUnreadDivider({super.key, required this.label});
 
@@ -22,7 +22,11 @@ class RelayUnreadDivider extends StatelessWidget {
           children: [
             Positioned.fill(
               child: Center(
-                child: Divider(height: 1, thickness: 1, color: scheme.primary),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: scheme.outlineVariant,
+                ),
               ),
             ),
             Padding(
@@ -30,17 +34,13 @@ class RelayUnreadDivider extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: RelaySpacing.md,
-                  vertical: RelaySpacing.xs,
                 ),
-                decoration: ShapeDecoration(
-                  color: scheme.primaryContainer,
-                  shape: const StadiumBorder(),
-                ),
+                color: scheme.surface,
                 child: Text(
                   label,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.onPrimaryContainer,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ),

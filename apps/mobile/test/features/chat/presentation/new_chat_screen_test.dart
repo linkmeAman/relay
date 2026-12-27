@@ -6,6 +6,7 @@ import 'dart:ui' show Tristate;
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -29,6 +30,7 @@ Future<GoRouter> pumpRouted(
   WidgetTester tester,
   FakeChatRepository repository, {
   TextScaler textScaler = TextScaler.noScaling,
+  TextDirection textDirection = TextDirection.ltr,
 }) async {
   final router = GoRouter(
     initialLocation: '/new-chat',
@@ -57,7 +59,7 @@ Future<GoRouter> pumpRouted(
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, inner) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-          child: inner!,
+          child: Directionality(textDirection: textDirection, child: inner!),
         ),
         routerConfig: router,
       ),
@@ -77,6 +79,85 @@ Future<void> search(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('copies the signed-in username', (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await pumpRouted(tester, FakeChatRepository()..myHandle = 'meera');
+    expect(find.text('@meera'), findsOneWidget);
+    await tester.tap(find.text('Copy username'));
+    await tester.pump();
+    expect(copied, 'meera');
+    expect(find.text('Username copied.'), findsOneWidget);
+  });
+
+  testWidgets('omits the username when it is unknown', (tester) async {
+    await pumpRouted(tester, FakeChatRepository()..myHandle = null);
+    expect(find.text('Your username'), findsNothing);
+    expect(find.text('Copy username'), findsNothing);
+  });
+
+  testWidgets('the username appears once it is loaded', (tester) async {
+    final repository = _LoadingHandleRepository();
+    addTearDown(repository.handle.close);
+    await pumpRouted(tester, repository);
+    expect(find.text('Your username'), findsNothing);
+    expect(find.text('Copy username'), findsNothing);
+    expect(find.textContaining('null'), findsNothing);
+
+    repository.handle.add('meera');
+    await tester.pumpAndSettle();
+    expect(find.text('Your username'), findsOneWidget);
+    expect(find.text('@meera'), findsOneWidget);
+    expect(find.text('Copy username'), findsOneWidget);
+  });
+
+  testWidgets('right to left the @ stays in front of the found name', (
+    tester,
+  ) async {
+    await pumpRouted(
+      tester,
+      FakeChatRepository(),
+      textDirection: TextDirection.rtl,
+    );
+    await search(tester, 'alice');
+    final row = tester.widget<RelayChatRow>(find.byType(RelayChatRow));
+    expect(row.title, '\u2066@alice\u2069');
+    // Read out without the marks.
+    expect(row.semanticsLabel, '@alice, Tap to start chatting');
+  });
+
+  testWidgets('long username fits at 200% in right-to-left layout', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final handle = 'm' * 32;
+    await pumpRouted(
+      tester,
+      FakeChatRepository()..myHandle = handle,
+      textScaler: doubleTextScaler,
+      textDirection: TextDirection.rtl,
+    );
+    expect(find.text('\u2066@$handle\u2069'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   // Ported: "new chat shows the handle field".
   testWidgets('new chat shows the username field and the idle helper', (
     tester,
@@ -307,6 +388,14 @@ void main() {
     expect(router.state.uri.path, '/conversations/c-1');
     semantics.dispose();
   });
+}
+
+/// Answers with the signed-in username only when the test says so.
+class _LoadingHandleRepository extends FakeChatRepository {
+  final handle = StreamController<String?>.broadcast();
+
+  @override
+  Stream<String?> watchMyHandle() => handle.stream;
 }
 
 class _GatedOpenChatRepository extends FakeChatRepository {

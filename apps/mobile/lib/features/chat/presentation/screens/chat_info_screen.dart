@@ -7,11 +7,13 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
+import '../../../../core/ui/components/relay_hero.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/contact_action_controller.dart';
@@ -113,30 +115,41 @@ class _Identity extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Center(
-            // The name below says the same.
-            child: ExcludeSemantics(
-              child: RelayAvatar(
-                handle: deleted ? null : handle,
-                size: RelayAvatarSize.hero,
-              ),
+          RelayHero(
+            colors: RelaySemanticColors.of(context).areaChats,
+            child: Column(
+              children: [
+                ExcludeSemantics(
+                  child: RelayAvatar(
+                    handle: deleted ? null : handle,
+                    size: RelayAvatarSize.hero,
+                  ),
+                ),
+                const SizedBox(height: RelaySpacing.lg),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    shownName(
+                      context,
+                      peerName(
+                        AppLocalizations.of(context),
+                        handle,
+                        deleted: deleted,
+                      ),
+                    ),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: RelaySemanticColors.of(context).areaChats.on,
+                    ),
+                  ),
+                ),
+                if (start case final start?) ...[
+                  const SizedBox(height: RelaySpacing.xs),
+                  _StartedOn(start),
+                ],
+              ],
             ),
           ),
-          const SizedBox(height: RelaySpacing.lg),
-          Semantics(
-            header: true,
-            child: Text(
-              peerName(AppLocalizations.of(context), handle, deleted: deleted),
-              // The `@` stays in front in right-to-left languages.
-              textDirection: TextDirection.ltr,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-          ),
-          if (start case final start?) ...[
-            const SizedBox(height: RelaySpacing.xs),
-            _StartedOn(start),
-          ],
           const SizedBox(height: RelaySpacing.xl),
           if (deleted)
             Text(
@@ -164,6 +177,7 @@ class _Identity extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: RelaySpacing.xl),
           ],
         ],
       ),
@@ -209,7 +223,7 @@ class _StartedOnState extends State<_StartedOn> {
       AppLocalizations.of(context).chatStartedOn(date),
       textAlign: TextAlign.center,
       style: theme.textTheme.bodyMedium?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
+        color: RelaySemanticColors.of(context).areaChats.on,
       ),
     );
   }

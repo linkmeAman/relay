@@ -7,15 +7,22 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_card_slice.dart';
 import '../../../../core/ui/components/relay_chat_row.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_search_field.dart';
+import '../../../../core/ui/components/relay_section.dart';
+import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/components/relay_snackbar.dart';
+import '../../../../core/ui/feedback/copy_username.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
+import '../../application/chat_providers.dart';
 import '../../application/new_chat_controller.dart';
+import '../widgets/peer_name.dart';
 
 /// New chat (`design/14` §2): finds a friend by exact username as you type,
 /// then opens the chat in place of this screen (UIA-039).
@@ -75,6 +82,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     final state = ref.watch(newChatProvider);
     final theme = Theme.of(context);
     final opening = state is NewChatFound && state.opening;
+    final myHandle = ref.watch(myHandleProvider).value;
     return RelayScaffold(
       title: l10n.newChatTitle,
       width: RelayContentWidth.list,
@@ -122,6 +130,33 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
             ),
           const SizedBox(height: RelaySpacing.lg),
           _Body(state: state, onOpen: _open),
+          if (myHandle != null) ...[
+            const SizedBox(height: RelaySpacing.xl),
+            RelaySection(
+              children: [
+                RelaySettingsRow(
+                  title: l10n.newChatYourUsername,
+                  subtitle: shownName(context, '@$myHandle'),
+                  icon: Icons.alternate_email_rounded,
+                ),
+                RelaySettingsRow(
+                  title: l10n.actionCopyUsername,
+                  icon: Icons.content_copy_rounded,
+                  onTap: () {
+                    final current = ref.read(myHandleProvider).value;
+                    if (current != null) {
+                      copyUsername(context, current);
+                    } else {
+                      RelaySnackbar.show(
+                        context,
+                        message: l10n.usernameCopyFailed,
+                      );
+                    }
+                  },
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -153,21 +188,22 @@ class _Body extends ConsumerWidget {
         label: l10n.newChatSearching(handle),
         compact: true,
       ),
-      NewChatFound(:final handle, :final opening) => Card(
-        clipBehavior: Clip.antiAlias,
+      NewChatFound(:final handle, :final opening) => RelayCardSlice(
+        index: 0,
+        length: 1,
         child: Stack(
-          alignment: Alignment.centerRight,
+          alignment: AlignmentDirectional.centerEnd,
           children: [
             RelayChatRow(
               handle: handle,
-              title: '@$handle',
+              title: shownName(context, '@$handle'),
               preview: l10n.newChatTapToStart,
               semanticsLabel: '@$handle, ${l10n.newChatTapToStart}',
               onTap: opening ? null : onOpen,
             ),
             if (opening)
               const Padding(
-                padding: EdgeInsets.only(right: RelaySpacing.lg),
+                padding: EdgeInsetsDirectional.only(end: RelaySpacing.lg),
                 child: SizedBox.square(
                   dimension: RelaySize.spinner,
                   child: CircularProgressIndicator(strokeWidth: 2),

@@ -31,7 +31,7 @@
 
 ```
 ┌──────────────────────────────┐
-│ relay                   (AS) │  RelayAppBar: title RelayWordmark(h 22); action RelayAvatarButton(me) → You
+│ Chats                   (AS) │  RelayAppBar: title Chats; action RelayAvatarButton(me) → You
 ├──────────────────────────────┤
 │ ⟳ Connecting…                │  RelayConnectionBanner (only when not live > 2 s)
 ├──────────────────────────────┤
@@ -46,7 +46,7 @@
 └──────────────────────────────┘
 ```
 
-- **Rows:** `RelayChatRow` in a `ListView.builder` with `lg` side padding and `xs` vertical gaps, in engine order (latest activity first).
+- **Rows:** `RelayChatRow` in a `ListView.builder` with `lg` side padding, grouped in one card of `RelayCardSlice`s (`surfaceContainerLow`, `cardBorder` edge, `lg` corners at the first and last row, inset dividers), in engine order (latest activity first). The scroll padding leaves the last row clear of the FAB. At large text the time and the badge stand below the preview (`design/11` §5).
   - Tap → `pushNamed(conversation, {conversationId})`.
   - Long-press → selection haptic, then a `RelaySheet` titled "@handle" with one row, "Copy username" (snackbar "Username copied."). Nothing else in v2.
 - **Preview text by kind:**
@@ -107,11 +107,12 @@
 | idle | the field is empty | `newChatHelp` "Relay finds people by their exact username. Ask your friend for theirs." |
 | invalid | the text is not empty and fails the handle regex (after 400 ms with no typing) | inline field error `validationHandleInvalid` |
 | searching | valid input, 400 ms debounce, lookup in flight | `RelayLoadingView.compact(label: newChatSearching "Looking for @{handle}…")` |
-| found | lookup ok and not self | one result row (avatar, "@handle", `newChatTapToStart` "Tap to start chatting"). Tap or keyboard submit → `openDirect`. The row shows busy, then `pushReplacementNamed(conversation)`. |
+| found | lookup ok and not self | one result row in a card like the chats (avatar, "@handle", `newChatTapToStart` "Tap to start chatting"). Tap or keyboard submit → `openDirect`. The row shows busy, then `pushReplacementNamed(conversation)`. |
 | self | your own handle | `RelayEmptyView(noResult, 96)`: `newChatSelfTitle` "That's you!" / `newChatSelfBody` "Try a friend's username instead." |
 | not found | 404 | `RelayEmptyView(noResult)`: `newChatNotFoundTitle` "No one's using @{handle}" / `newChatNotFoundBody` "Check the spelling, or ask your friend to sign up first." |
 | error | network / internal | `RelayBanner(error, mapped, actionLabel "Retry")` |
 
+- Below the search state, the signed-in username is shown when known, with a copy action that reads the current account when tapped.
 - Each keystroke cancels the in-flight lookup by ignoring stale results (track the latest query id in the controller).
 - `openDirect` errors: `invalid_request` (self) → the self state; `not_found` → the not-found state; others → banner.
 - **Tests:**
@@ -156,7 +157,7 @@
 
 ### 3.2 Timeline
 - A `ListView.builder(reverse: true)` (UID-027) over `TimelineEntry`.
-- Bubbles use `RelayMessageBubble(position: …)`, aligned right for self and left for the peer, with `lg` side padding. Incoming bubbles show **no** sender label, since it's 1:1 and the header says who.
+- Bubbles use `RelayMessageBubble(position: …)`, aligned toward the end for self and the start for the peer, with `lg` side padding. Their colours use the bubble roles; failed messages have an `error` border as well as the retry line. Incoming bubbles show **no** sender label, since it's 1:1 and the header says who. The unread marker is a labelled line.
 - Time label: `relayClockLabel(sentAt)`, using the server time for confirmed messages (UID-015).
 - **Unread divider:** anchored to a **sequence boundary**, not a count. When the screen opens, capture `lastReadAtOpen = summary.lastReadSequence`. The divider is shown **only once the loaded history reaches the boundary**, meaning at least one loaded message has `sequence ≤ lastReadAtOpen`. It then sits directly above the peer message with the smallest `sequence > lastReadAtOpen`. Because the boundary is already loaded, later pages and new messages can't move it. If `lastReadAtOpen == 0` (everything is new) or the boundary isn't loaded yet, show no divider. It disappears when the screen is reopened. Unit-test incoming messages after open, and pagination after open.
 - **Load older:**
@@ -258,7 +259,7 @@
 └──────────────────────────────┘
 ```
 
-- `RelayScaffold(width: list)`; `xl` above the avatar, `lg` to the name, `xs` to the date, `xl` to the row. Order on the screen and for screen readers: name, date, copy.
+- `RelayScaffold(width: list)`; the avatar, name and known date sit in a Chats-coloured `RelayHero`. `xl` above the avatar, `lg` to the name, `xs` to the date, `xl` to the row. Order on the screen and for screen readers: name, date, copy.
 - It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It follows the stored summary while it is open: the date appears, a name changes and an unavailable chat becomes available without leaving the page. After an account change it starts again from loading. The "New messages" divider does not follow; it keeps the read position from opening (§3.2).
 - **Chat started on** (`chatStartedOn` "Chat started on {date}"): the day the server created the chat, with `relayFullDateLabel`: day, month and year in the language and time zone of the phone, also for a chat opened today. It is worked out again when the app comes to the front, because the time zone can have changed. Unknown means that the row is missing, without a gap and without a word about it. After an update from a version that did not keep the date, it comes with the next refresh of the chat list.
 - **Copy username** copies the name without the `@`, as New chat accepts it. The name is the one the signed-in account holds when the row is tapped, here and in the chat options (§3.1); if there is none then, the copy counts as failed. The snackbar comes after the phone has answered: `usernameCopied` "Username copied." or `usernameCopyFailed` "Couldn't copy username." The row menu on Chats (§1) uses the same function.
@@ -268,3 +269,7 @@
   - **unknown chat:** `RelayEmptyView(noResult, chatInfoUnknownTitle "Chat unavailable.", chatInfoUnknownBody "This chat isn't available on this device.")`.
   - **data.**
 - **Tests:** every state, the exact texts, the date (known, unknown, today, arriving while the page is open, another time zone), following the stored chat, copy and refused copy, 360×640 at 200% text with a 32-letter name, reading order, right-to-left, sign-out, account change and update required on the page.
+
+### Blocked people
+
+The paginated list has an explanation above the rows, which make one card like the chats (`RelayCardSlice`). Each full name wraps; the unblock button moves below it on narrow screens and at larger text sizes. No block date is shown because the model has none.

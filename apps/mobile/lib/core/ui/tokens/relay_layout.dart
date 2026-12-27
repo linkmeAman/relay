@@ -6,6 +6,10 @@ abstract final class RelayLayout {
   static const double navDockHeight = 640;
   static const double navDockTextScale = 1.3;
 
+  /// From this text scale on, parts stand below each other. Android's own
+  /// setting for 130% arrives as a hair under 1.3, so the limit is below it.
+  static const double stackTextScale = 1.29;
+
   /// Widest auth and You-hub content column.
   static const double formWidth = 440;
 

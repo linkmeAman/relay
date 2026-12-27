@@ -6,6 +6,7 @@ import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/ui/components/relay_card_slice.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
@@ -14,10 +15,10 @@ import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
-import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/blocked_people_controller.dart';
 import '../widgets/block_actions.dart';
+import '../widgets/peer_name.dart';
 
 /// Distance from the end of the list that loads the next page automatically.
 const double _loadMoreExtent = 300;
@@ -182,7 +183,7 @@ class _BlockedPeopleList extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final count = people.length + (_hasFooter ? 1 : 0);
+    final count = people.length + (_hasFooter ? 1 : 0) + 1;
     return ListView.builder(
       controller: scroll,
       padding: const EdgeInsets.symmetric(
@@ -192,7 +193,16 @@ class _BlockedPeopleList extends StatelessWidget {
       itemCount: count,
       itemBuilder: (context, index) {
         final Widget child;
-        if (index == people.length) {
+        if (index == 0) {
+          child = Padding(
+            padding: const EdgeInsets.only(bottom: RelaySpacing.lg),
+            child: Text(
+              l10n.blockedPeopleEmptyBody,
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          );
+        } else if (index == people.length + 1) {
           if (loadingMore) {
             child = Padding(
               padding: const EdgeInsets.all(RelaySpacing.lg),
@@ -226,32 +236,19 @@ class _BlockedPeopleList extends StatelessWidget {
             );
           }
         } else {
-          final person = people[index];
+          final person = people[index - 1];
           final row = _BlockedPersonRow(
             key: ValueKey(person.userId),
             handle: person.handle,
             nameHidden: person.nameHidden,
-            first: index == 0,
-            last: index == people.length - 1,
             unblocking: unblockingIds.contains(person.userId),
             onUnblock: () => onUnblock(person),
           );
-          child = index == 0
-              ? row
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Divider(
-                      height: 1,
-                      thickness: 1,
-                      indent: RelaySpacing.lg,
-                      endIndent: RelaySpacing.lg,
-                      color: scheme.outlineVariant,
-                    ),
-                    row,
-                  ],
-                );
+          child = RelayCardSlice(
+            index: index - 1,
+            length: people.length,
+            child: row,
+          );
         }
         return Center(
           child: ConstrainedBox(
@@ -269,8 +266,6 @@ class _BlockedPersonRow extends StatelessWidget {
     super.key,
     required this.handle,
     required this.nameHidden,
-    required this.first,
-    required this.last,
     required this.unblocking,
     required this.onUnblock,
   });
@@ -278,9 +273,6 @@ class _BlockedPersonRow extends StatelessWidget {
   final String handle;
   final bool nameHidden;
 
-  /// Where the card ends; it is built row by row, so each draws its corners.
-  final bool first;
-  final bool last;
   final bool unblocking;
   final VoidCallback onUnblock;
 
@@ -293,9 +285,13 @@ class _BlockedPersonRow extends StatelessWidget {
       loading: unblocking,
       onPressed: unblocking ? null : onUnblock,
     );
-    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    final stacked =
+        MediaQuery.textScalerOf(context).scale(1) > 1.2 ||
+        MediaQuery.sizeOf(context).width < 400;
     final row = RelaySettingsRow(
-      title: nameHidden ? l10n.blockedPeopleHiddenName : '@$handle',
+      title: nameHidden
+          ? l10n.blockedPeopleHiddenName
+          : shownName(context, '@$handle'),
       icon: nameHidden ? Icons.person_outline_rounded : null,
       trailing: stacked ? null : button,
     );
@@ -318,19 +314,8 @@ class _BlockedPersonRow extends StatelessWidget {
               ),
             ],
           );
-    const corner = Radius.circular(RelayRadius.md);
     // Read as one button, "@name, Unblock": a list of plain "Unblock" would
     // not say whom (UID-009).
-    return MergeSemantics(
-      child: Material(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        clipBehavior: Clip.antiAlias,
-        borderRadius: BorderRadius.vertical(
-          top: first ? corner : Radius.zero,
-          bottom: last ? corner : Radius.zero,
-        ),
-        child: content,
-      ),
-    );
+    return MergeSemantics(child: content);
   }
 }

@@ -65,12 +65,15 @@ class ChatHeader extends ConsumerWidget {
                     const SizedBox(width: RelaySpacing.md),
                     Flexible(
                       child: Text(
-                        peerName(
-                          l10n,
-                          identity.handle,
-                          deleted: identity.deleted,
+                        shownName(
+                          context,
+                          peerName(
+                            l10n,
+                            identity.handle,
+                            deleted: identity.deleted,
+                          ),
                         ),
-                        // The `@` stays in front in right-to-left languages.
+                        // A cut belongs at the end of the name.
                         textDirection: TextDirection.ltr,
                       ),
                     ),

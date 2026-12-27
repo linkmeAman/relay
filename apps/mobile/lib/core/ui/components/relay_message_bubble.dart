@@ -14,8 +14,8 @@ enum RelayBubblePosition { single, first, middle, last }
 
 /// One message in a timeline (`design/11` §5, UID-019, UID-020).
 ///
-/// Your messages are solid ember, theirs warm neutral; a failed one turns
-/// `bubbleFailed` and adds a status line with an icon and [retryLabel], and
+/// Messages use the theme's bubble roles; a failed one uses `bubbleFailed`,
+/// an error border and a status line with an icon and [retryLabel], and
 /// tapping it calls [onRetry]. The "baton" shape rounds every corner by 20
 /// except the sender-side corners that face the next bubble of the group (8)
 /// and the sender-side bottom corner of the last one (6). Time and status sit
@@ -71,8 +71,9 @@ class RelayMessageBubble extends StatelessWidget {
         _ => RelaySpacing.md,
       };
 
-  /// The baton corners for [position] on the sender's side.
-  static BorderRadius radiusFor(
+  /// The baton corners for [position] on the sender's side, which changes with
+  /// the reading direction, as the bubble's place does.
+  static BorderRadiusDirectional radiusFor(
     RelayBubblePosition position, {
     required bool outgoing,
   }) {
@@ -86,17 +87,17 @@ class RelayMessageBubble extends StatelessWidget {
       RelayBubblePosition.last => (round, baton),
     };
     return outgoing
-        ? BorderRadius.only(
-            topLeft: round,
-            bottomLeft: round,
-            topRight: top,
-            bottomRight: bottom,
+        ? BorderRadiusDirectional.only(
+            topStart: round,
+            bottomStart: round,
+            topEnd: top,
+            bottomEnd: bottom,
           )
-        : BorderRadius.only(
-            topRight: round,
-            bottomRight: round,
-            topLeft: top,
-            bottomLeft: bottom,
+        : BorderRadiusDirectional.only(
+            topEnd: round,
+            bottomEnd: round,
+            topStart: top,
+            bottomStart: bottom,
           );
   }
 
@@ -174,6 +175,7 @@ class RelayMessageBubble extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: background,
+        border: failed ? Border.all(color: scheme.error) : null,
         borderRadius: radiusFor(position, outgoing: outgoing),
       ),
       child: Column(

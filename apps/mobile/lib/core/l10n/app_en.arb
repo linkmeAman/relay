@@ -480,6 +480,8 @@
   "@newChatSearchHint": {
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."
   },
+  "newChatYourUsername": "Your username",
+  "@newChatYourUsername": {"description": "Label for the signed-in username on New chat."},
   "newChatHelp": "Relay finds people by their exact username. Ask your friend for theirs.",
   "@newChatHelp": {
     "description": "Helper under the empty New chat field (design/14 §2)."

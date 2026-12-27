@@ -314,11 +314,12 @@ void main() {
           await tester.pumpWidget(
             harness(bubble(outgoing: outgoing, position: position)),
           );
-          final radius = decorationOf(tester).borderRadius! as BorderRadius;
+          final corners = decorationOf(tester).borderRadius!;
           expect(
-            radius,
+            corners,
             RelayMessageBubble.radiusFor(position, outgoing: outgoing),
           );
+          final radius = corners.resolve(TextDirection.ltr);
           final senderBottom = outgoing
               ? radius.bottomRight
               : radius.bottomLeft;
@@ -342,6 +343,37 @@ void main() {
               expect(senderTop, round, reason: reason);
               expect(senderBottom, baton, reason: reason);
           }
+        }
+      }
+    });
+
+    testWidgets('the baton corner is on the side of the sender in both '
+        'reading directions', (tester) async {
+      for (final direction in TextDirection.values) {
+        for (final outgoing in [true, false]) {
+          await tester.pumpWidget(
+            harness(
+              Directionality(
+                textDirection: direction,
+                child: bubble(outgoing: outgoing),
+              ),
+            ),
+          );
+          final box = find
+              .descendant(
+                of: find.byType(RelayMessageBubble),
+                matching: find.byType(Container),
+              )
+              .first;
+          final radius = decorationOf(tester).borderRadius!
+              .resolve(Directionality.of(tester.element(box)));
+          final onRight = tester.getRect(box).center.dx > 400;
+          final reason = '${direction.name} ${outgoing ? 'out' : 'in'}';
+          expect(onRight, outgoing == (direction == TextDirection.ltr));
+          const baton = Radius.circular(6);
+          const round = Radius.circular(20);
+          expect(radius.bottomRight, onRight ? baton : round, reason: reason);
+          expect(radius.bottomLeft, onRight ? round : baton, reason: reason);
         }
       }
     });
@@ -436,6 +468,12 @@ void main() {
         tester.element(find.byType(RelayMessageBubble)),
       );
       expect(decorationOf(tester).color, semantic.bubbleFailed);
+      expect(
+        decorationOf(tester).border,
+        Border.all(
+          color: schemeOf(tester, find.byType(RelayMessageBubble)).error,
+        ),
+      );
       expect(find.byType(RelayStatusIcon), findsNothing);
       final line = tester.getRect(find.text('Not sent · Tap for options'));
       final icon = tester.getRect(find.byIcon(Icons.error_rounded));

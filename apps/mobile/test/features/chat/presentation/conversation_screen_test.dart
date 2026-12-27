@@ -1392,7 +1392,7 @@ void main() {
       await tester.pumpAndSettle();
       final name = find.descendant(
         of: find.byType(AppBar),
-        matching: find.text('@alice'),
+        matching: find.text('\u2066@alice\u2069'),
       );
       double x(Finder finder) => tester.getCenter(finder).dx;
       expect(x(find.text('AL')), greaterThan(x(name)));
@@ -1405,7 +1405,8 @@ void main() {
           )
           .single
           .left;
-      expect(left(0), lessThan(left(1)));
+      // 0 is the mark that keeps the name together.
+      expect(left(1), lessThan(left(2)));
     });
   });
 }

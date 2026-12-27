@@ -9,11 +9,11 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
-import '../../../../core/ui/brand/relay_wordmark.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar_button.dart';
 import '../../../../core/ui/components/relay_bottom_inset.dart';
 import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/ui/components/relay_card_slice.dart';
 import '../../../../core/ui/components/relay_chat_row.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
@@ -34,9 +34,6 @@ import '../../../../core/ui/feedback/copy_username.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 import '../widgets/peer_name.dart';
 import '../widgets/storage_recovery_banner.dart';
-
-/// Height of the wordmark in the Chats app bar (`design/14` §1).
-const double _wordmarkHeight = 22;
 
 /// Chats, the signed-in home (`design/14` §1): chats by latest activity
 /// under the connection banner, the avatar that opens You and the New chat
@@ -86,10 +83,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
     final hasChats = (count.value ?? 0) > 0;
     return Scaffold(
       appBar: RelayAppBar(
-        title: const Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: RelayWordmark(height: _wordmarkHeight),
-        ),
+        title: Text(l10n.navigationChats),
         actions: [
           if (widget.showYou) ...[
             RelayAvatarButton(
@@ -346,6 +340,8 @@ class _ConversationList extends StatelessWidget {
         child: ListView.builder(
           padding: EdgeInsets.only(
             top: RelaySpacing.xs,
+            left: RelaySpacing.lg,
+            right: RelaySpacing.lg,
             // Over the bar the button would cover the last chat for good.
             bottom:
                 relayBottomScrollPadding(context) +
@@ -353,7 +349,11 @@ class _ConversationList extends StatelessWidget {
                 RelaySpacing.xl,
           ),
           itemCount: length,
-          itemBuilder: (context, index) => _ChatRowItem(index: index),
+          itemBuilder: (context, index) => RelayCardSlice(
+            index: index,
+            length: length,
+            child: _ChatRowItem(index: index),
+          ),
         ),
       ),
     );
@@ -396,7 +396,7 @@ class _ChatRowItem extends ConsumerWidget {
     return RelayChatRow(
       handle: item.peerHandle,
       peerDeleted: item.peerDeleted,
-      title: handle,
+      title: shownName(context, handle),
       preview: kind == RelayPreviewKind.none ? l10n.chatRowNoMessages : preview,
       previewKind: kind,
       previewStatus: switch (item.previewState) {
@@ -442,7 +442,7 @@ class _ChatRowItem extends ConsumerWidget {
     RelayHaptics.selection();
     RelaySheet.show<void>(
       context,
-      title: '@$peerHandle',
+      title: shownName(context, '@$peerHandle'),
       child: RelaySettingsRow(
         title: l10n.actionCopyUsername,
         icon: Icons.content_copy_rounded,
