@@ -35,6 +35,7 @@ Current folders only; planned crates/features are added with their first consume
 | `apps/mobile/lib/features/settings/` | Settings tab: account card, devices and revoke, handle lookup, sign out (`data/`, `application/`, `presentation/`). |
 | `apps/mobile/lib/services/engine/` | Flutter engine lifecycle, URL switching, and `sessionStream` service. |
 | `apps/mobile/lib/services/mail_app/` | Platform adapter for opening the user's email app from code screens. |
+| `apps/mobile/lib/services/updates/` | Android update download adapter and state interface. |
 | `apps/mobile/lib/services/secure_storage/` | `flutter_secure_storage` persistence for `StoredSession` and `serverUrl`. |
 | `apps/mobile/test/` | Unit, router, secure-storage, and widget tests mirroring `lib/`. |
 | `crates/` | Reusable Rust client/domain/protocol crates. |

@@ -1,5 +1,6 @@
 import java.util.Base64
 import java.util.Properties
+import java.net.URI
 import org.gradle.api.GradleException
 
 plugins {
@@ -17,16 +18,36 @@ val signingProperties = Properties().apply {
 
 // Memes on means another app (ADR-069): its own ID and name follow from the Dart define, in every
 // build type, so a build with Memes can never carry the identity of Relay.
-val memes = (project.findProperty("dart-defines") as? String).orEmpty()
+val defines = (project.findProperty("dart-defines") as? String).orEmpty()
     .split(',')
     .filter { it.isNotBlank() }
     .map { String(Base64.getDecoder().decode(it.trim()), Charsets.UTF_8) }
-    .filter { it.substringBefore('=') == "RELAY_TASTE" }
+
+val memes = defines.filter { it.substringBefore('=') == "RELAY_TASTE" }
     .also { if (it.size > 1) throw GradleException("RELAY_TASTE is defined more than once") }
     .any { it == "RELAY_TASTE=true" }
 
+fun updateDefine(key: String): String {
+    val entries = defines.filter { it.substringBefore('=') == key }
+    if (entries.size > 1) throw GradleException("$key is defined more than once")
+    return entries.firstOrNull()?.substringAfter('=', "").orEmpty()
+}
+fun validHttps(value: String): Boolean = try {
+    val uri = URI(value)
+    uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null && uri.fragment == null
+} catch (_: Exception) { false }
+val updateUrl = updateDefine("RELAY_UPDATE_URL")
+val updateDownloads = updateDefine("RELAY_UPDATE_DOWNLOADS")
+if (updateUrl.isEmpty() != updateDownloads.isEmpty() ||
+    (updateUrl.isNotEmpty() && (memes || !validHttps(updateUrl) ||
+        !validHttps(updateDownloads) || URI(updateDownloads).query != null || !updateDownloads.endsWith("/") ||
+        updateDownloads.any { it == '"' || it == '\\' || it.isISOControl() }))) {
+    throw GradleException("Invalid update build settings")
+}
+
 android {
     namespace = "dev.relay.app"
+    buildFeatures { buildConfig = true }
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -37,6 +58,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.relay.app"
+        buildConfigField("String", "RELAY_UPDATE_DOWNLOADS", "\"$updateDownloads\"")
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -80,4 +102,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

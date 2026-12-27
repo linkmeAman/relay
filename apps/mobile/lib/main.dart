@@ -14,6 +14,7 @@ import 'services/secure_storage/look_store.dart';
 import 'services/mail_app/mail_app_launcher.dart';
 import 'services/secure_storage/secure_key_value_store.dart';
 import 'services/secure_storage/session_store.dart';
+import 'services/updates/app_updater.dart';
 
 /// Initializes startup and provider overrides, with retry on failure
 /// (UIA-001, UIA-025, ADR-033).
@@ -55,6 +56,7 @@ Future<void> main() async {
           return ProviderScope(
             overrides: [
               ...scope.overrides,
+              appUpdaterProvider.overrideWithValue(MethodChannelAppUpdater()),
               mailAppLauncherProvider.overrideWithValue(
                 MethodChannelMailAppLauncher(),
               ),
