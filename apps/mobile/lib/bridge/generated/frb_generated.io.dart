@@ -44,7 +44,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BlockedPeoplePage dco_decode_blocked_people_page(dynamic raw);
 
+@protected BlockedPeoplePageV2 dco_decode_blocked_people_page_v_2(dynamic raw);
+
 @protected BlockedPersonRow dco_decode_blocked_person_row(dynamic raw);
+
+@protected BlockedPersonRowV2 dco_decode_blocked_person_row_v_2(dynamic raw);
 
 @protected bool dco_decode_bool(dynamic raw);
 
@@ -101,6 +105,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected List<String> dco_decode_list_String(dynamic raw);
 
 @protected List<BlockedPersonRow> dco_decode_list_blocked_person_row(dynamic raw);
+
+@protected List<BlockedPersonRowV2> dco_decode_list_blocked_person_row_v_2(dynamic raw);
 
 @protected List<ChatMessage> dco_decode_list_chat_message(dynamic raw);
 
@@ -190,7 +196,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BlockedPeoplePage sse_decode_blocked_people_page(SseDeserializer deserializer);
 
+@protected BlockedPeoplePageV2 sse_decode_blocked_people_page_v_2(SseDeserializer deserializer);
+
 @protected BlockedPersonRow sse_decode_blocked_person_row(SseDeserializer deserializer);
+
+@protected BlockedPersonRowV2 sse_decode_blocked_person_row_v_2(SseDeserializer deserializer);
 
 @protected bool sse_decode_bool(SseDeserializer deserializer);
 
@@ -247,6 +257,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected List<String> sse_decode_list_String(SseDeserializer deserializer);
 
 @protected List<BlockedPersonRow> sse_decode_list_blocked_person_row(SseDeserializer deserializer);
+
+@protected List<BlockedPersonRowV2> sse_decode_list_blocked_person_row_v_2(SseDeserializer deserializer);
 
 @protected List<ChatMessage> sse_decode_list_chat_message(SseDeserializer deserializer);
 
@@ -336,7 +348,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_blocked_people_page(BlockedPeoplePage self, SseSerializer serializer);
 
+@protected void sse_encode_blocked_people_page_v_2(BlockedPeoplePageV2 self, SseSerializer serializer);
+
 @protected void sse_encode_blocked_person_row(BlockedPersonRow self, SseSerializer serializer);
+
+@protected void sse_encode_blocked_person_row_v_2(BlockedPersonRowV2 self, SseSerializer serializer);
 
 @protected void sse_encode_bool(bool self, SseSerializer serializer);
 
@@ -393,6 +409,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
 @protected void sse_encode_list_blocked_person_row(List<BlockedPersonRow> self, SseSerializer serializer);
+
+@protected void sse_encode_list_blocked_person_row_v_2(List<BlockedPersonRowV2> self, SseSerializer serializer);
 
 @protected void sse_encode_list_chat_message(List<ChatMessage> self, SseSerializer serializer);
 

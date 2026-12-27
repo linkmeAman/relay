@@ -661,6 +661,7 @@ async fn command(args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> std::proces
         .env_remove("RELAY_DATABASE_URL")
         .env_remove("RELAY_MATCHING_TESTERS")
         .env("RELAY_MATCHING", "true")
+        .env("RELAY_CONTACT_STOPS", "true")
         .env(
             "RELAY_MATCHING_OWN_ACCOUNTS",
             format!("{},{}", person(1), person(2)),

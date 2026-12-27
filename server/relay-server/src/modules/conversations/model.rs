@@ -122,6 +122,7 @@ impl BlockedPersonCursor {
 pub struct BlockedPerson {
     pub user_id: UserId,
     pub handle: String,
+    pub name_hidden: bool,
     pub created_at: OffsetDateTime,
 }
 

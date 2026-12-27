@@ -17,6 +17,8 @@ pub enum ConfigError {
     InvalidBindAddress,
     #[error("RELAY_METRICS_ADDR must be a valid socket address")]
     InvalidMetricsAddress,
+    #[error("RELAY_MATCHING requires RELAY_CONTACT_STOPS to be enabled")]
+    MatchingRequiresContactStops,
     #[error("RELAY_CONTACT_STOPS must be true or false")]
     InvalidContactStops,
     #[error("RELAY_DELETION_ON_OWNER_ONLY_SERVER must be true or false")]
@@ -58,6 +60,16 @@ pub fn contact_stops_enabled(
         Some("true") => Ok(true),
         Some(_) => Err(ConfigError::InvalidContactStops),
     }
+}
+
+pub fn validate_matching_contact_stops(
+    matching: bool,
+    contact_stops: bool,
+) -> Result<(), ConfigError> {
+    if matching && !contact_stops {
+        return Err(ConfigError::MatchingRequiresContactStops);
+    }
+    Ok(())
 }
 
 /// Allows deletion only on a private server whose owner is its sole user.
@@ -209,6 +221,22 @@ mod tests {
         assert!(super::contact_stops_enabled(|_| Some("true".into())).unwrap());
         for invalid in ["", "1", "TRUE", " true "] {
             assert!(super::contact_stops_enabled(|_| Some(invalid.into())).is_err());
+        }
+    }
+
+    #[test]
+    fn matching_requires_contact_stops() {
+        for matching in [false, true] {
+            for stops in [false, true] {
+                let result = super::validate_matching_contact_stops(matching, stops);
+                assert_eq!(result.is_err(), matching && !stops);
+                if let Err(error) = result {
+                    assert_eq!(
+                        error.to_string(),
+                        "RELAY_MATCHING requires RELAY_CONTACT_STOPS to be enabled"
+                    );
+                }
+            }
         }
     }
 

@@ -7,23 +7,33 @@ import '../data/contacts_repository.dart';
 
 /// One person in the Settings -> Blocked people list (UIA-018, ADR-063).
 class BlockedPersonItem {
-  const BlockedPersonItem({required this.userId, required this.handle});
+  const BlockedPersonItem({
+    required this.userId,
+    required this.handle,
+    this.nameHidden = false,
+  });
 
   factory BlockedPersonItem.fromData(BlockedPerson person) {
-    return BlockedPersonItem(userId: person.userId, handle: person.handle);
+    return BlockedPersonItem(
+      userId: person.userId,
+      handle: person.handle,
+      nameHidden: person.nameHidden,
+    );
   }
 
   final String userId;
   final String handle;
+  final bool nameHidden;
 
   @override
   bool operator ==(Object other) =>
       other is BlockedPersonItem &&
       other.userId == userId &&
-      other.handle == handle;
+      other.handle == handle &&
+      other.nameHidden == nameHidden;
 
   @override
-  int get hashCode => Object.hash(userId, handle);
+  int get hashCode => Object.hash(userId, handle, nameHidden);
 }
 
 /// How an unblock from the list ended.

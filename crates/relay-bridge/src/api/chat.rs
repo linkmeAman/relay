@@ -65,8 +65,26 @@ pub struct ChatContactState {
 pub struct BlockedPersonRow {
     /// Account UUID.
     pub user_id: String,
-    /// Verified handle.
+    /// Verified handle, or empty when hidden.
     pub handle: String,
+}
+
+/// A blocked person with name visibility.
+pub struct BlockedPersonRowV2 {
+    /// Account UUID.
+    pub user_id: String,
+    /// Verified handle, or empty when hidden.
+    pub handle: String,
+    /// Whether the name is hidden.
+    pub name_hidden: bool,
+}
+
+/// One page of blocked people with name visibility.
+pub struct BlockedPeoplePageV2 {
+    /// People on this page.
+    pub people: Vec<BlockedPersonRowV2>,
+    /// Opaque cursor for the next page.
+    pub next_cursor: Option<String>,
 }
 
 /// One page of blocked people.
@@ -445,15 +463,37 @@ pub async fn chat_set_blocked(
 
 /// Read one page of blocked people.
 pub async fn chat_blocked_people(cursor: Option<String>) -> Result<BlockedPeoplePage, BridgeError> {
-    guard_async(with_chat(|chat, _| async move {
-        let page = chat.blocked_people(cursor).await?;
+    guard_async(async {
+        let page = chat_blocked_people_v2(cursor).await?;
         Ok(BlockedPeoplePage {
             people: page
                 .people
                 .into_iter()
                 .map(|person| BlockedPersonRow {
+                    user_id: person.user_id,
+                    handle: person.handle,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    })
+    .await
+}
+
+/// Read one page of blocked people with name visibility.
+pub async fn chat_blocked_people_v2(
+    cursor: Option<String>,
+) -> Result<BlockedPeoplePageV2, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let page = chat.blocked_people(cursor).await?;
+        Ok(BlockedPeoplePageV2 {
+            people: page
+                .people
+                .into_iter()
+                .map(|person| BlockedPersonRowV2 {
                     user_id: person.user_id.to_string(),
                     handle: person.handle,
+                    name_hidden: person.name_hidden,
                 })
                 .collect(),
             next_cursor: page.next_cursor,

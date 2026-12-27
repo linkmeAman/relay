@@ -55,6 +55,39 @@ Finder _unblock(String handle) => find.descendant(
 );
 
 void main() {
+  testWidgets('a hidden name stays readable and can be unblocked', (
+    tester,
+  ) async {
+    final contacts = _with(const {
+      null: BlockedPeoplePage(
+        people: [BlockedPerson(userId: 'hidden', handle: '', nameHidden: true)],
+      ),
+    });
+    await _pump(tester, contacts);
+    expect(find.text('Somebody from Memes'), findsOneWidget);
+    expect(find.byIcon(Icons.person_outline_rounded), findsOneWidget);
+    await tester.tap(find.text('Unblock'));
+    await tester.pumpAndSettle();
+    expect(contacts.changes, ['unblock hidden -']);
+    expect(find.text('Unblocked somebody from Memes.'), findsOneWidget);
+  });
+
+  testWidgets('a hidden name appears in an unblock error', (tester) async {
+    final contacts = _with(const {
+      null: BlockedPeoplePage(
+        people: [BlockedPerson(userId: 'hidden', handle: '', nameHidden: true)],
+      ),
+    })..changeFailure = const RelayFailure(RelayErrorCode.notFound);
+    await _pump(tester, contacts);
+    await tester.tap(find.text('Unblock'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text("Couldn't unblock somebody from Memes. Try again."),
+      findsOneWidget,
+    );
+    expect(find.text('Somebody from Memes'), findsOneWidget);
+  });
+
   testWidgets('loading, then nobody', (tester) async {
     final contacts = FakeContactsRepository();
     final gate = contacts.readGate = Completer<void>();
@@ -137,7 +170,7 @@ void main() {
     expect(find.text('@bob'), findsOneWidget);
   });
 
-  testWidgets('Unblock asks once and removes the row after the answer', (
+  testWidgets('Unblock starts once and removes the row after it succeeds', (
     tester,
   ) async {
     final contacts = _twoPeople();

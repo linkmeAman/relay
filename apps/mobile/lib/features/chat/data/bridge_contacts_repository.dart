@@ -40,7 +40,11 @@ class BridgeContactsRepository implements ContactsRepository {
     return BlockedPeoplePage(
       people: [
         for (final person in page.people)
-          BlockedPerson(userId: person.userId, handle: person.handle),
+          BlockedPerson(
+            userId: person.userId,
+            handle: person.handle,
+            nameHidden: person.nameHidden,
+          ),
       ],
       nextCursor: page.nextCursor,
     );

@@ -34,6 +34,9 @@ Future<void>  chatSetBlocked({required String userId , String? conversationId , 
 /// Read one page of blocked people.
 Future<BlockedPeoplePage>  chatBlockedPeople({String? cursor }) => RustLib.instance.api.crateApiChatChatBlockedPeople(cursor: cursor);
 
+/// Read one page of blocked people with name visibility.
+Future<BlockedPeoplePageV2>  chatBlockedPeopleV2({String? cursor }) => RustLib.instance.api.crateApiChatChatBlockedPeopleV2(cursor: cursor);
+
 /// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
 Future<ChatOpenOutcome>  chatOpenOutcome() => RustLib.instance.api.crateApiChatChatOpenOutcome();
 
@@ -96,11 +99,38 @@ final String? nextCursor;
 
             }
 
+/// One page of blocked people with name visibility.
+class BlockedPeoplePageV2  {
+                /// People on this page.
+final List<BlockedPersonRowV2> people;
+/// Opaque cursor for the next page.
+final String? nextCursor;
+
+                const BlockedPeoplePageV2({required this.people ,this.nextCursor ,});
+
+
+
+
+
+        @override
+        int get hashCode => people.hashCode^nextCursor.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is BlockedPeoplePageV2 &&
+                runtimeType == other.runtimeType
+                && people == other.people&& nextCursor == other.nextCursor;
+
+            }
+
 /// A blocked person.
 class BlockedPersonRow  {
                 /// Account UUID.
 final String userId;
-/// Verified handle.
+/// Verified handle, or empty when hidden.
 final String handle;
 
                 const BlockedPersonRow({required this.userId ,required this.handle ,});
@@ -120,6 +150,35 @@ final String handle;
             other is BlockedPersonRow &&
                 runtimeType == other.runtimeType
                 && userId == other.userId&& handle == other.handle;
+
+            }
+
+/// A blocked person with name visibility.
+class BlockedPersonRowV2  {
+                /// Account UUID.
+final String userId;
+/// Verified handle, or empty when hidden.
+final String handle;
+/// Whether the name is hidden.
+final bool nameHidden;
+
+                const BlockedPersonRowV2({required this.userId ,required this.handle ,required this.nameHidden ,});
+
+
+
+
+
+        @override
+        int get hashCode => userId.hashCode^handle.hashCode^nameHidden.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is BlockedPersonRowV2 &&
+                runtimeType == other.runtimeType
+                && userId == other.userId&& handle == other.handle&& nameHidden == other.nameHidden;
 
             }
 

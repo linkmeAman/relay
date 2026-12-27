@@ -1240,6 +1240,12 @@
   "@blockedPeopleLoadingMore": {
     "description": "Loading label while fetching another page of blocked people."
   },
+  "blockedPeopleHiddenName": "Somebody from Memes",
+  "@blockedPeopleHiddenName": {"description": "Name for a blocked introduction whose identity is hidden."},
+  "blockedPeopleHiddenUnblocked": "Unblocked somebody from Memes.",
+  "@blockedPeopleHiddenUnblocked": {"description": "Snackbar after unblocking a person whose name is hidden."},
+  "blockedPeopleHiddenUnblockFailed": "Couldn't unblock somebody from Memes. Try again.",
+  "@blockedPeopleHiddenUnblockFailed": {"description": "Error after failing to unblock a person whose name is hidden."},
   "blockedPeopleUnblocked": "Unblocked @{handle}.",
   "@blockedPeopleUnblocked": {
     "description": "Snackbar shown after unblocking someone from Blocked people.",

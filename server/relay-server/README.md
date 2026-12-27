@@ -13,6 +13,7 @@ network and MUST NEVER publish the metrics port publicly.
 
 `RELAY_CONTACT_STOPS` defaults to off. Turn it on only when every running
 server instance enforces contact stops, as required by ADR-063.
+`RELAY_MATCHING` defaults to off; enabling it requires `RELAY_CONTACT_STOPS=true`.
 
 | Folder | Responsibility |
 |---|---|

@@ -1632,6 +1632,24 @@ abstract class AppLocalizations {
   /// **'Loading more'**
   String get blockedPeopleLoadingMore;
 
+  /// Name for a blocked introduction whose identity is hidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Somebody from Memes'**
+  String get blockedPeopleHiddenName;
+
+  /// Snackbar after unblocking a person whose name is hidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Unblocked somebody from Memes.'**
+  String get blockedPeopleHiddenUnblocked;
+
+  /// Error after failing to unblock a person whose name is hidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t unblock somebody from Memes. Try again.'**
+  String get blockedPeopleHiddenUnblockFailed;
+
   /// Snackbar shown after unblocking someone from Blocked people.
   ///
   /// In en, this message translates to:
