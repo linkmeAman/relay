@@ -17,6 +17,8 @@ import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/core/ui/components/relay_nav_bar.dart';
 import 'package:relay/core/ui/components/relay_settings_row.dart';
+import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
@@ -108,10 +110,17 @@ class _App {
   GoRouter get router => container.read(appRouterProvider);
   String get location => router.state.uri.toString();
 
-  Future<void> pump(WidgetTester tester, {bool settle = true}) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    bool settle = true,
+    RelayLook look = RelayLook.fresh,
+  }) async {
     addTearDown(container.dispose);
     await tester.pumpWidget(
-      UncontrolledProviderScope(container: container, child: const RelayApp()),
+      UncontrolledProviderScope(
+        container: container,
+        child: RelayApp(look: look),
+      ),
     );
     if (settle) {
       await tester.pumpAndSettle();
@@ -183,13 +192,17 @@ void main() {
         expect(find.byType(RelayNavBar), findsNothing);
         expect(find.textContaining('Memes'), findsNothing);
         for (final title in ['Devices', 'Settings', 'Sign out']) {
+          final row = find.widgetWithText(RelaySettingsRow, title);
+          final context = tester.element(row);
+          final colors = RelaySemanticColors.of(context).iconTile;
+          final icon = tester.widget<Icon>(
+            find.descendant(of: row, matching: find.byType(Icon)).first,
+          );
           expect(
-            tester
-                .widget<RelaySettingsRow>(
-                  find.widgetWithText(RelaySettingsRow, title),
-                )
-                .tone,
-            isNull,
+            icon.color,
+            title == 'Sign out'
+                ? Theme.of(context).colorScheme.onError
+                : colors.on,
           );
         }
 
@@ -275,7 +288,7 @@ void main() {
     });
 
     testWidgets(
-      'shows three-place bar, hides avatar on Chats, tones You rows',
+      'shows three-place bar, hides avatar on Chats, colors You rows',
       (tester) async {
         final app = _App(taste: true);
         await app.pump(tester);
@@ -295,27 +308,28 @@ void main() {
         await _tap(tester, 'You');
         expect(app.location, AppRoutes.you);
         expect(find.byType(YouScreen), findsOneWidget);
-        expect(
-          tester
-              .widget<RelaySettingsRow>(
-                find.widgetWithText(RelaySettingsRow, 'Devices'),
-              )
-              .tone,
-          RelaySettingsTone.accent,
-        );
-        expect(
-          tester
-              .widget<RelaySettingsRow>(
-                find.widgetWithText(RelaySettingsRow, 'Settings'),
-              )
-              .tone,
-          RelaySettingsTone.brand,
-        );
-        final signOutRow = tester.widget<RelaySettingsRow>(
-          find.widgetWithText(RelaySettingsRow, 'Sign out'),
-        );
-        expect(signOutRow.destructive, isTrue);
-        expect(signOutRow.tone, RelaySettingsTone.brand);
+        for (final title in ['Devices', 'Settings', 'Sign out']) {
+          final row = find.widgetWithText(RelaySettingsRow, title);
+          final context = tester.element(row);
+          final scheme = Theme.of(context).colorScheme;
+          final tile = RelaySemanticColors.of(context).iconTile;
+          final icon = tester.widget<Icon>(
+            find.descendant(of: row, matching: find.byType(Icon)).first,
+          );
+          expect(icon.color, title == 'Sign out' ? scheme.onError : tile.on);
+          final container = tester.widget<Container>(
+            find
+                .ancestor(
+                  of: find.byWidget(icon),
+                  matching: find.byType(Container),
+                )
+                .first,
+          );
+          expect(
+            (container.decoration! as BoxDecoration).color,
+            title == 'Sign out' ? scheme.error : tile.fill,
+          );
+        }
 
         await _tap(tester, 'Chats');
         expect(app.location, AppRoutes.chats);
@@ -850,7 +864,12 @@ void main() {
           addTearDown(tester.platformDispatcher.clearAllTestValues);
 
           final app = _App(taste: true);
-          await app.pump(tester);
+          await app.pump(
+            tester,
+            look: brightness == Brightness.light
+                ? RelayLook.fresh
+                : RelayLook.pop,
+          );
 
           for (final route in [
             AppRoutes.chats,

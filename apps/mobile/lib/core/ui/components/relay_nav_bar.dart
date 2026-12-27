@@ -17,6 +17,7 @@ class RelayNavItem {
     required this.selectedIcon,
     required this.label,
     required this.semantics,
+    required this.area,
     this.count = 0,
     this.dot = false,
   });
@@ -25,6 +26,7 @@ class RelayNavItem {
   final Widget selectedIcon;
   final String label;
   final String semantics;
+  final RelayAreaColors area;
   final int count;
   final bool dot;
 }
@@ -58,7 +60,7 @@ class RelayNavBar extends StatelessWidget {
         docked ? 0 : RelaySpacing.lg,
         0,
         docked ? 0 : RelaySpacing.lg,
-        docked ? 0 : media.padding.bottom + RelaySpacing.sm,
+        docked ? media.padding.bottom : media.padding.bottom + RelaySpacing.sm,
       ),
       child: Align(
         alignment: Alignment.bottomCenter,
@@ -70,23 +72,26 @@ class RelayNavBar extends StatelessWidget {
             minHeight: RelaySize.navigationBar,
           ),
           child: Material(
-            color: scheme.surfaceContainerLowest,
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(
+                color: RelaySemanticColors.of(context).cardBorder,
+              ),
+              borderRadius: docked
+                  ? const BorderRadius.vertical(
+                      top: Radius.circular(RelayRadius.lg),
+                    )
+                  : BorderRadius.circular(RelayRadius.pill),
+            ),
             elevation: 6,
             shadowColor: scheme.shadow.withValues(alpha: .22),
-            borderRadius: docked
-                ? const BorderRadius.vertical(
-                    top: Radius.circular(RelayRadius.lg),
-                  )
-                : BorderRadius.circular(RelayRadius.pill),
             clipBehavior: Clip.antiAlias,
             child: Padding(
               padding: EdgeInsets.fromLTRB(
                 RelaySpacing.navigationInset,
                 RelaySpacing.navigationInset,
                 RelaySpacing.navigationInset,
-                docked
-                    ? media.padding.bottom + RelaySpacing.navigationInset
-                    : RelaySpacing.navigationInset,
+                RelaySpacing.navigationInset,
               ),
               child: Stack(
                 children: [
@@ -100,7 +105,12 @@ class RelayNavBar extends StatelessWidget {
                         heightFactor: 1,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
+                            gradient: LinearGradient(
+                              colors: [
+                                items[selectedIndex].area.fill,
+                                items[selectedIndex].area.fillEnd,
+                              ],
+                            ),
                             borderRadius: BorderRadius.circular(
                               RelayRadius.pill,
                             ),
@@ -155,33 +165,30 @@ class RelayNavBar extends StatelessWidget {
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Badge(
-                                        backgroundColor: RelaySemanticColors.of(
-                                          context,
-                                        ).unreadBadge,
-                                        textColor: RelaySemanticColors.of(
-                                          context,
-                                        ).onUnreadBadge,
-                                        isLabelVisible:
-                                            items[i].dot || items[i].count > 0,
-                                        label: items[i].count > 0
-                                            ? Text(
-                                                RelayBadge.textOf(
-                                                  items[i].count,
-                                                ),
-                                              )
-                                            : null,
-                                        child: IconTheme(
-                                          data: IconThemeData(
-                                            size: RelaySize.icon,
-                                            color: i == selectedIndex
-                                                ? scheme.primary
-                                                : scheme.onSurfaceVariant,
+                                      Stack(
+                                        clipBehavior: Clip.none,
+                                        children: [
+                                          IconTheme(
+                                            data: IconThemeData(
+                                              size: RelaySize.icon,
+                                              color: i == selectedIndex
+                                                  ? items[i].area.on
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                            child: i == selectedIndex
+                                                ? items[i].selectedIcon
+                                                : items[i].icon,
                                           ),
-                                          child: i == selectedIndex
-                                              ? items[i].selectedIcon
-                                              : items[i].icon,
-                                        ),
+                                          if (items[i].dot ||
+                                              items[i].count > 0)
+                                            PositionedDirectional(
+                                              top: -RelaySpacing.xs,
+                                              start: RelaySpacing.lg,
+                                              child: _NavBadge(
+                                                count: items[i].count,
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                       const SizedBox(
                                         height:
@@ -195,7 +202,7 @@ class RelayNavBar extends StatelessWidget {
                                             .labelMedium
                                             ?.copyWith(
                                               color: i == selectedIndex
-                                                  ? scheme.onPrimaryContainer
+                                                  ? items[i].area.on
                                                   : scheme.onSurfaceVariant,
                                               fontWeight: i == selectedIndex
                                                   ? FontWeight.w600
@@ -218,7 +225,7 @@ class RelayNavBar extends StatelessWidget {
         ),
       ),
     );
-    if (docked) return bar;
+    if (docked) return ColoredBox(color: scheme.surface, child: bar);
     // The page scrolls away under the floating bar: it fades out behind it, so
     // that nothing shows through, beside or below it.
     final ground = Theme.of(context).scaffoldBackgroundColor;
@@ -241,6 +248,47 @@ class RelayNavBar extends StatelessWidget {
         ),
         bar,
       ],
+    );
+  }
+}
+
+class _NavBadge extends StatelessWidget {
+  const _NavBadge({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = RelaySemanticColors.of(context);
+    return Container(
+      constraints: const BoxConstraints(
+        minWidth: RelaySpacing.md,
+        minHeight: RelaySpacing.md,
+      ),
+      padding: count > 0
+          ? const EdgeInsets.symmetric(horizontal: RelaySpacing.xs)
+          : EdgeInsets.zero,
+      decoration: BoxDecoration(
+        color: colors.unreadBadge,
+        border: Border.all(
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
+          width: RelaySpacing.navigationItemInset,
+        ),
+        borderRadius: BorderRadius.circular(RelayRadius.pill),
+      ),
+      child: count > 0
+          // The number may not cover the label below it: it grows less than the
+          // text around it. Screen readers get it from the tab's own label.
+          ? MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.3,
+              child: Text(
+                RelayBadge.textOf(count),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: colors.onUnreadBadge),
+              ),
+            )
+          : null,
     );
   }
 }

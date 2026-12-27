@@ -35,7 +35,7 @@
 ├──────────────────────────────┤
 │ ⟳ Connecting…                │  RelayConnectionBanner (only when not live > 2 s)
 ├──────────────────────────────┤
-│ (AS) @asha            14:02  │  RelayChatRow (unread: bold + ember time + badge)
+│ (AS) @asha            14:02  │  RelayChatRow (unread: bold + `primary` time + badge)
 │      You: see you there ✓  ② │
 │ (RK) @rohan        Yesterday │
 │      Haha that's perfect     │
@@ -136,7 +136,7 @@
 │ ╰────────────╯ 14:01         │
 │ ─────── New messages ─────── │  RelayUnreadDivider (only at open)
 │               ╭───────────╮  │
-│               │ yes! 5 min│  │  outgoing (ember) last → baton corner bottom-right
+│               │ yes! 5 min│  │  outgoing last → baton corner bottom-right
 │               │   14:02 ✓ │  │
 │               ╰──────────╯   │
 │                          (↓2)│  jump-to-latest (when scrolled up), badge = new while away

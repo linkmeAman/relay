@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/l10n/app_localizations.dart';
 import '../core/ui/theme/app_theme.dart';
+import '../core/ui/theme/relay_look.dart';
 import '../features/auth/application/session_controller.dart';
 import '../features/auth/application/session_state.dart';
 import '../features/chat/application/chat_providers.dart';
@@ -19,7 +22,9 @@ import 'router/app_router.dart';
 /// App composition (UIA-001, UIA-037): theme, router, lifecycle observer, and
 /// the one-time session restore.
 class RelayApp extends ConsumerStatefulWidget {
-  const RelayApp({super.key});
+  const RelayApp({super.key, this.look = RelayLook.fresh});
+
+  final RelayLook look;
 
   @override
   ConsumerState<RelayApp> createState() => _RelayAppState();
@@ -116,9 +121,11 @@ class _RelayAppState extends ConsumerState<RelayApp> {
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: ThemeMode.system,
+      theme: AppTheme.forLook(widget.look),
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: AppTheme.overlayFor(Theme.of(context).colorScheme),
+        child: child!,
+      ),
       routerConfig: router,
     );
   }

@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 // Read marking while a full page lies over an open chat (`design/14` §3.2).
 // The covering pages are stand-ins on real go_router routes; with the app's own
 // router it is the chat's info page.
@@ -485,7 +487,7 @@ Future<_Rig> _pumpAt(
 Widget _app(_Rig rig) => UncontrolledProviderScope(
   container: rig.container,
   child: MaterialApp.router(
-    theme: AppTheme.light(),
+    theme: AppTheme.forLook(RelayLook.fresh),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     routerConfig: rig.router,

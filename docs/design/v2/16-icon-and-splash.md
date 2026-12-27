@@ -49,7 +49,7 @@ Glyph color is `#FFFFFF` on ember. The same geometry is used by the `RelayMark` 
   - `ic_launcher_background #C2381A`
   - `splash_background #C2381A`
   - `splash_glyph #FFFFFF`
-- **`res/values-night/colors.xml`:** `splash_background #17120F`, `splash_glyph #FF8A65`. The launcher background stays ember.
+- **Night mode:** Uses the same ember background and white splash glyph from `res/values/colors.xml`.
 - **`res/drawable/ic_launcher_foreground.xml`:**
   ```xml
   <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -93,12 +93,12 @@ Glyph color is `#FFFFFF` on ember. The same geometry is used by the `RelayMark` 
   </layer-list>
   ```
 - **`NormalTheme`:** `android:windowBackground` = `@color/splash_background`. That way the first Flutter frame (BootScreen, the same color and the same 288 dp viewport mark) continues the splash with no white flash.
-- **Night themes:** `values-night` styles reference the same colors; the color resources switch by `-night`.
+- **Night themes:** `values-night` styles use the same ember background and white mark as the default appearance (ADR-073).
 
 ## 6. iOS launch screen
 
-- **`Assets.xcassets/LaunchBackground.colorset`:** any appearance `#C2381A`, dark `#17120F`.
-- **`Assets.xcassets/LaunchImage.imageset`:** replace the placeholders with the 108-unit viewport rendered at 288 pt (1x 288, 2x 576, 3x 864 px), white on transparent. For dark mode, add a dark appearance variant in `#FF8A65`.
+- **`Assets.xcassets/LaunchBackground.colorset`:** any appearance and dark `#C2381A`.
+- **`Assets.xcassets/LaunchImage.imageset`:** replace the placeholders with the 108-unit viewport rendered at 288 pt (1x 288, 2x 576, 3x 864 px), white on transparent. The same white glyph is used in dark mode.
 - **`LaunchScreen.storyboard`:** the view background is the named color `LaunchBackground`. The image view is centered at 288×288 pt and shows `LaunchImage`.
 - **`AppIcon.appiconset/Contents.json`:** use the single-size format with dark and tinted entries (`phases/P6`). Delete the old per-size PNGs.
 

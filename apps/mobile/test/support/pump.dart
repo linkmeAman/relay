@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,7 +18,7 @@ Widget relayTestApp(
   return ProviderScope(
     overrides: overrides,
     child: MaterialApp(
-      theme: theme ?? AppTheme.light(),
+      theme: theme ?? AppTheme.forLook(RelayLook.fresh),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, inner) => MediaQuery(

@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,8 +13,8 @@ Widget _app({
   ThemeMode mode = ThemeMode.light,
   TextScaler textScaler = TextScaler.noScaling,
 }) => MaterialApp(
-  theme: AppTheme.light(),
-  darkTheme: AppTheme.dark(),
+  theme: AppTheme.forLook(RelayLook.fresh),
+  darkTheme: AppTheme.forLook(RelayLook.pop),
   themeMode: mode,
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
@@ -37,8 +38,8 @@ Color _background(WidgetTester tester) => tester
 
 void main() {
   for (final (mode, semantic) in [
-    (ThemeMode.light, RelayColors.lightSemantic),
-    (ThemeMode.dark, RelayColors.darkSemantic),
+    (ThemeMode.light, RelayColors.freshSemantic),
+    (ThemeMode.dark, RelayColors.popSemantic),
   ]) {
     testWidgets('${mode.name}: the native splash continues pixel for pixel', (
       tester,
@@ -75,7 +76,7 @@ void main() {
     final context = tester.element(find.byType(CircularProgressIndicator));
     expect(
       spinner.color ?? Theme.of(context).colorScheme.primary,
-      RelayColors.lightSemantic.brandGlyphOnSplash,
+      RelayColors.freshSemantic.brandGlyphOnSplash,
     );
   });
 

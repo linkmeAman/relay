@@ -32,7 +32,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 
 ### RelayFab (New)
 - **API:** `RelayFab({required String label, required IconData icon, required VoidCallback onPressed, bool extended = true})`
-- An M3 extended FAB in ember (`primary`/`onPrimary`), pill shaped, elevation 3, 56 dp tall.
+- An M3 extended FAB in `primary`/`onPrimary`, pill shaped, elevation 3, 56 dp tall.
 - When `extended` changes, the label animates out over `RelayMotion.short`. The tooltip is always set to `label`.
 - **Goldens:** `fab_extended`, `fab_collapsed`.
 
@@ -174,7 +174,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 
 ### RelaySettingsRow (New; replaces RelayListTile for non-chat rows)
 - **API:** `RelaySettingsRow({required String title, String? subtitle, IconData? icon, Widget? trailing, VoidCallback? onTap, bool destructive = false, bool chevron = false})`
-- At least 56 dp tall (72 with a subtitle). A 24 dp leading icon in `onSurfaceVariant` (`error` when destructive). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget or `chevron_right_rounded`.
+- At least 56 dp tall (72 with a subtitle). A 24 dp leading icon in `onSurfaceVariant` (`error` when destructive, with a clear verb; ADR-073). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget or `chevron_right_rounded`.
 
 ### RelaySheet (New)
 - **API:** `RelaySheet.show<T>(BuildContext context, {required String title, required Widget child, bool scrollControlled = true})`
@@ -223,7 +223,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
   - Padding is `md` horizontal and `sm` vertical.
   - Body in bodyLarge. Time and status sit at the bottom right inside the bubble (labelSmall tabular + `RelayStatusIcon` 16 dp), in the bubble's meta color. At 200% text they wrap onto their own line.
 - **Colors:**
-  - Outgoing uses `bubbleOutgoing` (ember).
+  - Outgoing uses the calm `bubbleOutgoing` tone of the chosen look (ADR-073).
   - Incoming uses `bubbleIncoming`.
   - Failed outgoing uses `bubbleFailed`, with a status line under the text: `error_rounded` + "Not sent · Tap for options".
 - **Shape:** the baton corners from `design/10` §5, chosen by `position` and direction.

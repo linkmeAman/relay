@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -217,7 +219,7 @@ void main() {
       ProviderScope(
         overrides: overrides(FakeSettingsRepository()),
         child: MaterialApp.router(
-          theme: AppTheme.light(),
+          theme: AppTheme.forLook(RelayLook.fresh),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           routerConfig: router,

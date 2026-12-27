@@ -1,3 +1,4 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/ui/components/relay_async_view.dart';
@@ -14,7 +15,7 @@ import 'package:relay/core/ui/theme/app_theme.dart';
 
 Widget wrap(Widget child, {TextScaler textScaler = TextScaler.noScaling}) {
   return MaterialApp(
-    theme: AppTheme.light(),
+    theme: AppTheme.forLook(RelayLook.fresh),
     builder: (context, inner) => MediaQuery(
       data: MediaQuery.of(context).copyWith(textScaler: textScaler),
       child: inner!,

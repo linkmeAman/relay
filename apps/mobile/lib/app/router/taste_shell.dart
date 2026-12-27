@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/ui/brand/relay_meme_icon.dart';
 import '../../core/ui/components/relay_nav_bar.dart';
+import '../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/chat/application/chat_providers.dart';
 import '../../features/taste/application/taste_access_controller.dart';
@@ -97,6 +98,7 @@ class _TasteShellState extends ConsumerState<TasteShell> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final colors = RelaySemanticColors.of(context);
     final identity = ref.watch(
       sessionControllerProvider.select((session) => session.identity),
     );
@@ -137,6 +139,7 @@ class _TasteShellState extends ConsumerState<TasteShell> {
                 onSelected: _choose,
                 items: [
                   RelayNavItem(
+                    area: colors.areaChats,
                     icon: const Icon(Icons.chat_bubble_outline_rounded),
                     selectedIcon: const Icon(Icons.chat_bubble_rounded),
                     label: l10n.navigationChats,
@@ -148,12 +151,14 @@ class _TasteShellState extends ConsumerState<TasteShell> {
                     count: unreadChats,
                   ),
                   RelayNavItem(
+                    area: colors.areaMemes,
                     icon: const RelayMemeIcon(),
                     selectedIcon: const RelayMemeIcon(filled: true),
                     label: l10n.tasteTitle,
                     semantics: l10n.navigationTab(l10n.tasteTitle, 2, 3),
                   ),
                   RelayNavItem(
+                    area: colors.areaYou,
                     icon: const Icon(Icons.person_outline_rounded),
                     selectedIcon: const Icon(Icons.person_rounded),
                     label: l10n.youTitle,

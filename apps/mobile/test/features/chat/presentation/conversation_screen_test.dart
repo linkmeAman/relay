@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter/rendering.dart';
@@ -121,7 +123,10 @@ void main() {
     expect(find.text('Unblock'), findsNothing);
   });
 
-  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+  for (final theme in [
+    AppTheme.forLook(RelayLook.fresh),
+    AppTheme.forLook(RelayLook.pop),
+  ]) {
     testWidgets('deleted_message_semantics at 200% in ${theme.brightness}', (
       tester,
     ) async {

@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 import 'dart:ui' show Tristate;
 
@@ -50,7 +52,7 @@ Future<GoRouter> pumpRouted(
     ProviderScope(
       overrides: overrides(repository),
       child: MaterialApp.router(
-        theme: AppTheme.light(),
+        theme: AppTheme.forLook(RelayLook.fresh),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, inner) => MediaQuery(

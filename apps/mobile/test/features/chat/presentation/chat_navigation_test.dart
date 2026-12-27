@@ -1,3 +1,5 @@
+import 'package:relay/core/ui/theme/relay_look.dart';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -80,7 +82,7 @@ Future<GoRouter> _pump(
         ),
       ],
       child: MaterialApp.router(
-        theme: AppTheme.light(),
+        theme: AppTheme.forLook(RelayLook.fresh),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         routerConfig: router,
@@ -315,8 +317,9 @@ void main() {
       await _open(tester, 'alice');
       await tester.tap(_more);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Chat info'));
-      await tester.tap(find.text('Chat info'));
+      final infoPosition = tester.getCenter(find.text('Chat info'));
+      await tester.tapAt(infoPosition);
+      await tester.tapAt(infoPosition);
       await _expectOnePage(tester, router);
 
       await tester.tap(_header);

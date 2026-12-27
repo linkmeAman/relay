@@ -10,7 +10,7 @@
 #     clipped to a rounded square (rx = 24/108) with transparent corners.
 #   - iOS AppIcon-1024.png (opaque, no alpha), AppIcon-1024-dark.png and
 #     AppIcon-1024-tinted.png (with alpha).
-#   - iOS LaunchImage at 288 pt (1x/2x/3x), white and dark (#FF8A65) on transparent.
+#   - iOS LaunchImage at 288 pt (1x/2x/3x), white on transparent for both appearances.
 # The adaptive, monochrome and splash Android icons are hand-written vector XML.
 #
 # Idempotent: re-running it with unchanged masters leaves no git diff.
@@ -81,7 +81,6 @@ for entry in "":288 "@2x":576 "@3x":864; do
   suffix="${entry%%:*}"
   size="${entry##*:}"
   render "$branding/icon-foreground.svg" "$size" "$launch/LaunchImage$suffix.png"
-  render "$branding/icon-ios-dark.svg" "$size" "$launch/LaunchImageDark$suffix.png"
 done
 
 # Checklist.
@@ -103,7 +102,6 @@ for name in AppIcon-1024 AppIcon-1024-dark AppIcon-1024-tinted; do
 done
 for suffix in "" "@2x" "@3x"; do
   check "$launch/LaunchImage$suffix.png"
-  check "$launch/LaunchImageDark$suffix.png"
 done
 
 alpha="$(sips -g hasAlpha "$appicon/AppIcon-1024.png" | awk '/hasAlpha/ {print $2}')"
