@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
+import '../../../../core/ui/feedback/copy_username.dart';
 import '../../application/conversation_controller.dart';
 
 /// Copies the username of the person in one chat, as the signed-in account
@@ -20,23 +20,5 @@ Future<void> copyPeerUsername(
   RelaySnackbar.show(
     context,
     message: AppLocalizations.of(context).usernameCopyFailed,
-  );
-}
-
-/// Copies [handle] the way New chat accepts it, without the `@`, and says how
-/// it went once the phone has answered. After [context] is gone it says
-/// nothing.
-Future<void> copyUsername(BuildContext context, String handle) async {
-  var copied = true;
-  try {
-    await Clipboard.setData(ClipboardData(text: handle));
-  } on PlatformException {
-    copied = false;
-  }
-  if (!context.mounted) return;
-  final l10n = AppLocalizations.of(context);
-  RelaySnackbar.show(
-    context,
-    message: copied ? l10n.usernameCopied : l10n.usernameCopyFailed,
   );
 }

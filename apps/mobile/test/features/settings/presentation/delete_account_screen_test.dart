@@ -4,11 +4,22 @@ import 'dart:ui' show Tristate;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/tokens/relay_size.dart';
 import 'package:relay/features/settings/presentation/screens/delete_account_screen.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
+
+/// The action is under the password, so it can be below the visible part.
+Future<void> _tapDelete(WidgetTester tester) async {
+  final action = find.widgetWithText(FilledButton, 'Delete account');
+  await tester.ensureVisible(action);
+  await tester.pump();
+  await tester.tap(action);
+}
 
 void main() {
   for (final entry in <RelayErrorCode, String>{
@@ -28,7 +39,7 @@ void main() {
       );
       await tester.enterText(find.byType(TextField), 'password');
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
+      await _tapDelete(tester);
       await tester.pumpAndSettle();
       expect(find.text(entry.value), findsOneWidget);
     });
@@ -41,7 +52,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), 'password');
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
+    await _tapDelete(tester);
     await tester.pumpAndSettle();
     expect(
       find.text(
@@ -79,6 +90,80 @@ void main() {
     }
   });
 
+  testWidgets('the disabled action says what is missing', (tester) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        DeleteAccountScreen(onDelete: FakeAuthRepository().deleteAccount),
+      ),
+    );
+    const reason = 'Enter your password first.';
+    expect(find.text(reason), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'password');
+    await tester.pump();
+    expect(find.text(reason), findsNothing);
+  });
+
+  testWidgets('the order is the warning, the password, the action', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        DeleteAccountScreen(onDelete: FakeAuthRepository().deleteAccount),
+      ),
+    );
+    final warning = find.textContaining("This can't be undone.");
+    final action = find.widgetWithText(FilledButton, 'Delete account');
+    final field = tester.getRect(find.byType(TextField));
+    expect(field.top, greaterThan(tester.getRect(warning).bottom));
+    expect(tester.getRect(action).top, greaterThan(field.bottom));
+  });
+
+  for (final (name, scaler, code) in [
+    ('100%', TextScaler.noScaling, RelayErrorCode.network),
+    ('200%', doubleTextScaler, RelayErrorCode.network),
+    ('100%', TextScaler.noScaling, RelayErrorCode.invalidCredentials),
+    ('200%', doubleTextScaler, RelayErrorCode.invalidCredentials),
+  ]) {
+    testWidgets('on a small phone with the keyboard open at $name text, the '
+        'action can be reached and ${code.name} is in view', (tester) async {
+      tester.view
+        ..physicalSize = const Size(360, 640)
+        ..devicePixelRatio = 1
+        ..viewInsets = const FakeViewPadding(bottom: 280);
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadGoldenFonts);
+      final auth = FakeAuthRepository()
+        ..failures['deleteAccount'] = RelayFailure(code);
+      await tester.pumpWidget(
+        relayTestApp(
+          DeleteAccountScreen(onDelete: auth.deleteAccount),
+          textScaler: scaler,
+        ),
+      );
+      await tester.enterText(find.byType(TextField), 'password');
+      await tester.pumpAndSettle();
+
+      final action = find.widgetWithText(FilledButton, 'Delete account');
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(action).bottom, lessThanOrEqualTo(640 - 280));
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+
+      expect(auth.deletionCalls, 1);
+      final wrong = code == RelayErrorCode.invalidCredentials;
+      final message = wrong
+          ? find.text('Wrong password.')
+          : find.byType(RelayBanner);
+      final failure = tester.getRect(message);
+      expect(failure.top, greaterThanOrEqualTo(RelaySize.appBar));
+      expect(failure.bottom, lessThanOrEqualTo(640 - 280));
+      expect(failure.top, lessThan(tester.getRect(action).top));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('the action is disabled and announces progress while waiting', (
     tester,
   ) async {
@@ -92,7 +177,7 @@ void main() {
     );
     await tester.enterText(find.byType(TextField), 'password');
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
+    await _tapDelete(tester);
     await tester.pump();
     final button = find.byType(RelayButton);
     expect(tester.widget<RelayButton>(button).loading, isTrue);
@@ -126,6 +211,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'password');
     await tester.pump();
     final button = find.widgetWithText(FilledButton, 'Delete account');
+    await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.tap(button);
     await tester.pump();

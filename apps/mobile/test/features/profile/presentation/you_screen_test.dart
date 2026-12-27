@@ -2,7 +2,8 @@ import 'package:relay/core/ui/theme/relay_look.dart';
 
 import 'dart:async';
 
-import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ import 'package:relay/features/profile/data/profile_models.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
 
@@ -146,6 +148,109 @@ void main() {
     expect(avatar.size, RelayAvatarSize.hero);
     expect(find.text("Where you're signed in"), findsOneWidget);
     expect(find.text('Server, about, licenses'), findsOneWidget);
+  });
+
+  for (final (refused, answer) in [
+    (false, 'Username copied.'),
+    (true, "Couldn't copy username."),
+  ]) {
+    testWidgets('Copy username says: $answer', (tester) async {
+      Object? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method != 'Clipboard.setData') return null;
+        if (refused) throw PlatformException(code: 'refused');
+        copied = (call.arguments as Map)['text'];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        relayTestApp(
+          const YouScreen(),
+          overrides: _overrides(FakeProfileRepository()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(RelayButton, 'Copy username'));
+      await tester.pump();
+
+      // Without the @, the way New chat takes it.
+      expect(copied, refused ? isNull : 'alice');
+      expect(find.text(answer), findsOneWidget);
+    });
+  }
+
+  testWidgets('there is nothing to copy before the account is known', (
+    tester,
+  ) async {
+    final profile = FakeProfileRepository()..gate = Completer<void>();
+    await tester.pumpWidget(
+      relayTestApp(const YouScreen(), overrides: _overrides(profile)),
+    );
+    await tester.pump();
+    expect(find.text('Copy username'), findsNothing);
+
+    profile.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Copy username'), findsOneWidget);
+  });
+
+  testWidgets('the page fits a phone 320 dp wide at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(loadGoldenFonts);
+    await tester.pumpWidget(
+      relayTestApp(
+        YouScreen(onSignOut: () {}),
+        overrides: _overrides(FakeProfileRepository()),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a short username and the email stay in one piece at 200% text '
+      'on a small phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(loadGoldenFonts);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        YouScreen(onSignOut: () {}),
+        overrides: _overrides(
+          FakeProfileRepository()
+            ..profile = const Me(
+              userId: 'user-1',
+              handle: 'river_fox',
+              email: 'river@example.com',
+            ),
+        ),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final name = tester.renderObject<RenderParagraph>(find.text('@river_fox'));
+    expect(
+      name.size.height,
+      lessThan(name.text.style!.fontSize! * doubleTextScaler.scale(1) * 2),
+    );
+    final email = tester.renderObject<RenderParagraph>(
+      find.text('river@example.com'),
+    );
+    expect(
+      email.size.height,
+      lessThan(email.text.style!.fontSize! * doubleTextScaler.scale(1) * 2),
+    );
+    await tester.ensureVisible(find.text('Sign out'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('you loading shows the loading state with usable rows', (

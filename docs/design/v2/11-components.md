@@ -282,7 +282,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 
 ## 10. Shared redesign parts
 
-- `RelayHero` uses the area fill and end fill, its foreground, large radius and padded content.
+- `RelayHero` uses the area fill and end fill, its foreground, large radius and padded content (12 dp at the sides instead of 24 from 150% text). On it the focus ring has the foreground of the area, and an outlined `RelayButton` stands on `surfaceContainerLow` in `onSurface`.
 - `RelayFeatureIcon` is a decorative 56 dp tile at the start edge, using a supplied role pair.
 - `RelayStepHeader` can show a back control and a single spoken progress label.
 - `RelayJourney` displays three named steps with checks, numbers and connecting lines; it stacks from 130% text or below 88 dp per step. Callers provide localized state descriptions.

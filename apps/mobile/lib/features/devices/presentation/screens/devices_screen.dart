@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
-import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
@@ -12,12 +11,14 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
-import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/devices_controller.dart';
+import '../widgets/device_slots.dart';
+import '../widgets/other_device_row.dart';
 
 /// Where the account is signed in (`design/15` §2, UID-025): this device,
 /// then the others, each of which can be signed out after a confirmation.
@@ -32,69 +33,64 @@ class DevicesScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final devices = ref.watch(devicesControllerProvider);
     return RelayScaffold(
+      title: l10n.devicesTitle,
       topBanner: topBanner,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          RelayStepHeader(
-            title: l10n.devicesTitle,
-            body: devices.whenOrNull(
-              data: (items) => l10n.devicesBody(items.length),
-            ),
+      child: devices.when(
+        loading: () => RelayLoadingView(label: l10n.devicesLoading),
+        error: (error, stackTrace) => RelayErrorView(
+          message: relayFailureText(
+            l10n,
+            error is RelayFailure
+                ? error
+                : const RelayFailure(RelayErrorCode.internal),
           ),
-          const SizedBox(height: RelaySpacing.lg),
-          devices.when(
-            loading: () => RelayLoadingView(label: l10n.devicesLoading),
-            error: (error, stackTrace) => RelayErrorView(
-              message: relayFailureText(
-                l10n,
-                error is RelayFailure
-                    ? error
-                    : const RelayFailure(RelayErrorCode.internal),
-              ),
-              onRetry: relayFailureRetryable(error)
-                  ? () => ref.invalidate(devicesControllerProvider)
-                  : null,
+          onRetry: relayFailureRetryable(error)
+              ? () => ref.invalidate(devicesControllerProvider)
+              : null,
+        ),
+        data: (items) {
+          final all = items.map(
+            (device) => _DeviceItem(
+              id: device.id,
+              label: device.label,
+              ios: device.platform == 'ios',
+              current: device.current,
+              lastActive: device.lastSeenAt ?? device.createdAt,
             ),
-            data: (items) {
-              final all = items.map(
-                (device) => _DeviceItem(
-                  id: device.id,
-                  label: device.label,
-                  ios: device.platform == 'ios',
-                  current: device.current,
-                  lastActive: device.lastSeenAt ?? device.createdAt,
+          );
+          final current = [
+            for (final device in all)
+              if (device.current) device,
+          ];
+          final others = [
+            for (final device in all)
+              if (!device.current) device,
+          ];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: RelaySpacing.sm,
+            children: [
+              DeviceSlots(used: items.length),
+              if (current.isNotEmpty)
+                RelaySection(
+                  title: l10n.devicesThisSection,
+                  children: [
+                    for (final device in current)
+                      RelaySettingsRow(
+                        icon: device.icon,
+                        title: device.label,
+                        subtitle: l10n.devicesActiveNow,
+                        trailing: Icon(
+                          Icons.check_circle_rounded,
+                          color: RelaySemanticColors.of(context).success,
+                        ),
+                      ),
+                  ],
                 ),
-              );
-              final current = [
-                for (final device in all)
-                  if (device.current) device,
-              ];
-              final others = [
-                for (final device in all)
-                  if (!device.current) device,
-              ];
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (current.isNotEmpty)
-                    RelaySection(
-                      title: l10n.devicesThisSection,
-                      children: [
-                        for (final device in current)
-                          RelaySettingsRow(
-                            icon: device.icon,
-                            title: device.label,
-                            subtitle: l10n.devicesActiveNow,
-                          ),
-                      ],
-                    ),
-                  _OtherDevices(devices: others),
-                ],
-              );
-            },
-          ),
-        ],
+              _OtherDevices(devices: others),
+            ],
+          );
+        },
       ),
     );
   }
@@ -194,135 +190,70 @@ class _OtherDevicesState extends ConsumerState<_OtherDevices> {
     }
   }
 
+  /// "Last active …", or null when the server doesn't know.
+  String? _lastUse(_DeviceItem device) {
+    final at = device.lastActive;
+    if (at == null) return null;
+    final l10n = AppLocalizations.of(context);
+    return l10n.devicesLastSeen(
+      relayTimestampLabel(
+        at,
+        locale: Localizations.localeOf(context),
+        use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+        yesterdayLabel: l10n.uiYesterday,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final locale = Localizations.localeOf(context);
-    return RelaySection(
-      title: l10n.devicesOtherSection,
-      children: [
-        if (_shown.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(RelaySpacing.lg),
-            child: Text(
-              l10n.devicesOnlyThis,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked = !_shown.every(
+          (device) => OtherDeviceRow.fits(
+            context,
+            width: constraints.maxWidth,
+            label: device.label,
+            subtitle: _lastUse(device),
+            signOutLabel: l10n.actionSignOut,
           ),
-        for (final device in _shown)
-          _CollapseOut(
-            key: ValueKey(device.id),
-            leaving: _leaving.contains(device.id),
-            onDone: () => _removed(device.id),
-            child: _OtherDeviceRow(
-              device: device,
-              subtitle: switch (device.lastActive) {
-                final at? => l10n.devicesLastSeen(
-                  relayTimestampLabel(
-                    at,
-                    locale: locale,
-                    use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
-                      context,
-                    ),
-                    yesterdayLabel: l10n.uiYesterday,
+        );
+        return RelaySection(
+          title: l10n.devicesOtherSection,
+          children: [
+            if (_shown.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(RelaySpacing.lg),
+                child: Text(
+                  l10n.devicesOnlyThis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
-                null => null,
-              },
-              signOutLabel: l10n.actionSignOut,
-              revoking: _revoking.contains(device.id),
-              onSignOut:
-                  _revoking.contains(device.id) || _leaving.contains(device.id)
-                  ? null
-                  : () => _revoke(device),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// Another device's row. Its "Sign out" sits on the right, or under the text
-/// when large text would squeeze the label (UID-011), like `RelayBanner`.
-class _OtherDeviceRow extends StatelessWidget {
-  const _OtherDeviceRow({
-    required this.device,
-    required this.subtitle,
-    required this.signOutLabel,
-    required this.revoking,
-    required this.onSignOut,
-  });
-
-  final _DeviceItem device;
-  final String? subtitle;
-  final String signOutLabel;
-  final bool revoking;
-  final VoidCallback? onSignOut;
-
-  @override
-  Widget build(BuildContext context) {
-    final button = _DestructiveTextButton(
-      label: signOutLabel,
-      loading: revoking,
-      onPressed: onSignOut,
-    );
-    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
-    final row = RelaySettingsRow(
-      icon: device.icon,
-      title: device.label,
-      subtitle: subtitle,
-      trailing: stacked ? null : button,
-    );
-    if (!stacked) return row;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        row,
-        Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: Padding(
-            padding: const EdgeInsetsDirectional.only(
-              end: RelaySpacing.sm,
-              bottom: RelaySpacing.sm,
-            ),
-            child: button,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// `RelayButton.text` in the theme's `error` color, the way
-/// [RelayDialog.confirm] draws its destructive action (`design/15` §2).
-class _DestructiveTextButton extends StatelessWidget {
-  const _DestructiveTextButton({
-    required this.label,
-    this.loading = false,
-    required this.onPressed,
-  });
-
-  final String label;
-  final bool loading;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButtonTheme(
-      data: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: Theme.of(context).colorScheme.error,
-        ).merge(TextButtonTheme.of(context).style),
-      ),
-      child: RelayButton(
-        label: label,
-        variant: RelayButtonVariant.text,
-        loading: loading,
-        onPressed: onPressed,
-      ),
+              ),
+            for (final device in _shown)
+              _CollapseOut(
+                key: ValueKey(device.id),
+                leaving: _leaving.contains(device.id),
+                onDone: () => _removed(device.id),
+                child: OtherDeviceRow(
+                  icon: device.icon,
+                  label: device.label,
+                  subtitle: _lastUse(device),
+                  signOutLabel: l10n.actionSignOut,
+                  stacked: stacked,
+                  revoking: _revoking.contains(device.id),
+                  onSignOut:
+                      _revoking.contains(device.id) ||
+                          _leaving.contains(device.id)
+                      ? null
+                      : () => _revoke(device),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

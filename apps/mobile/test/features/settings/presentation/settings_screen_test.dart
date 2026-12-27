@@ -246,6 +246,25 @@ void main() {
     expect(row.onTap, isNotNull);
   });
 
+  testWidgets('deleting the account comes last, apart from the rest', (
+    tester,
+  ) async {
+    await pump(tester, FakeSettingsRepository());
+
+    final tops = [
+      for (final text in [
+        'Look',
+        'Privacy',
+        'Server',
+        'About',
+        'Account',
+        'Delete account',
+      ])
+        tester.getTopLeft(find.text(text)).dy,
+    ];
+    expect(tops, [...tops]..sort());
+  });
+
   testWidgets('settings fits at 200% text', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;
@@ -256,6 +275,16 @@ void main() {
     await tester.tap(find.text('Technical details'));
     await tester.pumpAndSettle();
     expect(find.text('user-1'), findsOneWidget);
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings fits a phone 320 dp wide at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await pump(tester, FakeSettingsRepository(), textScaler: doubleTextScaler);
 
     expect(tester.takeException(), isNull);
   });

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -11,12 +12,18 @@ import 'package:relay/core/ui/components/relay_settings_row.dart';
 import 'package:relay/features/devices/data/device_models.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
+import 'package:relay/features/devices/presentation/widgets/device_slots.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
 
 void main() {
-  setUpAll(() => initializeDateFormatting('en'));
+  setUpAll(() async {
+    await initializeDateFormatting('en');
+    // Where "Sign out" goes depends on the width of the real letters.
+    await loadGoldenFonts();
+  });
 
   List<Override> overrides(FakeDevicesRepository devices) => [
     devicesRepositoryProvider.overrideWithValue(devices),
@@ -245,6 +252,108 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Sign out'), findsNothing);
+  });
+
+  testWidgets('one of five segments is filled for each device', (tester) async {
+    await pumpDevices(tester, FakeDevicesRepository());
+
+    final segments = find.descendant(
+      of: find.descendant(
+        of: find.byType(DeviceSlots),
+        matching: find.byType(Row),
+      ),
+      matching: find.byType(Container),
+    );
+    final filled = [
+      for (final segment in tester.widgetList<Container>(segments))
+        (segment.decoration! as BoxDecoration).color != null,
+    ];
+    expect(filled, [true, true, false, false, false]);
+  });
+
+  testWidgets('the page fits a phone 320 dp wide at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpDevices(
+      tester,
+      FakeDevicesRepository(),
+      textScaler: doubleTextScaler,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  group('Sign out on a phone 360 dp wide', () {
+    Future<void> pumpPhone(
+      WidgetTester tester,
+      List<RelayDevice> others, {
+      TextScaler textScaler = TextScaler.noScaling,
+    }) async {
+      tester.view.physicalSize = const Size(360, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pumpDevices(
+        tester,
+        FakeDevicesRepository()..deviceList = others,
+        textScaler: textScaler,
+      );
+      expect(tester.takeException(), isNull);
+    }
+
+    RelayDevice device(String name, DateTime? lastSeenAt) => RelayDevice(
+      id: name,
+      platform: 'android',
+      name: name,
+      lastSeenAt: lastSeenAt,
+    );
+
+    testWidgets('is beside a text that leaves it room', (tester) async {
+      await pumpPhone(tester, [device('Tablet', null)]);
+
+      expect(
+        find.descendant(
+          of: rowOf('Tablet'),
+          matching: find.widgetWithText(RelayButton, 'Sign out'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('is below the text in every row when one has no room', (
+      tester,
+    ) async {
+      await pumpPhone(tester, [
+        device('Tablet', null),
+        device('Old phone', DateTime(2020, 11, 21, 12)),
+      ]);
+
+      const lastUse = 'Last active Nov 21, 2020';
+      for (final (index, text) in [(0, 'Tablet'), (1, lastUse)]) {
+        expect(
+          tester.getTopLeft(find.byType(RelayButton).at(index)).dy,
+          greaterThan(tester.getBottomLeft(find.text(text)).dy),
+        );
+      }
+      // The last use is whole, and on one line.
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.text(lastUse),
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(paragraph.size.height, lessThan(30));
+    });
+
+    testWidgets('is below the whole text at 200% text', (tester) async {
+      await pumpPhone(tester, [
+        device('Old phone', DateTime(2020, 11, 21, 12)),
+      ], textScaler: doubleTextScaler);
+
+      expect(
+        tester.getTopLeft(find.byType(RelayButton)).dy,
+        greaterThan(
+          tester.getBottomLeft(find.text('Last active Nov 21, 2020')).dy,
+        ),
+      );
+    });
   });
 
   testWidgets('revoking another device removes it from the list', (

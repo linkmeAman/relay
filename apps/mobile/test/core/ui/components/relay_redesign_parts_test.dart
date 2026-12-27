@@ -1,6 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_feature_icon.dart';
 import 'package:relay/core/ui/components/relay_hero.dart';
 import 'package:relay/core/ui/components/relay_journey.dart';
@@ -10,6 +11,47 @@ import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'harness.dart';
 
 void main() {
+  testWidgets('on a hero the focus ring and an outlined button can be seen', (
+    tester,
+  ) async {
+    late BuildContext outside;
+    late BuildContext inside;
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) {
+            outside = context;
+            return RelayHero(
+              colors: RelaySemanticColors.of(context).areaYou,
+              child: Builder(
+                builder: (context) {
+                  inside = context;
+                  return const RelayButton(
+                    label: 'Copy',
+                    variant: RelayButtonVariant.outlined,
+                    onPressed: _nothing,
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    final colors = RelaySemanticColors.of(outside);
+    expect(RelaySemanticColors.of(inside).focusRing, colors.areaYou.on);
+    expect(RelaySemanticColors.of(inside).areaYou, colors.areaYou);
+    final button = tester.widget<Material>(
+      find.descendant(
+        of: find.byType(OutlinedButton),
+        matching: find.byType(Material),
+      ),
+    );
+    final scheme = Theme.of(outside).colorScheme;
+    expect(button.color, scheme.surfaceContainerLow);
+    expect(button.textStyle?.color, scheme.onSurface);
+  });
+
   testWidgets('hero and feature tile use their supplied colours', (
     tester,
   ) async {
@@ -235,3 +277,5 @@ void main() {
     semantics.dispose();
   });
 }
+
+void _nothing() {}

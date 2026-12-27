@@ -218,6 +218,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Relay couldn\'t confirm whether your account was deleted. You can try again.';
 
   @override
+  String get deleteAccountNeedsPassword => 'Enter your password first.';
+
+  @override
   String get settingsTitle => 'Settings';
 
   @override
