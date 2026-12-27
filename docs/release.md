@@ -1,10 +1,10 @@
 # Android release procedure
 
-This procedure follows [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](adr/ADR-037-changelog-release-notes.md), [ADR-039](adr/ADR-039-parallel-android-release.md), WF-035, SEC-023, SEC-032 and CE-048. The owner controls release signing and gate sign-off. For keystore creation, offline backup, and configuration of `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` and repository variable `ANDROID_SIGNING_CERT_SHA256`, see [release signing](release-signing.md).
+This procedure follows [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](adr/ADR-037-changelog-release-notes.md), [ADR-039](adr/ADR-039-parallel-android-release.md), [ADR-074](adr/ADR-074-in-app-updates.md), WF-035, SEC-023, SEC-032 and CE-048. The owner controls release signing and gate sign-off. For keystore creation, offline backup, and configuration of `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` and repository variable `ANDROID_SIGNING_CERT_SHA256`, see [release signing](release-signing.md).
 
 ## Version and pre-release checklist
 
-Use SemVer `MAJOR.MINOR.PATCH` for the version name and a monotonically increasing Android build number in `apps/mobile/pubspec.yaml` (`version: MAJOR.MINOR.PATCH+BUILD`). Increase both for each release; never reuse a build number and keep it below 1000 (ADR-033).
+Use SemVer `MAJOR.MINOR.PATCH` for the version name and a monotonically increasing Android build number in `apps/mobile/pubspec.yaml` (`version: MAJOR.MINOR.PATCH+BUILD`). Increase both for each release; never reuse a build number and keep it below 1000 (ADR-033). The workflow stops at the start if the number is above 999 or not higher than the number of every other release tag.
 
 - [ ] Confirm the latest `main` and its required checks are green. Merge a reviewed version-bump PR if `apps/mobile/pubspec.yaml` still has the version of the last release.
 - [ ] In the version-bump PR, update the required matching section in [CHANGELOG.md](../CHANGELOG.md) and change `## [X.Y.Z] - Unreleased` to `## [X.Y.Z] - YYYY-MM-DD` on release day. The section becomes the release notes (ADR-037).
@@ -31,23 +31,23 @@ gh run watch
 
 Use the exact pubspec version name, including any pre-release suffix; select **Android Release**. Before you tag, list the existing tags with `git tag --list 'v*'`; the new tag must not be one of them. Do not move or reuse a tag.
 
-The [workflow](../.github/workflows/release-android.yml) validates main ancestry, the matching pubspec version and the non-empty changelog section first. Three release-profile Rust ABI builds run in parallel with Flutter analysis and tests, including Linux goldens. After the native builds, the APK job clears `jniLibs`, assembles exactly those three libraries, signs the universal APK, verifies its signer and produces the existing APK and `SHA256SUMS.txt`. It removes signing files even on failure. Publication waits for both the APK and Flutter checks and uses the validated notes with `gh release create --verify-tag --notes-file ... --prerelease`. A debug-signed APK fails the signer check.
+The [workflow](../.github/workflows/release-android.yml) validates main ancestry, the matching pubspec version and the non-empty changelog section first. Three release-profile Rust ABI builds run in parallel with Flutter analysis and tests, including Linux goldens. After the native builds, the APK job clears `jniLibs`, assembles exactly those three libraries and builds four signed files (ADR-074): the universal APK `relay-v<version>-android.apk` for the first installation, and `relay-v<version>-android-<type>.apk` for `arm64-v8a`, `armeabi-v7a` and `x86_64`. All four have the build number from the pubspec; Flutter's own addition per processor type is switched off, so any file can replace any older one. [`release_apks.py`](../.github/scripts/release_apks.py) then checks each file: signer, package name, version name, build number, processor types inside and target SDK. `SHA256SUMS.txt` lists all four. The job removes signing files even on failure. Once the owner has set up the `release` environment, this job waits for their approval; see [release signing](release-signing.md#4-one-time-move-existing-repository-secrets-into-the-environment). Publication waits for both the APK and Flutter checks and uses the validated notes with `gh release create --verify-tag --notes-file ... --prerelease`. A debug-signed APK fails the signer check.
 
 ## Rehearse without publishing
 
-In GitHub, open **Actions → Android Release → Run workflow**, select **main**, leave **dry_run** checked, and run it. This validates the pubspec's changelog section and builds and verifies a signed APK using the configured signing secrets; download the `android-dist` artifact from the run. No GitHub Release is created. Dispatch on another ref or with `dry_run` unchecked fails validation; publish by pushing a matching tag instead.
+In GitHub, open **Actions → Android Release → Run workflow**, select **main**, leave **dry_run** checked, and run it. This validates the pubspec's changelog section and builds and verifies the signed APKs using the configured signing secrets; download the `android-dist` artifact from the run. No GitHub Release is created. It also works while `main` still has the version of the last release. Dispatch on another ref or with `dry_run` unchecked fails validation; publish by pushing a matching tag instead.
 
 The previous sequential run took about 18 minutes. Rough, unmeasured estimates for the parallel critical path are 8–11 minutes cold and 3–8 minutes warm, plus runner scheduling and cache/artifact transfers. Individual ABI timings and cache effectiveness must be measured in Actions; 8–9 minutes cold is not guaranteed. See [CI](ci.md) for main-only cache warming.
 
 ## Verify, install and smoke test
 
-Download both assets from the public GitHub release ([ADR-038](adr/ADR-038-public-repository-and-release-distribution.md)):
+Download the files from the public GitHub release ([ADR-038](adr/ADR-038-public-repository-and-release-distribution.md)):
 
 ```sh
 gh release download v<MAJOR.MINOR.PATCH> -D <download-dir>
 cd <download-dir>
 shasum -a 256 -c SHA256SUMS.txt
-apksigner verify --print-certs relay-v<MAJOR.MINOR.PATCH>-android.apk
+for apk in *.apk; do apksigner verify --print-certs "$apk"; done
 ```
 
 On Linux use `sha256sum -c SHA256SUMS.txt`. Compare every signer SHA-256 digest from `apksigner` with the independently obtained owner fingerprint `ANDROID_SIGNING_CERT_SHA256` (normalize case and remove colons). The checksum and signer must both match before distribution. The checksum alongside the APK detects corruption, not a malicious replacement of both files; obtain the expected signer fingerprint separately.

@@ -75,7 +75,7 @@ The Android Release workflow also runs a read-only warm-up on pushes to `main` i
 
 ## Release and scheduled workflows
 
-- **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`) or a main-only dry run, validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing and publishing the APK. See [release.md](release.md).
+- **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`) or a main-only dry run, validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing, checking and publishing the universal APK and one APK per processor type (ADR-074). The build number must be higher than that of every other release tag. The signing job uses the environment `release`. See [release.md](release.md).
 - **Scheduled security audit** (`.github/workflows/audit.yml`): runs weekly (`cargo deny` and `cargo audit`) to detect new advisories and license issues (`WF-020`, `TST-035`).
 
 ## Concurrency

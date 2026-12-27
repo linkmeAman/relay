@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release ref validation and shared cache key selection."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -60,6 +61,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/release-android.yml').read_text()
         self.assertNotIn('RELAY_TASTE', workflow)
         self.assertNotIn('.taste', workflow)
+
+    def test_signing_secrets_only_reach_the_job_in_the_release_environment(self):
+        workflow = (ROOT / '.github/workflows/release-android.yml').read_text()
+        jobs = re.split(r'^  (?=[a-z-]+:$)', workflow.split('\njobs:\n', 1)[1], flags=re.MULTILINE)
+        self.assertEqual([job.split(':', 1)[0] for job in jobs if 'secrets.' in job], ['build-apk'])
+        self.assertEqual([job.split(':', 1)[0] for job in jobs if '    environment: release\n' in job], ['build-apk'])
+
+    def test_files_per_processor_type_keep_the_build_number(self):
+        workflow = (ROOT / '.github/workflows/release-android.yml').read_text()
+        builds = [line for line in workflow.splitlines() if '--split-per-abi' in line]
+        self.assertEqual(len(builds), 1)
+        self.assertIn('-P force-version-code-ignoring-abi=true', builds[0])
 
 
 if __name__ == '__main__':
