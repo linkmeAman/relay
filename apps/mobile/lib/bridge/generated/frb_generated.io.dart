@@ -9,6 +9,7 @@ import 'api/chat.dart';
 import 'api/draft.dart';
 import 'api/engine.dart';
 import 'api/taste.dart';
+import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -71,6 +72,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected TasteProfileRow dco_decode_box_autoadd_taste_profile_row(dynamic raw);
 
 @protected BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+@protected UpdateOffer dco_decode_box_autoadd_update_offer(dynamic raw);
 
 @protected BridgeError dco_decode_bridge_error(dynamic raw);
 
@@ -152,6 +155,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
+@protected UpdateOffer? dco_decode_opt_box_autoadd_update_offer(dynamic raw);
+
 @protected PendingMessage dco_decode_pending_message(dynamic raw);
 
 @protected SessionEvent dco_decode_session_event(dynamic raw);
@@ -176,6 +181,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected TasteProfileRow dco_decode_taste_profile_row(dynamic raw);
 
+@protected int dco_decode_u_16(dynamic raw);
+
 @protected int dco_decode_u_32(dynamic raw);
 
 @protected BigInt dco_decode_u_64(dynamic raw);
@@ -183,6 +190,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected int dco_decode_u_8(dynamic raw);
 
 @protected void dco_decode_unit(dynamic raw);
+
+@protected UpdateOffer dco_decode_update_offer(dynamic raw);
+
+@protected UpdateResult dco_decode_update_result(dynamic raw);
+
+@protected UpdateResultKind dco_decode_update_result_kind(dynamic raw);
 
 @protected User dco_decode_user(dynamic raw);
 
@@ -229,6 +242,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected TasteProfileRow sse_decode_box_autoadd_taste_profile_row(SseDeserializer deserializer);
 
 @protected BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+@protected UpdateOffer sse_decode_box_autoadd_update_offer(SseDeserializer deserializer);
 
 @protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
 
@@ -310,6 +325,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
+@protected UpdateOffer? sse_decode_opt_box_autoadd_update_offer(SseDeserializer deserializer);
+
 @protected PendingMessage sse_decode_pending_message(SseDeserializer deserializer);
 
 @protected SessionEvent sse_decode_session_event(SseDeserializer deserializer);
@@ -334,6 +351,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected TasteProfileRow sse_decode_taste_profile_row(SseDeserializer deserializer);
 
+@protected int sse_decode_u_16(SseDeserializer deserializer);
+
 @protected int sse_decode_u_32(SseDeserializer deserializer);
 
 @protected BigInt sse_decode_u_64(SseDeserializer deserializer);
@@ -341,6 +360,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected int sse_decode_u_8(SseDeserializer deserializer);
 
 @protected void sse_decode_unit(SseDeserializer deserializer);
+
+@protected UpdateOffer sse_decode_update_offer(SseDeserializer deserializer);
+
+@protected UpdateResult sse_decode_update_result(SseDeserializer deserializer);
+
+@protected UpdateResultKind sse_decode_update_result_kind(SseDeserializer deserializer);
 
 @protected User sse_decode_user(SseDeserializer deserializer);
 
@@ -387,6 +412,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_box_autoadd_taste_profile_row(TasteProfileRow self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+@protected void sse_encode_box_autoadd_update_offer(UpdateOffer self, SseSerializer serializer);
 
 @protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
@@ -468,6 +495,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
+@protected void sse_encode_opt_box_autoadd_update_offer(UpdateOffer? self, SseSerializer serializer);
+
 @protected void sse_encode_pending_message(PendingMessage self, SseSerializer serializer);
 
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
@@ -492,6 +521,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_taste_profile_row(TasteProfileRow self, SseSerializer serializer);
 
+@protected void sse_encode_u_16(int self, SseSerializer serializer);
+
 @protected void sse_encode_u_32(int self, SseSerializer serializer);
 
 @protected void sse_encode_u_64(BigInt self, SseSerializer serializer);
@@ -499,6 +530,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_u_8(int self, SseSerializer serializer);
 
 @protected void sse_encode_unit(void self, SseSerializer serializer);
+
+@protected void sse_encode_update_offer(UpdateOffer self, SseSerializer serializer);
+
+@protected void sse_encode_update_result(UpdateResult self, SseSerializer serializer);
+
+@protected void sse_encode_update_result_kind(UpdateResultKind self, SseSerializer serializer);
 
 @protected void sse_encode_user(User self, SseSerializer serializer);
                 }

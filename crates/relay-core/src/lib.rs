@@ -33,6 +33,8 @@ pub use chat_runtime::{
 };
 pub use error::CoreError;
 pub use relay_domain::{DeviceId, SequenceNumber, SessionId, UserId};
+/// Update announcement checks without an engine or session.
+pub use relay_network::update;
 pub use relay_protocol::http;
 pub use relay_protocol::http::HttpErrorCode;
 pub use runtime::{EngineConfig, EngineRuntime, EngineState, ShutdownStatus};

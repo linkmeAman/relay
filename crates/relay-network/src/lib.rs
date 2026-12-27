@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod taste;
+/// Update announcement checks.
+pub mod update;
 /// UUID type used by taste wire objects.
 pub use uuid::Uuid;
 pub mod ws;
