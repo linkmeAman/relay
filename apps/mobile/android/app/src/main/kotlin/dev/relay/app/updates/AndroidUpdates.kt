@@ -8,7 +8,7 @@ import java.io.File
 class AndroidUpdates(private val context: Context, private val prefix: String) : UpdateSystem {
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val manager = context.getSystemService(DownloadManager::class.java)
-    private val folder: File get() = File(requireNotNull(context.getExternalFilesDir(null)), "updates")
+    private val folder: File? get() = context.getExternalFilesDir(null)?.let { File(it, "updates") }
     override fun load(): State {
         return try {
             stateFromValues(prefs.all)
@@ -29,6 +29,7 @@ class AndroidUpdates(private val context: Context, private val prefix: String) :
         check(editor.commit())
     }
     override fun start(offer: Offer, mobile: Boolean, title: String): Long {
+        val folder = checkNotNull(folder)
         check(folder.exists() || folder.mkdirs())
         val rules = networkRules(mobile)
         val request = DownloadManager.Request(Uri.parse(prefix + "v" + offer.version + "/" + offer.name))
@@ -51,7 +52,7 @@ class AndroidUpdates(private val context: Context, private val prefix: String) :
         }
     }
     override fun clean(name: String?) = cleanFiles(folder, name)
-    override fun fileSize(name: String): Long? = File(folder, name).let { if (it.isFile) it.length() else null }
+    override fun fileSize(name: String): Long? = folder?.let { File(it, name) }?.let { if (it.isFile) it.length() else null }
     override fun query(id: Long): DownloadStatus {
         manager.query(DownloadManager.Query().setFilterById(id)).use { c ->
             if (c == null || !c.moveToFirst()) return DownloadStatus.Nothing

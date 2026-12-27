@@ -46,7 +46,8 @@ fun stateFromValues(values: Map<String, *>): State {
 data class NetworkRules(val metered: Boolean, val roaming: Boolean)
 fun networkRules(mobile: Boolean) = NetworkRules(metered = mobile, roaming = false)
 
-fun cleanFiles(folder: File, name: String?): Boolean {
+fun cleanFiles(folder: File?, name: String?): Boolean {
+    if (folder == null) return false
     if (!folder.exists()) return true
     val files = folder.listFiles() ?: return false
     files.filter { it.name != name }.forEach { it.delete() }

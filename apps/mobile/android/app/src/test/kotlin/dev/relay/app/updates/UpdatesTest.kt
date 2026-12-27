@@ -75,6 +75,7 @@ class UpdatesTest {
         assertEquals(listOf(false, true), fake.mobileArguments)
     }
     @Test fun cleanReportsMissingFolderAndUnlistablePath() {
+        assertFalse(cleanFiles(null, null))
         val folder = Files.createTempDirectory("updates-clean").toFile()
         try {
             val keep = folder.resolve("keep").apply { writeText("kept") }
