@@ -40,6 +40,9 @@ switched off, so every job settles as `not_configured` and no alert leaves the s
 `published_at` means "handed over", never "sent". The switch in `push_delivery_control`
 must stay off: this server cannot create attempts yet, and while it is on, push jobs
 stay pending and `relay_outbox_batch_errors_total` rises.
+Administrators can inspect the switch with `relay-server push-delivery status` and
+switch it off with `push-delivery off`. `push-delivery on` returns an error until
+this server can send alerts. The first activation time is retained across changes.
 
 Wake subscriptions hold one optional event head per receiver; `None` means no hint
 yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by cursor
@@ -47,7 +50,7 @@ yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by curso
 `relay_outbox_batch_errors_total`, `relay_outbox_dead_letter_total`,
 `relay_outbox_dead_letter_rows`, `relay_outbox_lag_seconds`,
 `relay_outbox_purged_total`,
-`relay_push_handovers_without_attempt_total` (`reason="not_configured|before_start|not_a_message|event_missing|no_device"`), and `relay_retention_runs_total` (`job="outbox_cleanup"`), and `relay_receipt_requests_total` (`operation="ack|read"`, `outcome="advanced|unchanged|rejected|reset_required|inactive|error"`), with alerting rules in
+`relay_push_handovers_without_attempt_total` (`reason="not_configured|before_start|not_a_message|event_missing|no_device"`), `relay_push_oldest_due_waiting_age_seconds` (zero while switched off), `relay_push_attempts_purged_total`, and `relay_retention_runs_total` (`job="outbox_cleanup|push_cleanup"`), and `relay_receipt_requests_total` (`operation="ack|read"`, `outcome="advanced|unchanged|rejected|reset_required|inactive|error"`), with alerting rules in
 `infrastructure/monitoring/prometheus/alerts.yml` (`OPS-010`, `BE-020`, `ADR-028`).
 
 The WebSocket safety poll compares each positioned connection with the durable

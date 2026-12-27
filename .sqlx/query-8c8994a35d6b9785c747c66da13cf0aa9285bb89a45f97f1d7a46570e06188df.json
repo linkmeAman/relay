@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH victims AS (SELECT id FROM push_attempts WHERE finalized_at < clock_timestamp() - interval '7 days' ORDER BY finalized_at, id LIMIT $1 FOR UPDATE SKIP LOCKED) DELETE FROM push_attempts a USING victims v WHERE a.id = v.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c8994a35d6b9785c747c66da13cf0aa9285bb89a45f97f1d7a46570e06188df"
+}

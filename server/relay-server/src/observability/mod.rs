@@ -201,12 +201,14 @@ pub struct HandoverSkipLabels {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RetentionJob {
     OutboxCleanup,
+    PushCleanup,
 }
 
 impl EncodeLabelValue for RetentionJob {
     fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
         encoder.write_str(match self {
             Self::OutboxCleanup => "outbox_cleanup",
+            Self::PushCleanup => "push_cleanup",
         })
     }
 }
@@ -249,6 +251,8 @@ pub struct ServerMetrics {
     outbox_lag_seconds: Gauge<f64, AtomicU64>,
     outbox_purged: Counter,
     push_without_attempt: Family<HandoverSkipLabels, Counter>,
+    push_oldest_due: Gauge<f64, AtomicU64>,
+    push_purged: Counter,
     retention_runs: Family<RetentionRunLabels, Counter>,
     ws_closes: Family<WsCloseLabels, Counter>,
     ws_close_duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
@@ -352,6 +356,12 @@ impl ServerMetrics {
         );
 
         let retention_runs = Family::<RetentionRunLabels, Counter>::default();
+        for outcome in [RetentionOutcome::Ok, RetentionOutcome::Error] {
+            let _ = retention_runs.get_or_create(&RetentionRunLabels {
+                job: RetentionJob::PushCleanup,
+                outcome,
+            });
+        }
         let _ = retention_runs.get_or_create(&RetentionRunLabels {
             job: RetentionJob::OutboxCleanup,
             outcome: RetentionOutcome::Ok,
@@ -364,6 +374,19 @@ impl ServerMetrics {
             "relay_retention_runs",
             "Total retention job executions by job and outcome",
             retention_runs.clone(),
+        );
+
+        let push_oldest_due = Gauge::<f64, AtomicU64>::default();
+        registry.register(
+            "relay_push_oldest_due_waiting_age_seconds",
+            "Age of the oldest due waiting push attempt, or zero while disabled",
+            push_oldest_due.clone(),
+        );
+        let push_purged = Counter::default();
+        registry.register(
+            "relay_push_attempts_purged",
+            "Final push attempts deleted by retention cleanup",
+            push_purged.clone(),
         );
 
         let ws_closes = Family::<WsCloseLabels, Counter>::default();
@@ -427,6 +450,8 @@ impl ServerMetrics {
             outbox_lag_seconds,
             outbox_purged,
             push_without_attempt,
+            push_oldest_due,
+            push_purged,
             retention_runs,
             ws_closes,
             ws_close_duration,
@@ -461,6 +486,25 @@ impl ServerMetrics {
             push_without_attempt: self.push_without_attempt.clone(),
             retention_runs: self.retention_runs.clone(),
         }
+    }
+
+    pub fn push_age(&self, milliseconds: i64) {
+        self.push_oldest_due
+            .set(milliseconds.max(0) as f64 / 1000.0);
+    }
+
+    pub fn push_cleanup(&self, deleted: u64, ok: bool) {
+        self.push_purged.inc_by(deleted);
+        self.retention_runs
+            .get_or_create(&RetentionRunLabels {
+                job: RetentionJob::PushCleanup,
+                outcome: if ok {
+                    RetentionOutcome::Ok
+                } else {
+                    RetentionOutcome::Error
+                },
+            })
+            .inc();
     }
 
     /// Returns a lightweight [`WsCloseMetrics`] adapter backed by this registry's handles.

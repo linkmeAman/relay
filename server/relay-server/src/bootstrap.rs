@@ -41,12 +41,13 @@ pub enum Command {
     MatchingCards,
     MatchingRound,
     MatchingReports,
+    PushDelivery,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(
-        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, `matching-cards <folder>`, `matching-round <number> [--trial]`, or `matching-reports [--handled <id>]`"
+        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, `matching-cards <folder>`, `matching-round <number> [--trial]`, `matching-reports [--handled <id>]`, or `push-delivery <on|off|status>`"
     )]
     UnknownSubcommand(String),
     #[error("keygen requires a path")]
@@ -65,6 +66,7 @@ impl Command {
             Some("matching-cards") => Ok(Self::MatchingCards),
             Some("matching-round") => Ok(Self::MatchingRound),
             Some("matching-reports") => Ok(Self::MatchingReports),
+            Some("push-delivery") => Ok(Self::PushDelivery),
             Some(other) => Err(CliError::UnknownSubcommand(other.to_owned())),
         }
     }
@@ -76,6 +78,7 @@ pub async fn dispatch(args: &[&str]) -> anyhow::Result<()> {
     match Command::from_arg(arg)? {
         Command::Serve => run().await,
         Command::Migrate => migrate().await,
+        Command::PushDelivery => push_delivery(rest).await,
         Command::Keygen => keygen(Path::new(
             rest.first().copied().ok_or(CliError::MissingKeyPath)?,
         )),
@@ -91,6 +94,28 @@ pub async fn dispatch(args: &[&str]) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+async fn push_delivery(args: &[&str]) -> anyhow::Result<()> {
+    if !matches!(args, ["on"] | ["off"] | ["status"]) {
+        anyhow::bail!("usage: relay-server push-delivery <on|off|status>");
+    }
+    if args == ["on"] {
+        anyhow::bail!("this version can't send alerts yet");
+    }
+    let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
+    let pool = postgres::connect_pool(&db_config).await?;
+    let control = postgres::push_attempts::PgPushControl(pool.clone());
+    let state = match args[0] {
+        "off" => control.set_enabled(false).await,
+        _ => control.state().await,
+    }?;
+    println!(
+        "enabled={} started_at={:?}",
+        state.enabled, state.started_at
+    );
+    pool.close().await;
+    Ok(())
 }
 
 fn keygen(path: &Path) -> anyhow::Result<()> {
@@ -275,6 +300,16 @@ pub async fn run() -> anyhow::Result<()> {
         Arc::new(metrics.outbox()),
     );
     background_tasks.spawn(push_handover.run(background_token.clone()));
+    background_tasks.spawn(postgres::push_attempts::refresh_push_age(
+        postgres::push_attempts::PgPushControl(pool.clone()),
+        Arc::clone(&metrics),
+        background_token.clone(),
+    ));
+    background_tasks.spawn(postgres::push_attempts::maintain_push(
+        postgres::push_attempts::PgPushControl(pool.clone()),
+        Arc::clone(&metrics),
+        background_token.clone(),
+    ));
     let code_pruner = EmailCodePruner::new(
         postgres::email_codes::PgEmailCodeRepository::new(pool.clone()),
         relay_domain::SystemClock,
@@ -620,6 +655,17 @@ mod tests {
         assert_eq!(
             Command::from_arg(Some("matching-reports")).unwrap(),
             Command::MatchingReports
+        );
+        assert_eq!(
+            Command::from_arg(Some("push-delivery")).unwrap(),
+            Command::PushDelivery
+        );
+        assert_eq!(
+            super::dispatch(&["push-delivery", "on"])
+                .await
+                .unwrap_err()
+                .to_string(),
+            "this version can't send alerts yet"
         );
         assert!(matches!(
             Command::from_arg(Some("unknown")),

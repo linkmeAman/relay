@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const BATCH: u32 = 100;
 const PURGE_BATCH: u64 = 1000;
-pub(super) const POLL: Duration = Duration::from_millis(250);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
 const RECONCILE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
