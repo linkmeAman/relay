@@ -43,6 +43,15 @@ use crate::{
     },
 };
 
+/// Digest-derived advisory key tagged in the high 16 bits with a Relay namespace (`ADR-041`).
+/// The key must remain identical across all server versions running together.
+fn push_digest_lock_key(digest: &[u8; 32]) -> i64 {
+    let bits = digest[..8]
+        .iter()
+        .fold(0u64, |bits, byte| (bits << 8) | u64::from(*byte));
+    (0x5250_0000_0000_0000 | (bits & 0x0000_FFFF_FFFF_FFFF)) as i64
+}
+
 /// PostgreSQL-backed device repository using compile-time checked SQLx queries.
 #[derive(Clone)]
 pub struct PgDeviceRepository {
@@ -61,11 +70,18 @@ impl PgDeviceRepository {
                  SELECT id, push_generation, push_registered_at FROM devices
                  WHERE push_token IS NOT NULL AND push_registered_at < $1
                  ORDER BY push_registered_at, id LIMIT 1000
+               ),
+               locked AS MATERIALIZED (
+                 SELECT id FROM devices
+                 WHERE id IN (SELECT id FROM expired)
+                 ORDER BY id
+                 FOR NO KEY UPDATE
                )
                UPDATE devices d SET push_generation = d.push_generation + 1,
                    push_token = NULL, push_provider = NULL, push_address_type = NULL,
                    push_registered_at = NULL, push_address_digest = NULL
-               FROM expired e WHERE d.id = e.id AND d.push_generation = e.push_generation
+               FROM expired e, locked l
+               WHERE d.id = l.id AND d.id = e.id AND d.push_generation = e.push_generation
                  AND d.push_registered_at = e.push_registered_at AND d.push_registered_at < $1"#,
             cutoff
         )
@@ -118,7 +134,30 @@ impl PgDeviceRepository {
         now: OffsetDateTime,
     ) -> Result<(), PushRegistrationError> {
         // Bounded at 8 attempts so racing ownership changes settle without spinning.
-        for _ in 0..8 {
+        self.register_push_address_with_attempts(caller, address, now, 8)
+            .await
+    }
+
+    /// Runs a single registration attempt without retrying on transient lock or unique conflicts.
+    #[doc(hidden)]
+    pub async fn register_push_address_without_retry(
+        &self,
+        caller: AuthenticatedCaller,
+        address: Option<(&str, &str, &str)>,
+        now: OffsetDateTime,
+    ) -> Result<(), PushRegistrationError> {
+        self.register_push_address_with_attempts(caller, address, now, 1)
+            .await
+    }
+
+    async fn register_push_address_with_attempts(
+        &self,
+        caller: AuthenticatedCaller,
+        address: Option<(&str, &str, &str)>,
+        now: OffsetDateTime,
+        max_attempts: usize,
+    ) -> Result<(), PushRegistrationError> {
+        for _ in 0..max_attempts {
             match self.register_push_address_once(caller, address, now).await {
                 Ok(()) => return Ok(()),
                 Err(RegistrationAttemptError::Retry) => continue,
@@ -137,6 +176,10 @@ impl PgDeviceRepository {
                 }
             }
         }
+        tracing::warn!(
+            target: "relay::devices",
+            "push address registration exhausted retries"
+        );
         Err(PushRegistrationError::Storage)
     }
 
@@ -148,6 +191,13 @@ impl PgDeviceRepository {
     ) -> Result<(), RegistrationAttemptError> {
         let mut tx = self.pool.begin().await?;
         let digest = address.map(|(_, _, token)| hash_token(token));
+        if let Some(digest) = digest.as_ref() {
+            crate::infrastructure::postgres::advisory_xact_lock(
+                &mut tx,
+                push_digest_lock_key(digest),
+            )
+            .await?;
+        }
         let owner = if let (Some((provider, _, _)), Some(digest)) = (address, digest.as_ref()) {
             sqlx::query_scalar!(
                 "SELECT id FROM devices WHERE push_provider = $1 AND push_address_digest = $2 AND push_token IS NOT NULL",
@@ -524,5 +574,18 @@ impl RemainingDevices<PgTx> for PgDeviceRepository {
         .await
         .map_err(storage_error("removal.remaining"))?;
         Ok(row.present)
+    }
+}
+
+#[cfg(test)]
+mod push_lock_tests {
+    use super::*;
+
+    #[test]
+    fn key_is_stable_and_namespaced() {
+        let digest = hash_token("example-token");
+        let key = push_digest_lock_key(&digest);
+        assert_eq!((key as u64) >> 48, 0x5250);
+        assert_eq!(key, push_digest_lock_key(&digest));
     }
 }

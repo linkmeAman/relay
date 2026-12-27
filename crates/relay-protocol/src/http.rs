@@ -277,7 +277,8 @@ impl<'de> Deserialize<'de> for PushAddressRequest {
                     (Some(provider), Some(kind), Some(address))
                         if provider == "fcm"
                             && kind == "token"
-                            && (1..=4096).contains(&address.len()) => {}
+                            && (1..=4096).contains(&address.len())
+                            && !address.contains('\0') => {}
                     _ => return Err(serde::de::Error::custom("invalid push address")),
                 }
 
@@ -901,6 +902,7 @@ mod tests {
                 .is_err()
         );
         assert!(parse(json!({"provider": "fcm", "type": "fid", "address": "x"})).is_err());
+        assert!(parse(json!({"provider": "fcm", "type": "token", "address": "ab\0cd"})).is_err());
         for len in [0, 1, 4096, 4097] {
             let result =
                 parse(json!({"provider": "fcm", "type": "token", "address": "x".repeat(len)}));

@@ -597,8 +597,15 @@ async fn push_registration_http_validation_limit_and_clear() {
     let h = harness(RegistryKicker::new).await;
     let path = "/v1/devices/current/push-address";
     let auth = Some(h.caller.access_token.as_str());
+    let clear = r#"{"provider":null,"type":null,"address":null}"#;
+    let mut clear_8192 = clear.to_owned();
+    clear_8192.push_str(&" ".repeat(8192 - clear_8192.len()));
+    assert_eq!(clear_8192.len(), 8192);
+    let clear_8193 = format!("{clear_8192} ");
+    assert_eq!(clear_8193.len(), 8193);
     for body in [
         r#"{"provider":"fcm","type":"token","address":""}"#.to_owned(),
+        r#"{"provider":"fcm","type":"token","address":"ab\u0000cd"}"#.to_owned(),
         format!(
             r#"{{"provider":"fcm","type":"token","address":"{}"}}"#,
             "x".repeat(4097)
@@ -607,16 +614,16 @@ async fn push_registration_http_validation_limit_and_clear() {
         r#"{"provider":"other","type":"token","address":"x"}"#.to_owned(),
         r#"{"provider":null,"type":null}"#.to_owned(),
         r#"{"provider":"fcm","type":"token","address":"x","device_id":"x"}"#.to_owned(),
-        format!(
-            r#"{{"provider":"fcm","type":"token","address":"{}"}}"#,
-            "x".repeat(8192)
-        ),
+        clear_8193,
     ] {
         assert_eq!(
             http_request(h.addr, "PUT", path, auth, Some(&body)).await.0,
             400
         );
     }
+    let (status, response) = http_request(h.addr, "PUT", path, auth, Some(&clear_8192)).await;
+    assert_eq!(status, 204);
+    assert!(response.is_empty());
     for index in 0..10 {
         let address = if index == 1 {
             "x".repeat(4096)
@@ -633,7 +640,6 @@ async fn push_registration_http_validation_limit_and_clear() {
         http_request(h.addr, "PUT", path, auth, Some(valid)).await.0,
         429
     );
-    let clear = r#"{"provider":null,"type":null,"address":null}"#;
     assert_eq!(
         http_request(h.addr, "PUT", path, auth, Some(clear)).await.0,
         204

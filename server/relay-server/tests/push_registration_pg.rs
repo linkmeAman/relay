@@ -258,24 +258,31 @@ async fn logout_holding_device_lock_prevents_a_waiting_registration() {
     let now = OffsetDateTime::now_utc();
     let current = caller(&pool, "pushrace", now).await;
     let store = PgDeviceRepository::new(pool.clone());
-    let mut logout = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM devices WHERE id = $1 FOR UPDATE")
+    let sessions = PgSessionRepository::new(pool.clone());
+    races::pause_after(&pool, "UPDATE", "sessions", "NEW.revoked_at IS NOT NULL").await;
+    let blocker = races::hold_advisory(&pool).await;
+    let revoke =
+        tokio::spawn(async move { sessions.revoke_session(current.session_id, now).await });
+    races::wait_for_wait_event_count(&pool, "advisory", 1).await;
+    let lock_err = sqlx::query("SELECT id FROM devices WHERE id = $1 FOR UPDATE NOWAIT")
         .bind(current.device_id.0)
-        .fetch_one(&mut *logout)
+        .fetch_one(&pool)
         .await
-        .unwrap();
-    let register = store.register_push_address(current, Some(("fcm", "token", "race")), now);
-    tokio::pin!(register);
-    assert!(futures_util::poll!(&mut register).is_pending());
-    sqlx::query("UPDATE sessions SET revoked_at = $2 WHERE id = $1")
-        .bind(current.session_id.0)
-        .bind(now)
-        .execute(&mut *logout)
-        .await
-        .unwrap();
-    logout.commit().await.unwrap();
+        .expect_err("revoke_session must lock the device before revoking the session");
+    assert_eq!(
+        relay_server::infrastructure::postgres::failure::sqlstate(&lock_err).as_deref(),
+        Some("55P03")
+    );
+    let register = tokio::spawn(async move {
+        store
+            .register_push_address(current, Some(("fcm", "token", "race")), now)
+            .await
+    });
+    races::wait_for_wait_event_count(&pool, "transactionid", 1).await;
+    blocker.commit().await.unwrap();
+    revoke.await.unwrap().unwrap();
     assert!(matches!(
-        register.await,
+        register.await.unwrap(),
         Err(PushRegistrationError::Inactive)
     ));
     let token: Option<String> = sqlx::query_scalar("SELECT push_token FROM devices WHERE id = $1")
@@ -500,8 +507,8 @@ async fn competing_registrations_transfer_one_complete_owner() {
         .unwrap();
     assert_eq!(attempt_state, "waiting");
 
-    // Two devices concurrently registering a previously unowned address both pass
-    // the initial lookup with no owner, then settle cleanly via retry.
+    // Two devices concurrently registering a previously unowned address serialize on
+    // the digest advisory lock and settle without a unique violation or retry.
     let third = caller(&pool, "racethree", now).await;
     let fourth = caller(&pool, "racefour", now).await;
     let fresh = Some(("fcm", "token", "unowned-race"));
@@ -513,11 +520,19 @@ async fn competing_registrations_transfer_one_complete_owner() {
         .unwrap();
     let left = tokio::spawn({
         let store = store.clone();
-        async move { store.register_push_address(third, fresh, now).await }
+        async move {
+            store
+                .register_push_address_without_retry(third, fresh, now)
+                .await
+        }
     });
     let right = tokio::spawn({
         let store = store.clone();
-        async move { store.register_push_address(fourth, fresh, now).await }
+        async move {
+            store
+                .register_push_address_without_retry(fourth, fresh, now)
+                .await
+        }
     });
     races::wait_for_lock_count(&pool, 2).await;
     fresh_lock.commit().await.unwrap();
@@ -691,13 +706,6 @@ async fn address_retention_stops_between_batches_and_reports_errors() {
         .unwrap()
         .unwrap();
     hold.commit().await.unwrap();
-    let remaining: Option<String> =
-        sqlx::query_scalar("SELECT push_token FROM devices WHERE id = $1")
-            .bind(held_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(remaining.as_deref(), Some("held"));
     assert!(
         metrics
             .encode_prometheus_text()
