@@ -66,7 +66,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('not open right now'), findsOneWidget);
     expect(find.text(_leave), findsOneWidget);
-    expect(find.text('Report'), findsOneWidget);
+    expect(find.text('Report this person'), findsOneWidget);
     area.failures.clear();
     await tapText(tester, 'Retry');
     expect(find.textContaining('not open right now'), findsNothing);
@@ -98,8 +98,8 @@ void main() {
     expect(find.bySubtype<ButtonStyleButton>(), findsOneWidget);
     expect(find.text(_leave), findsNothing);
     Future<void> report() async {
-      await tapText(tester, 'Report');
-      await tapText(tester, 'Harassment');
+      await tapText(tester, 'Report this person');
+      await tapText(tester, 'Insults or harassment');
       expect(find.textContaining('also blocks this person'), findsOneWidget);
       await tapText(tester, 'Report and block');
     }
@@ -114,7 +114,7 @@ void main() {
     await tester.pumpAndSettle();
     await report();
     expect(find.text('Reported and blocked.'), findsOneWidget);
-    expect(find.text('Report'), findsNothing);
+    expect(find.text('Report this person'), findsNothing);
     expect(find.text(_leave), findsOneWidget);
     expect(area.calls.toSet(), {'access', 'report i-1 harassment'});
   });
@@ -125,7 +125,7 @@ void main() {
         const TasteUnavailable(leaveId: 'm-1', introductionId: 'i-1'),
       ),
     ).pump(tester);
-    expect(find.text('Report'), findsOneWidget);
+    expect(find.text('Report this person'), findsOneWidget);
     expect(find.text(_leave), findsOneWidget);
     expect(find.bySubtype<ButtonStyleButton>(), findsNWidgets(2));
   });

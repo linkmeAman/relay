@@ -1818,15 +1818,23 @@
   "@tasteOpenChat": {
     "description": "Opens the chat of a match."
   },
-  "tasteReport": "Report",
+  "tasteReport": "Report this person",
   "@tasteReport": {
     "description": "Reports the person of an introduction."
   },
-  "tasteReportTitle": "What is wrong?",
+  "tasteReportHelp": "Is something wrong, such as an insulting nickname? Tell us. It also blocks this person.",
+  "@tasteReportHelp": {
+    "description": "Under the row that reports the person of an introduction."
+  },
+  "tasteReportTitle": "Why do you report this person?",
   "@tasteReportTitle": {
     "description": "Title above the reasons for a report."
   },
-  "tasteReportConfirm": "Report and block?",
+  "tasteReportChoose": "Choose a reason. Nothing is sent yet.",
+  "@tasteReportChoose": {
+    "description": "Above the reasons for a report."
+  },
+  "tasteReportConfirm": "Report and block this person?",
   "@tasteReportConfirm": {
     "description": "Confirmation of a report."
   },
@@ -1838,19 +1846,31 @@
   "@tasteReportAction": {
     "description": "Confirms a report."
   },
+  "tasteReportSentTitle": "Report sent",
+  "@tasteReportSentTitle": {
+    "description": "Title of the page after a report."
+  },
+  "tasteReportSentBody": "This person is blocked: you can't write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.",
+  "@tasteReportSentBody": {
+    "description": "What a report did, and how to undo the block (ADR-063)."
+  },
+  "tasteBackToMemes": "Back to Memes",
+  "@tasteBackToMemes": {
+    "description": "Leads to the first page of Memes."
+  },
   "tasteReportDone": "Reported and blocked.",
   "@tasteReportDone": {
     "description": "After a report."
   },
-  "tasteReasonSpam": "Spam",
+  "tasteReasonSpam": "Spam or advertising",
   "@tasteReasonSpam": {
     "description": "A reason for a report."
   },
-  "tasteReasonHarassment": "Harassment",
+  "tasteReasonHarassment": "Insults or harassment",
   "@tasteReasonHarassment": {
     "description": "A reason for a report."
   },
-  "tasteReasonUnderage": "Seems under age",
+  "tasteReasonUnderage": "Seems to be under 18",
   "@tasteReasonUnderage": {
     "description": "A reason for a report."
   },
@@ -1858,7 +1878,7 @@
   "@tasteReasonSexual": {
     "description": "A reason for a report."
   },
-  "tasteReasonThreat": "Threat",
+  "tasteReasonThreat": "Threats",
   "@tasteReasonThreat": {
     "description": "A reason for a report."
   },

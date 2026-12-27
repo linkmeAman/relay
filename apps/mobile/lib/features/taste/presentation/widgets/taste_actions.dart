@@ -13,6 +13,7 @@ import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/taste_access_controller.dart';
 import '../../application/taste_result.dart';
 import '../../domain/taste_models.dart';
@@ -101,8 +102,11 @@ Future<TasteReportReason?> _askReport(BuildContext context) async {
     title: l10n.tasteReportTitle,
     child: Builder(
       builder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          Text(l10n.tasteReportChoose),
+          const SizedBox(height: RelaySpacing.sm),
           for (final reason in TasteReportReason.values)
             RelaySettingsRow(
               title: reasonLabel(l10n, reason),

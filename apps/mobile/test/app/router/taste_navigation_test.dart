@@ -633,6 +633,30 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('the button never covers the last chat at the end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(420, 933);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(top: 54, bottom: 15);
+      tester.view.viewPadding = const FakeViewPadding(top: 54, bottom: 15);
+      addTearDown(tester.view.reset);
+      await _App(
+        taste: true,
+        chats: FakeChatRepository()
+          ..conversations = [
+            for (var i = 0; i < 14; i++)
+              conversation(id: 'c-$i', peerHandle: 'peer$i', unread: 1),
+          ],
+      ).pump(tester);
+      await tester.drag(find.byType(ListView), const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.byType(RelayChatRow).last).bottom,
+        lessThanOrEqualTo(tester.getRect(find.byType(RelayFab)).top),
+      );
+    });
+
     // The owner's phone, 2026-12-27: opened messages stayed unread, because the
     // pages inside the bar's shell counted as lying over the chat.
     for (final from in ['Chats', 'Memes', 'You']) {

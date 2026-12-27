@@ -26,6 +26,7 @@ import '../../../../core/ui/components/relay_status_icon.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
@@ -345,7 +346,12 @@ class _ConversationList extends StatelessWidget {
         child: ListView.builder(
           padding: EdgeInsets.only(
             top: RelaySpacing.xs,
-            bottom: RelaySpacing.xs + relayBottomScrollPadding(context),
+            // Over the bar the button would cover the last chat for good.
+            bottom: relayBottomInset(context) > 0
+                ? relayBottomScrollPadding(context) +
+                      RelaySize.fab +
+                      RelaySpacing.xl
+                : RelaySpacing.xs,
           ),
           itemCount: length,
           itemBuilder: (context, index) => _ChatRowItem(index: index),

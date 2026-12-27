@@ -2319,19 +2319,31 @@ abstract class AppLocalizations {
   /// Reports the person of an introduction.
   ///
   /// In en, this message translates to:
-  /// **'Report'**
+  /// **'Report this person'**
   String get tasteReport;
+
+  /// Under the row that reports the person of an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Is something wrong, such as an insulting nickname? Tell us. It also blocks this person.'**
+  String get tasteReportHelp;
 
   /// Title above the reasons for a report.
   ///
   /// In en, this message translates to:
-  /// **'What is wrong?'**
+  /// **'Why do you report this person?'**
   String get tasteReportTitle;
+
+  /// Above the reasons for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a reason. Nothing is sent yet.'**
+  String get tasteReportChoose;
 
   /// Confirmation of a report.
   ///
   /// In en, this message translates to:
-  /// **'Report and block?'**
+  /// **'Report and block this person?'**
   String get tasteReportConfirm;
 
   /// Body of the confirmation of a report (ADR-063).
@@ -2346,6 +2358,24 @@ abstract class AppLocalizations {
   /// **'Report and block'**
   String get tasteReportAction;
 
+  /// Title of the page after a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Report sent'**
+  String get tasteReportSentTitle;
+
+  /// What a report did, and how to undo the block (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'This person is blocked: you can\'t write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.'**
+  String get tasteReportSentBody;
+
+  /// Leads to the first page of Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to Memes'**
+  String get tasteBackToMemes;
+
   /// After a report.
   ///
   /// In en, this message translates to:
@@ -2355,19 +2385,19 @@ abstract class AppLocalizations {
   /// A reason for a report.
   ///
   /// In en, this message translates to:
-  /// **'Spam'**
+  /// **'Spam or advertising'**
   String get tasteReasonSpam;
 
   /// A reason for a report.
   ///
   /// In en, this message translates to:
-  /// **'Harassment'**
+  /// **'Insults or harassment'**
   String get tasteReasonHarassment;
 
   /// A reason for a report.
   ///
   /// In en, this message translates to:
-  /// **'Seems under age'**
+  /// **'Seems to be under 18'**
   String get tasteReasonUnderage;
 
   /// A reason for a report.
@@ -2379,7 +2409,7 @@ abstract class AppLocalizations {
   /// A reason for a report.
   ///
   /// In en, this message translates to:
-  /// **'Threat'**
+  /// **'Threats'**
   String get tasteReasonThreat;
 
   /// A reason for a report.

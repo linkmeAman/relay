@@ -9,6 +9,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
+import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/introduction_controller.dart';
@@ -63,11 +64,14 @@ class IntroductionScreen extends ConsumerWidget {
               ),
             ),
           IntroductionReported() => message(
-            Padding(
-              padding: const EdgeInsets.all(RelaySpacing.xl),
-              child: RelayBanner(
-                message: l10n.tasteReportDone,
-                kind: RelayBannerKind.success,
+            RelayEmptyView(
+              illustration: RelayIllustrationKind.success,
+              title: l10n.tasteReportSentTitle,
+              message: l10n.tasteReportSentBody,
+              action: RelayButton(
+                label: l10n.tasteBackToMemes,
+                size: RelayButtonSize.large,
+                onPressed: () => context.goNamed(TasteRoutes.hubName),
               ),
             ),
           ),
@@ -173,18 +177,25 @@ class _Open extends ConsumerWidget {
             const SizedBox(height: RelaySpacing.md),
           ],
           Text(l10n.tasteOnlyIfBoth, textAlign: TextAlign.center, style: quiet),
-          const SizedBox(height: RelaySpacing.sm),
-          RelayButton(
-            label: l10n.tasteReport,
-            variant: RelayButtonVariant.text,
-            onPressed: busy
-                ? null
-                : () => reportIntroduction(
-                    context,
-                    (reason) => ref
-                        .read(introductionProvider.notifier)
-                        .report(introduction.id, reason),
-                  ),
+          const SizedBox(height: RelaySpacing.xl),
+          RelaySection(
+            children: [
+              RelaySettingsRow(
+                icon: Icons.flag_rounded,
+                title: l10n.tasteReport,
+                subtitle: l10n.tasteReportHelp,
+                destructive: true,
+                chevron: true,
+                onTap: busy
+                    ? null
+                    : () => reportIntroduction(
+                        context,
+                        (reason) => ref
+                            .read(introductionProvider.notifier)
+                            .report(introduction.id, reason),
+                      ),
+              ),
+            ],
           ),
         ],
       ),

@@ -1,4 +1,5 @@
-import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/ui/brand/relay_meme_icon.dart';
@@ -95,6 +96,55 @@ void main() {
       } else {
         expect(find.text(count > 99 ? '99+' : '$count'), findsOneWidget);
       }
+    });
+  }
+
+  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+    testWidgets('nothing of the page shows through or below the floating bar, '
+        '${theme.brightness}', (tester) async {
+      tester.view.physicalSize = const Size(420, 933);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(bottom: 15);
+      addTearDown(tester.view.reset);
+      final key = GlobalKey();
+      Future<ByteData> pixels(Color page) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: RepaintBoundary(
+              key: key,
+              child: Scaffold(
+                extendBody: true,
+                body: ColoredBox(color: page, child: const SizedBox.expand()),
+                bottomNavigationBar: bar(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        return (await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          return (await image.toByteData())!;
+        }))!;
+      }
+
+      final red = await pixels(const Color(0xFFFF0000));
+      final blue = await pixels(const Color(0xFF0000FF));
+      final rect = tester.getRect(find.byType(RelayNavBar));
+      int at(ByteData image, double x, double y) =>
+          image.getUint32((y.floor() * 420 + x.floor()) * 4);
+      // Inside the bar, in the gap under it, and beside its lower half.
+      for (final (x, y) in [
+        (rect.left + 150.0, rect.top + 6),
+        (rect.center.dx, rect.bottom - 4),
+        (rect.left + 4, rect.center.dy + 12),
+      ]) {
+        expect(at(red, x, y), at(blue, x, y), reason: '$x, $y');
+      }
+      // Above the bar the page is there as before.
+      expect(at(red, 210, rect.top - 4), isNot(at(blue, 210, rect.top - 4)));
     });
   }
 
