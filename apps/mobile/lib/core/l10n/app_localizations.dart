@@ -2639,6 +2639,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'3. You both say yes, and a chat opens.'**
   String get tasteHowThree;
+
+  /// Title of the device appearance choice page.
+  ///
+  /// In en, this message translates to:
+  /// **'Look'**
+  String get lookTitle;
+
+  /// Explanation of the device appearance choice.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose how Relay looks on this phone. You can change it at any time.'**
+  String get lookDescription;
+
+  /// Name of the light appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Fresh'**
+  String get lookFresh;
+
+  /// Name of the plum appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Sunset'**
+  String get lookSunset;
+
+  /// Name of the blue appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Pop'**
+  String get lookPop;
+
+  /// Note that the appearance does not sync.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved on this phone only.'**
+  String get lookSavedLocally;
+
+  /// Warning when appearance could not be saved.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save your choice on this phone. It applies until Relay closes.'**
+  String get lookSaveFailed;
+
+  /// Retry saving the appearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get lookTryAgain;
 }
 
 class _AppLocalizationsDelegate

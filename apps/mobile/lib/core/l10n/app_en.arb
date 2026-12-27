@@ -1979,5 +1979,37 @@
   "tasteIntroOffHelp": "Off: you can sort memes, but you will not meet anybody.",
   "tasteHowOne": "1. Sort memes.",
   "tasteHowTwo": "2. We look for somebody who laughs at the same things.",
-  "tasteHowThree": "3. You both say yes, and a chat opens."
+  "tasteHowThree": "3. You both say yes, and a chat opens.",
+  "lookTitle": "Look",
+  "@lookTitle": {
+    "description": "Title of the device appearance choice page."
+  },
+  "lookDescription": "Choose how Relay looks on this phone. You can change it at any time.",
+  "@lookDescription": {
+    "description": "Explanation of the device appearance choice."
+  },
+  "lookFresh": "Fresh",
+  "@lookFresh": {
+    "description": "Name of the light appearance."
+  },
+  "lookSunset": "Sunset",
+  "@lookSunset": {
+    "description": "Name of the plum appearance."
+  },
+  "lookPop": "Pop",
+  "@lookPop": {
+    "description": "Name of the blue appearance."
+  },
+  "lookSavedLocally": "Saved on this phone only.",
+  "@lookSavedLocally": {
+    "description": "Note that the appearance does not sync."
+  },
+  "lookSaveFailed": "Couldn't save your choice on this phone. It applies until Relay closes.",
+  "@lookSaveFailed": {
+    "description": "Warning when appearance could not be saved."
+  },
+  "lookTryAgain": "Try again",
+  "@lookTryAgain": {
+    "description": "Retry saving the appearance."
+  }
 }

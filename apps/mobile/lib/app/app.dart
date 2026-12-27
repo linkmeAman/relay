@@ -7,7 +7,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/l10n/app_localizations.dart';
 import '../core/ui/theme/app_theme.dart';
-import '../core/ui/theme/relay_look.dart';
+import '../core/ui/theme/look_controller.dart';
+import '../core/ui/motion/relay_motion.dart';
 import '../features/auth/application/session_controller.dart';
 import '../features/auth/application/session_state.dart';
 import '../features/chat/application/chat_providers.dart';
@@ -22,9 +23,7 @@ import 'router/app_router.dart';
 /// App composition (UIA-001, UIA-037): theme, router, lifecycle observer, and
 /// the one-time session restore.
 class RelayApp extends ConsumerStatefulWidget {
-  const RelayApp({super.key, this.look = RelayLook.fresh});
-
-  final RelayLook look;
+  const RelayApp({super.key});
 
   @override
   ConsumerState<RelayApp> createState() => _RelayAppState();
@@ -117,11 +116,13 @@ class _RelayAppState extends ConsumerState<RelayApp> {
   @override
   Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
+    final look = ref.watch(lookControllerProvider).look;
     return MaterialApp.router(
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: AppTheme.forLook(widget.look),
+      theme: AppTheme.forLook(look),
+      themeAnimationDuration: RelayMotion.of(context, RelayMotion.medium),
       builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
         value: AppTheme.overlayFor(Theme.of(context).colorScheme),
         child: child!,

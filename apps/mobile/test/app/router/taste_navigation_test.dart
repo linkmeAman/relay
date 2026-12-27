@@ -18,6 +18,8 @@ import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/core/ui/components/relay_nav_bar.dart';
 import 'package:relay/core/ui/components/relay_settings_row.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/core/ui/theme/look_controller.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
@@ -56,6 +58,7 @@ import '../../support/taste_fakes.dart';
 class _App {
   _App({
     bool? taste,
+    RelayLook initialLook = RelayLook.fresh,
     bool signedIn = true,
     FakeChatRepository? chats,
     FakeAuthRepository? auth,
@@ -71,6 +74,7 @@ class _App {
        chats = chats ?? FakeChatRepository() {
     container = ProviderContainer(
       overrides: [
+        initialLookProvider.overrideWithValue(initialLook),
         if (taste != null) tasteSwitchProvider.overrideWithValue(taste),
         authRepositoryProvider.overrideWithValue(this.auth),
         sessionStoreProvider.overrideWithValue(this.store),
@@ -110,17 +114,10 @@ class _App {
   GoRouter get router => container.read(appRouterProvider);
   String get location => router.state.uri.toString();
 
-  Future<void> pump(
-    WidgetTester tester, {
-    bool settle = true,
-    RelayLook look = RelayLook.fresh,
-  }) async {
+  Future<void> pump(WidgetTester tester, {bool settle = true}) async {
     addTearDown(container.dispose);
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: RelayApp(look: look),
-      ),
+      UncontrolledProviderScope(container: container, child: const RelayApp()),
     );
     if (settle) {
       await tester.pumpAndSettle();
@@ -159,6 +156,63 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('stored look is on the first app frame', (tester) async {
+    final app = _App(initialLook: RelayLook.sunset);
+    addTearDown(app.container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: app.container,
+        child: const RelayApp(),
+      ),
+    );
+    final material = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(
+      material.theme!.colorScheme,
+      AppTheme.forLook(RelayLook.sunset).colorScheme,
+    );
+  });
+
+  testWidgets('choosing a look updates the app and Fresh restores it', (
+    tester,
+  ) async {
+    final app = _App(initialLook: RelayLook.sunset);
+    await app.pump(tester);
+    await app.go(tester, AppRoutes.you);
+    await _tap(tester, 'Look');
+
+    for (final look in [RelayLook.pop, RelayLook.fresh]) {
+      final card = find.text(look == RelayLook.pop ? 'Pop' : 'Fresh');
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      await tester.tap(card);
+      await tester.pump();
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).theme!.colorScheme,
+        AppTheme.forLook(look).colorScheme,
+      );
+      await tester.pumpAndSettle();
+    }
+  });
+
+  for (final taste in [false, true]) {
+    testWidgets('Look opens from You and Settings with taste $taste', (
+      tester,
+    ) async {
+      final app = _App(taste: taste);
+      await app.pump(tester);
+      app.router.go(AppRoutes.you);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Look'));
+      await tester.pumpAndSettle();
+      expect(find.text('Saved on this phone only.'), findsOneWidget);
+      app.router.go(AppRoutes.settings);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Look'));
+      await tester.pumpAndSettle();
+      expect(find.text('Saved on this phone only.'), findsOneWidget);
+    });
+  }
+
   group('build switch off (default)', () {
     test('Memes needs the build switch and Android', () {
       expect(tasteEnabled(true, TargetPlatform.android), isTrue);
@@ -863,13 +917,13 @@ void main() {
           addTearDown(tester.view.reset);
           addTearDown(tester.platformDispatcher.clearAllTestValues);
 
-          final app = _App(taste: true);
-          await app.pump(
-            tester,
-            look: brightness == Brightness.light
+          final app = _App(
+            taste: true,
+            initialLook: brightness == Brightness.light
                 ? RelayLook.fresh
                 : RelayLook.pop,
           );
+          await app.pump(tester);
 
           for (final route in [
             AppRoutes.chats,

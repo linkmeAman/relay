@@ -1,4 +1,5 @@
 import '../../features/taste/presentation/taste_routes.dart';
+import '../../features/settings/presentation/look_routes.dart';
 
 /// Named route constants (UIA-031, `design/12` §2). Features navigate by name
 /// only (UIA-035).
@@ -22,6 +23,7 @@ abstract final class AppRoutes {
   static const String blockedPeopleName = 'blockedPeople';
   static const String deleteAccountName = 'deleteAccount';
   static const String licensesName = 'licenses';
+  static const String lookName = LookRoutes.name;
 
   static const String boot = '/';
   static const String welcome = '/welcome';
@@ -58,6 +60,7 @@ abstract final class AppRoutes {
   static const String blockedPeopleSegment = 'blocked';
   static const String deleteAccountSegment = 'delete-account';
   static const String licensesSegment = 'licenses';
+  static const String lookSegment = LookRoutes.segment;
 
   /// Full paths of the nested routes, for redirects and tests.
   static const String newChat = '$chats/$newChatSegment';
@@ -66,6 +69,7 @@ abstract final class AppRoutes {
   static const String blockedPeople = '$settings/$blockedPeopleSegment';
   static const String deleteAccount = '$settings/$deleteAccountSegment';
   static const String licenses = '$settings/$licensesSegment';
+  static const String look = '$settings/$lookSegment';
 
   /// Memes, only when `RELAY_TASTE` is on. The feature names its own routes in
   /// `TasteRoutes`.

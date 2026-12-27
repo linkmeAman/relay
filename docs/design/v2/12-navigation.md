@@ -39,6 +39,7 @@
 | `you` | `/you` | `YouScreen` | profile | platform drill-down | signed in |
 | `devices` | `/you/devices` | `DevicesScreen` | devices | platform drill-down | signed in |
 | `settings` | `/you/settings` | `SettingsScreen` | settings | platform drill-down | signed in |
+| `look` | `/you/settings/look` | `LookScreen` | settings | platform drill-down | signed in |
 | `licenses` | `/you/settings/licenses` | `LicensesScreen` (wraps Flutter's `LicensePage`) | settings | platform drill-down | signed in |
 
 - `conversation` is a **top-level** route whose path is exactly `/conversations/:conversationId` (UIA-034 push deep link). `chatInfo` is nested in it, so a page opened directly has its chat below. The guard allows exactly this one segment after the ID; every other path behind a chat goes to Chats. `newChat`, `devices`, `settings` and `licenses` are nested routes. Old paths `/login`, `/register`, `/home…` and `/check-email` are removed; update the tests that used them (ground rules §5).

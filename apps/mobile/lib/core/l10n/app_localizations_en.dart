@@ -1526,4 +1526,30 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteHowThree => '3. You both say yes, and a chat opens.';
+
+  @override
+  String get lookTitle => 'Look';
+
+  @override
+  String get lookDescription =>
+      'Choose how Relay looks on this phone. You can change it at any time.';
+
+  @override
+  String get lookFresh => 'Fresh';
+
+  @override
+  String get lookSunset => 'Sunset';
+
+  @override
+  String get lookPop => 'Pop';
+
+  @override
+  String get lookSavedLocally => 'Saved on this phone only.';
+
+  @override
+  String get lookSaveFailed =>
+      'Couldn\'t save your choice on this phone. It applies until Relay closes.';
+
+  @override
+  String get lookTryAgain => 'Try again';
 }
