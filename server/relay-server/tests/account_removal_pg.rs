@@ -622,3 +622,112 @@ async fn outbox_claim_and_removal_complete_in_either_order() {
     }
     assert_eq!(common::races::deadlock_count(&pool).await, deadlocks);
 }
+
+/// Catches: a push handover that waits in a circle with the account removal or the retention
+/// clean-up, a job that one of them loses or revives, and a removal that waits for a push worker
+/// (ADR-059, ADR-062).
+#[tokio::test]
+async fn push_handover_and_cleanups_complete_in_either_order() {
+    use relay_server::infrastructure::{
+        outbox::{ClaimedPush, HandoverOutcome, OutboxStore, PushHandoverStore},
+        postgres::{outbox::PgOutboxStore, push_handover::PgPushHandoverStore},
+    };
+    use time::{Duration, OffsetDateTime};
+    let (_container, url) = database::start().await;
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let user = UserId(Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash)
+         VALUES ($1, 'alice', 'alice@example.com', 'hash')",
+    )
+    .bind(user.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    common::delete_user(&pool, user).await.unwrap();
+    let insert = async |published_days_ago: Option<i32>| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO outbox_events (topic, user_id, payload, published_at)
+             VALUES ('push', $1, '{\"event_head\": 1}', now() - make_interval(days => $2))
+             RETURNING id",
+        )
+        .bind(user.0)
+        .bind(published_days_ago)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let jobs = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM outbox_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let remove = async |tx: &mut postgres::PgTx| {
+        remove_events_in(tx, user, 10, &users, &PgSyncRepository, &PgOutboxWriter)
+            .await
+            .unwrap()
+    };
+    let deadlocks = common::races::deadlock_count(&pool).await;
+
+    // The handover holds its job; both clean-ups finish without it and without waiting for it.
+    let expired = insert(Some(8)).await;
+    let held = insert(None).await;
+    common::races::pause_after(
+        &pool,
+        "UPDATE",
+        "outbox_events",
+        "NEW.published_at IS NOT NULL",
+    )
+    .await;
+    let hold = common::races::hold_advisory(&pool).await;
+    let mut store = PgPushHandoverStore::new(pool.clone());
+    let handover = tokio::spawn(async move { store.handover_one().await });
+    common::races::wait_for_wait_event_count(&pool, "advisory", 1).await;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let cutoff = OffsetDateTime::now_utc() - Duration::days(7);
+        let mut cleanup = PgOutboxStore::new(pool.clone());
+        assert_eq!(cleanup.delete_published_before(cutoff).await, Ok(1));
+        let mut tx = pool.begin().await.unwrap();
+        assert!(remove(&mut tx).await, "the held job is still there");
+        tx.commit().await.unwrap();
+    })
+    .await
+    .expect("clean-ups must not wait for the push worker");
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM outbox_events")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [held], "only {expired} was due for the clean-up");
+    hold.rollback().await.unwrap();
+    assert!(matches!(
+        handover.await.unwrap(),
+        Ok(HandoverOutcome::WithoutAttempt(_))
+    ));
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!remove(&mut tx).await, "the settled job goes next time");
+    tx.commit().await.unwrap();
+    assert_eq!(jobs().await, 0);
+
+    // The removal holds the job: a claim passes it by, and a late failure waits and finds nothing.
+    let id = insert(None).await;
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!remove(&mut tx).await);
+    let mut store = PgPushHandoverStore::new(pool.clone());
+    assert_eq!(store.handover_one().await, Ok(HandoverOutcome::Empty));
+    let failure = tokio::spawn(async move {
+        let job = ClaimedPush { id, attempts: 0 };
+        store
+            .record_failure(job, OffsetDateTime::now_utc(), false)
+            .await
+    });
+    common::races::wait_for_wait_event_count(&pool, "transactionid", 1).await;
+    tx.commit().await.unwrap();
+    assert_eq!(failure.await.unwrap(), Ok(false));
+    assert_eq!(jobs().await, 0);
+    assert_eq!(common::races::deadlock_count(&pool).await, deadlocks);
+}

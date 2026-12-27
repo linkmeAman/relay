@@ -55,6 +55,8 @@ use super::{
 /// | `remove_access_in(U)` (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> devices by ID -> bounded sessions -> push attempts (`SKIP LOCKED`) | refresh and ack take device first; never wait on a push worker while holding device locks |
 /// | `nothing_left(U)` (`ADR-062`) | plain reads only | no row locks; caller verifies after cleanup has settled |
 /// | `remove_events_in(U)` (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> existing `user_event_counters(U)` -> outbox rows (`SKIP LOCKED`) -> events -> counter | receipt counter; never wait for an outbox worker while holding these locks or take member locks after the counter |
+/// | push handover of one job (`ADR-059`) | `outbox_events` (one `push` row, `SKIP LOCKED`) -> plain `SELECT` `push_delivery_control` -> `outbox_events` `UPDATE` | never waits for a row lock; `remove_events_in` skips the held row and comes back |
+/// | recording a failed push handover (`ADR-059`) | `outbox_events` (one row, `UPDATE`) and nothing else | `outbox_events` (another push worker, `remove_events_in`); holds no lock while waiting |
 /// | Removal of stops and Memes data (`ADR-062`, `ADR-063`, `ADR-064`) | shared eligibility barrier -> `users(U) FOR NO KEY UPDATE` -> `contact_stops` (`from_user, to_user, reason` ASC) -> `taste_matches` (`user_a, user_b` ASC) -> `taste_introductions` (`id` ASC) -> `taste` period rows; no pair lock and never the other user's row | exclusive round barrier, `users(U)`, shared stops/taste rows (in PK order only), `reply` (waits on `users(U)` before taste rows) |
 ///
 /// `send`, `ack`, `read` and chat listing do not change eligibility and take no eligibility barrier. `open_direct`

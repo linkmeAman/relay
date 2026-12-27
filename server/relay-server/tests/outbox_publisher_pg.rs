@@ -8,7 +8,7 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus, OutboxRow, OutboxWriter, Topic, WakeBus, WakePayload,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
         },
         postgres::{
             self,
@@ -44,7 +44,6 @@ async fn drains_written_rows_and_wakes_latest_head() {
     let publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         bus,
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let task = tokio::spawn(publisher.run(cancel.clone()));
@@ -94,18 +93,24 @@ async fn purge_is_bounded_idempotent_and_keeps_dead_rows() {
 #[tokio::test]
 async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_counts_once() {
     use relay_server::{
-        infrastructure::outbox::{MAX_ATTEMPTS, publisher::PushPublisher},
+        infrastructure::outbox::{MAX_ATTEMPTS, OutboxError},
         observability::ServerMetrics,
     };
 
-    struct FailingPush;
-    impl PushPublisher for FailingPush {
-        async fn publish(
+    /// Refuses the first row's wake: both rows of one batch are wakes since ADR-059.
+    struct FailingBus;
+    impl WakeBus for FailingBus {
+        async fn publish(&self, _: UserId, head: EventSeq) -> Result<(), OutboxError> {
+            if head == EventSeq(1) {
+                return Err(OutboxError::InvalidRow);
+            }
+            Ok(())
+        }
+        async fn subscribe(
             &self,
             _: UserId,
-            _: WakePayload,
-        ) -> Result<(), relay_server::infrastructure::outbox::OutboxError> {
-            Err(relay_server::infrastructure::outbox::OutboxError::InvalidRow)
+        ) -> Result<tokio::sync::watch::Receiver<Option<EventSeq>>, OutboxError> {
+            Err(OutboxError::InvalidRow)
         }
     }
 
@@ -118,7 +123,7 @@ async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_co
     let user = UserId(uuid::Uuid::now_v7());
     let row1_id: i64 = sqlx::query_scalar(
         "INSERT INTO outbox_events (topic, user_id, payload, attempts, next_attempt)
-         VALUES ('push', $1, '{\"event_head\": 1}'::jsonb, $2, now() - interval '1 second')
+         VALUES ('wake', $1, '{\"event_head\": 1}'::jsonb, $2, now() - interval '1 second')
          RETURNING id",
     )
     .bind(user.0)
@@ -141,7 +146,7 @@ async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_co
     sqlx::query(
         "CREATE FUNCTION fail_wake_update() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-             IF NEW.topic = 'wake' THEN
+             IF NEW.payload->>'event_head' = '2' THEN
                  RAISE EXCEPTION 'injected update failure';
              END IF;
              RETURN NEW;
@@ -162,8 +167,7 @@ async fn batch_rollback_on_later_row_error_leaves_metrics_unchanged_and_retry_co
     let metrics = Arc::new(ServerMetrics::new());
     let mut publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
-        InProcessWakeBus::default(),
-        FailingPush,
+        FailingBus,
         Arc::new(metrics.outbox()),
     );
 

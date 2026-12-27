@@ -16,7 +16,7 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
         },
         postgres::{
             self, PgUnitOfWork,
@@ -157,7 +157,6 @@ async fn telemetry_redaction_end_to_end() {
     let publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     tokio::spawn(publisher.run(shutdown.clone()));

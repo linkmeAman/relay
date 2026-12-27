@@ -114,7 +114,7 @@ States describe the current source, with historical phone evidence pinned to `20
 These are scheduling/evidence gaps, not waivers of MUST rules or completed gate checks (DEC-015, REL-004, REL-005).
 
 - Receipts: server receipt writers (`sync.ack`, `conversation.read`) are wired in `relay-server` (`ADR-016`, `ADR-053`); client core/mobile receipt persistence and UI wiring wait for PR6a/PR7. See `docs/runbooks/receipt-writers-rollout.md` for rollout prerequisites.
-- Push: APNs/FCM delivery and registration wait for Increment 5, ADR-011. `NoopPushPublisher` reports success and causes push rows to be marked published without delivery; address this when starting Increment 5.
+- Push: APNs/FCM delivery and registration wait for Increment 5, ADR-011. The server settles every push job as `not_configured` (ADR-059, `tests/push_handover_pg.rs`): `published_at` then means handed over without an attempt, and `relay_push_handovers_without_attempt_total` counts it. Attempts and sending are not built.
 - Multi-instance wake and revocation fanout: wait for G4 hosting and Redis wiring, REL-020 and REL-024; current delivery is single-instance.
 - Account deletion and park/restore application: wait for Increment 3 and ADR-022.
 - Rate limits: SEC-018–SEC-022 in-process limits and the ADR-047 login delay are implemented; ADR-049 describes when shared counters are needed.

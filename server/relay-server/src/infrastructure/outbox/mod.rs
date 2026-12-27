@@ -5,9 +5,10 @@ mod ports;
 
 pub use error::OutboxError;
 pub use model::{
-    ClaimedRow, MAX_ATTEMPTS, OutboxRow, PUBLISHED_RETENTION, Topic, WakePayload, backoff,
+    ClaimedPush, ClaimedRow, HandoverFailure, HandoverOutcome, HandoverSkipReason, MAX_ATTEMPTS,
+    OutboxRow, PUBLISHED_RETENTION, Topic, WakePayload, backoff,
 };
-pub use ports::{OutboxStore, OutboxWriter, RemovalOutbox, WakeBus};
+pub use ports::{OutboxStore, OutboxWriter, PushHandoverStore, RemovalOutbox, WakeBus};
 
 use relay_domain::{EventSeq, UserId};
 use std::{
@@ -149,5 +150,6 @@ mod tests {
 }
 
 pub mod publisher;
+pub mod push_handover;
 
 pub use ports::RemainingOutbox;

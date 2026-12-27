@@ -24,7 +24,7 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
         },
         postgres::{
             self, PgUnitOfWork,
@@ -342,7 +342,6 @@ async fn outbox_batch_pool_timeout_logs_sanitized_cause() {
     let publisher = OutboxPublisher::new(
         PgOutboxStore::new(pool.clone()),
         Arc::new(InProcessWakeBus::default()),
-        NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let worker = tokio::spawn(publisher.run(cancel.clone()));

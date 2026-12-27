@@ -30,7 +30,8 @@ use relay_server::{
     infrastructure::{
         outbox::{
             InProcessWakeBus, OutboxError, WakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{AtomicOutboxMetrics, OutboxPublisher},
+            push_handover::PushHandoverWorker,
         },
         postgres::{
             self, PgUnitOfWork,
@@ -38,6 +39,7 @@ use relay_server::{
             messaging::PgMessageRepository,
             outbox::{PgOutboxStore, PgOutboxWriter},
             ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
+            push_handover::PgPushHandoverStore,
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -56,6 +58,7 @@ use relay_server::{
         uow::{StorageError, UnitOfWork},
         users::{Handle, UserService},
     },
+    observability::ServerMetrics,
     telemetry::RedactingMakeWriter,
     transport::{
         http::{self, state::AppState},
@@ -516,10 +519,17 @@ impl<R: ReceiptWriter> ServerHarness<R> {
             let publisher = OutboxPublisher::new(
                 PgOutboxStore::new(pool.clone()),
                 Arc::clone(&wake_bus),
-                NoopPushPublisher,
                 Arc::new(AtomicOutboxMetrics::default()),
             );
-            Some(tokio::spawn(publisher.run(cancel.clone())))
+            // `wait_for_outbox_published` covers push jobs, which have their own worker (ADR-059).
+            let pushes = PushHandoverWorker::new(
+                PgPushHandoverStore::new(pool.clone()),
+                Arc::new(ServerMetrics::new().outbox()),
+            );
+            let (wake_cancel, push_cancel) = (cancel.clone(), cancel.clone());
+            Some(tokio::spawn(async move {
+                tokio::join!(publisher.run(wake_cancel), pushes.run(push_cancel));
+            }))
         } else {
             None
         };
