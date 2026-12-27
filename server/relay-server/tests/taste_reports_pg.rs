@@ -1607,8 +1607,6 @@ async fn chat_reports_join_priority_list_handle_and_prune() {
     assert!(remaining.contains(&urgent));
     let handled = command(&world.url, &["--handled", &urgent.to_string()]).await;
     assert!(handled.status.success());
-    let handled_again = command(&world.url, &["--handled", &urgent.to_string()]).await;
-    assert!(handled_again.status.success());
     let handled_at: Option<time::OffsetDateTime> =
         sqlx::query_scalar("SELECT handled_at FROM chat_reports WHERE id=$1")
             .bind(urgent)
@@ -1616,6 +1614,47 @@ async fn chat_reports_join_priority_list_handle_and_prune() {
             .await
             .unwrap();
     assert!(handled_at.is_some());
+    let handled_again = command(&world.url, &["--handled", &urgent.to_string()]).await;
+    assert!(handled_again.status.success());
+    let handled_at_again: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT handled_at FROM chat_reports WHERE id=$1")
+            .bind(urgent)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(handled_at, handled_at_again);
+}
+
+#[tokio::test]
+async fn urgent_reports_survive_both_source_limits() {
+    let (_container, world) = World::start(false).await;
+    let [alice, bob] = world.people().await;
+    let chat = world.chat(alice, bob).await;
+    let introduction_report = Uuid::now_v7();
+    let chat_report = Uuid::now_v7();
+    sqlx::query("INSERT INTO taste_reports (id,reporter,reported,introduction_id,reason,created_at) SELECT gen_random_uuid(),$1,$2,gen_random_uuid(),'spam',now()-interval '1 day' FROM generate_series(1,501)")
+        .bind(alice.0.0).bind(bob.0.0).execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO taste_reports (id,reporter,reported,introduction_id,reason) VALUES ($1,$2,$3,gen_random_uuid(),'underage')")
+        .bind(introduction_report).bind(alice.0.0).bind(bob.0.0).execute(&world.pool).await.unwrap();
+    sqlx::query("WITH chats AS (INSERT INTO conversations (id,kind,direct_key) SELECT gen_random_uuid(),'direct',gen_random_uuid()::text FROM generate_series(1,501) RETURNING id) INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason,created_at) SELECT gen_random_uuid(),$1,$2,id,'spam',now()-interval '1 day' FROM chats")
+        .bind(alice.0.0).bind(bob.0.0).execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason) VALUES ($1,$2,$3,$4,'threat')")
+        .bind(chat_report).bind(alice.0.0).bind(bob.0.0).bind(chat.0).execute(&world.pool).await.unwrap();
+    let output = command(&world.url, &[]).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 500);
+    let first: Vec<_> = lines[..2]
+        .iter()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert!(first.contains(&introduction_report.to_string().as_str()));
+    assert!(first.contains(&chat_report.to_string().as_str()));
 }
 
 #[tokio::test]

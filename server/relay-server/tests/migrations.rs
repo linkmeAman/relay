@@ -2262,23 +2262,37 @@ async fn chat_reports_upgrade_and_constraints() {
         .execute(&pool)
         .await
         .unwrap();
-    for (reporter, reported, conversation, reason) in [
-        (a, b, chat, "spam"),
-        (a, a, chat, "spam"),
-        (b, a, chat, "invalid"),
-        (b, a, Uuid::now_v7(), "spam"),
-        (Uuid::now_v7(), a, chat, "spam"),
+    for (reporter, reported, conversation, reason, constraint) in [
+        (a, b, chat, "spam", "chat_reports_unhandled_pair_idx"),
+        (b, b, chat, "spam", "chat_reports_distinct_users"),
+        (b, a, chat, "invalid", "chat_reports_reason_check"),
+        (
+            b,
+            a,
+            Uuid::now_v7(),
+            "spam",
+            "chat_reports_conversation_id_fkey",
+        ),
+        (
+            Uuid::now_v7(),
+            a,
+            chat,
+            "spam",
+            "chat_reports_reporter_fkey",
+        ),
     ] {
-        assert!(
-            sqlx::query(insert)
-                .bind(Uuid::now_v7())
-                .bind(reporter)
-                .bind(reported)
-                .bind(conversation)
-                .bind(reason)
-                .execute(&pool)
-                .await
-                .is_err()
+        let error = sqlx::query(insert)
+            .bind(Uuid::now_v7())
+            .bind(reporter)
+            .bind(reported)
+            .bind(conversation)
+            .bind(reason)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.constraint()),
+            Some(constraint)
         );
     }
     sqlx::query("UPDATE chat_reports SET handled_at = now() WHERE id = $1")

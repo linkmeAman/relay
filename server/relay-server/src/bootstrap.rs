@@ -294,27 +294,13 @@ pub async fn run() -> anyhow::Result<()> {
         ),
     );
     background_tasks.spawn(taste_pruner.run(background_token.clone()));
-    let chat_reports = crate::modules::conversations::ChatReportAdmin::new(
-        postgres::PgUnitOfWork::new(pool.clone()),
-        postgres::conversations::PgConversationRepository,
+    let chat_pruner = crate::modules::conversations::ChatReportPruner::new(
+        crate::modules::conversations::ChatReportAdmin::new(
+            postgres::PgUnitOfWork::new(pool.clone()),
+            postgres::conversations::PgConversationRepository,
+        ),
     );
-    let chat_cleanup_cancel = background_token.clone();
-    background_tasks.spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = chat_cleanup_cancel.cancelled() => return,
-                result = chat_reports.prune_handled(crate::modules::taste::KEPT_DAYS) => {
-                    if result.is_err() { tracing::warn!("chat report cleanup failed"); }
-                }
-            }
-            tokio::select! {
-                biased;
-                _ = chat_cleanup_cancel.cancelled() => return,
-                _ = tokio::time::sleep(crate::modules::taste::TASTE_CLEANUP_INTERVAL) => {}
-            }
-        }
-    });
+    background_tasks.spawn(chat_pruner.run(background_token.clone()));
     background_tasks.spawn(
         deletion_worker(&pool, &metrics).run_with_wake(background_token.clone(), deletion_wake),
     );
