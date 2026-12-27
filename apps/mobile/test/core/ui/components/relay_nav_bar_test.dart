@@ -135,18 +135,62 @@ void main() {
       final rect = tester.getRect(find.byType(RelayNavBar));
       int at(ByteData image, double x, double y) =>
           image.getUint32((y.floor() * 420 + x.floor()) * 4);
-      // Inside the bar, in the gap under it, and beside its lower half.
-      for (final (x, y) in [
-        (rect.left + 150.0, rect.top + 6),
-        (rect.center.dx, rect.bottom - 4),
-        (rect.left + 4, rect.center.dy + 12),
-      ]) {
-        expect(at(red, x, y), at(blue, x, y), reason: '$x, $y');
+      // Every point of the lower part, and the whole bar without its round ends.
+      final pill = tester.getRect(
+        find
+            .descendant(
+              of: find.byType(RelayNavBar),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      final ends = pill.height / 2;
+      for (var y = rect.top.ceil(); y < 933; y++) {
+        for (var x = 0; x < 420; x++) {
+          final inPill =
+              x > pill.left + ends &&
+              x < pill.right - ends &&
+              y > pill.top + 1 &&
+              y < pill.bottom - 1;
+          final onGround = y > rect.top + rect.height * .4 + 1;
+          if (!inPill && !onGround) continue;
+          final point = Offset(x.toDouble(), y.toDouble());
+          if (at(red, point.dx, point.dy) != at(blue, point.dx, point.dy)) {
+            fail('the page shows at $point');
+          }
+        }
       }
       // Above the bar the page is there as before.
       expect(at(red, 210, rect.top - 4), isNot(at(blue, 210, rect.top - 4)));
     });
   }
+
+  testWidgets('beside the floating bar the page still takes taps', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 933);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var taps = 0;
+    var selected = -1;
+    await tester.pumpWidget(
+      relayTestApp(
+        Scaffold(
+          extendBody: true,
+          body: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => taps += 1,
+          ),
+          bottomNavigationBar: bar(onSelected: (index) => selected = index),
+        ),
+      ),
+    );
+    final rect = tester.getRect(find.byType(RelayNavBar));
+    await tester.tapAt(Offset(rect.left + 4, rect.center.dy));
+    expect(taps, 1);
+    await tester.tap(find.text('Memes'));
+    expect((taps, selected), (1, 1));
+  });
 
   testWidgets('badge uses semantic unread colors', (tester) async {
     await tester.pumpWidget(

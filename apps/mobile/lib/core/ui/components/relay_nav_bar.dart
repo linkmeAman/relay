@@ -222,16 +222,25 @@ class RelayNavBar extends StatelessWidget {
     // The page scrolls away under the floating bar: it fades out behind it, so
     // that nothing shows through, beside or below it.
     final ground = Theme.of(context).scaffoldBackgroundColor;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [ground.withValues(alpha: 0), ground],
-          stops: const [0, .4],
+    return Stack(
+      children: [
+        Positioned.fill(
+          // Beside the bar the page still takes taps.
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [ground.withValues(alpha: 0), ground],
+                  stops: const [0, .4],
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-      child: bar,
+        bar,
+      ],
     );
   }
 }
