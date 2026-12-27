@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM chat_reports WHERE id IN (\n            SELECT id FROM chat_reports WHERE handled_at IS NOT NULL\n              AND handled_at < now() - make_interval(days => $1)\n            ORDER BY handled_at, id LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "982693ff502f4e7d2f7b80b7641fe3b89c79c42f94da0c8548a8790753e6471b"
+}

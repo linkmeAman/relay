@@ -1302,16 +1302,17 @@ async fn handled_and_old_reports_cli_lists_marks_and_prunes_by_handled_at() {
     assert_eq!(lines.len(), 3);
 
     let fields0: Vec<&str> = lines[0].split('\t').collect();
-    assert_eq!(fields0[0], r_old_unhandled.to_string());
+    assert_eq!(fields0[0], r2.to_string());
     assert!(
         time::OffsetDateTime::parse(fields0[1], &time::format_description::well_known::Rfc3339)
             .is_ok()
     );
-    assert_eq!(fields0[2], "spam");
-    assert_eq!(fields0[3], alice.0.0.to_string());
-    assert_eq!(fields0[4], bob.0.0.to_string());
-    assert!(lines[1].starts_with(&r1.to_string()));
-    assert!(lines[2].starts_with(&r2.to_string()));
+    assert_eq!(fields0[2], "threat");
+    assert_eq!(fields0[3], bob.0.0.to_string());
+    assert_eq!(fields0[4], dave.0.0.to_string());
+    assert_eq!(&fields0[5..], &["introduction", ""]);
+    assert!(lines[1].starts_with(&r_old_unhandled.to_string()));
+    assert!(lines[2].starts_with(&r1.to_string()));
 
     // Old handled report (> 90 days after handled_at) is pruned; unhandled old and <90d handled remain.
     let remaining: Vec<Uuid> =
@@ -1352,8 +1353,8 @@ async fn handled_and_old_reports_cli_lists_marks_and_prunes_by_handled_at() {
     let after_stdout = String::from_utf8(list_after.stdout).unwrap();
     let after_lines: Vec<&str> = after_stdout.lines().collect();
     assert_eq!(after_lines.len(), 2);
-    assert!(after_lines[0].starts_with(&r_old_unhandled.to_string()));
-    assert!(after_lines[1].starts_with(&r2.to_string()));
+    assert!(after_lines[0].starts_with(&r2.to_string()));
+    assert!(after_lines[1].starts_with(&r_old_unhandled.to_string()));
 
     sqlx::query(
         "INSERT INTO taste_reports (id, reporter, reported, introduction_id, reason, created_at)
@@ -1370,8 +1371,8 @@ async fn handled_and_old_reports_cli_lists_marks_and_prunes_by_handled_at() {
     let limited_stdout = String::from_utf8(limited.stdout).unwrap();
     let limited_lines: Vec<_> = limited_stdout.lines().collect();
     assert_eq!(limited_lines.len(), 500);
-    assert!(limited_lines[0].starts_with(&r_old_unhandled.to_string()));
-    assert!(limited_lines[1].starts_with(&r2.to_string()));
+    assert!(limited_lines[0].starts_with(&r2.to_string()));
+    assert!(limited_lines[1].starts_with(&r_old_unhandled.to_string()));
     let warning = String::from_utf8(limited.stderr).unwrap();
     assert!(warning.contains("More than 500"));
     assert!(!warning.contains(&alice.0.0.to_string()));
@@ -1567,4 +1568,74 @@ async fn report_mutual_interest_and_round_finish_without_deadlock_in_every_order
         );
         assert_eq!(world.introductions_of_round(number).await, 0);
     }
+}
+
+#[tokio::test]
+async fn chat_reports_join_priority_list_handle_and_prune() {
+    let (_container, world) = World::start(false).await;
+    let [alice, bob] = world.people().await;
+    let chat = world.chat(alice, bob).await;
+    let urgent = Uuid::now_v7();
+    let old = Uuid::now_v7();
+    let recent = Uuid::now_v7();
+    sqlx::query("INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason,handled_at) VALUES ($1,$4,$5,$6,'threat',NULL), ($2,$4,$5,$6,'spam',now()-interval '91 days'), ($3,$4,$5,$6,'spam',now()-interval '89 days')")
+        .bind(urgent).bind(old).bind(recent).bind(alice.0.0).bind(bob.0.0).bind(chat.0)
+        .execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO taste_reports (id,reporter,reported,introduction_id,reason,created_at) SELECT gen_random_uuid(),$1,$2,gen_random_uuid(),'spam',now()-interval '1 day' FROM generate_series(1,501)")
+        .bind(alice.0.0).bind(bob.0.0).execute(&world.pool).await.unwrap();
+    let output = command(&world.url, &[]).await;
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 500);
+    let fields: Vec<_> = lines[0].split('\t').collect();
+    assert_eq!(fields[0], urgent.to_string());
+    assert_eq!(fields[2], "threat");
+    assert_eq!(fields[5], "chat");
+    assert_eq!(fields[6], chat.0.to_string());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("More than 500")
+    );
+    let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM chat_reports ORDER BY id")
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+    assert!(!remaining.contains(&old));
+    assert!(remaining.contains(&recent));
+    assert!(remaining.contains(&urgent));
+    let handled = command(&world.url, &["--handled", &urgent.to_string()]).await;
+    assert!(handled.status.success());
+    let handled_again = command(&world.url, &["--handled", &urgent.to_string()]).await;
+    assert!(handled_again.status.success());
+    let handled_at: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT handled_at FROM chat_reports WHERE id=$1")
+            .bind(urgent)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert!(handled_at.is_some());
+}
+
+#[tokio::test]
+async fn chat_report_cleanup_drains_batches_without_removing_recent_or_unhandled() {
+    let (_container, world) = World::start(false).await;
+    let [alice, bob] = world.people().await;
+    let chat = world.chat(alice, bob).await;
+    sqlx::query("INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason,handled_at) SELECT gen_random_uuid(),$1,$2,$3,'spam',now()-interval '91 days' FROM generate_series(1,501)")
+        .bind(alice.0.0).bind(bob.0.0).bind(chat.0).execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason,handled_at) VALUES (gen_random_uuid(),$1,$2,$3,'spam',now()-interval '89 days'), (gen_random_uuid(),$1,$2,$3,'spam',NULL)")
+        .bind(alice.0.0).bind(bob.0.0).bind(chat.0).execute(&world.pool).await.unwrap();
+    let admin = relay_server::modules::conversations::ChatReportAdmin::new(
+        PgUnitOfWork::new(world.pool.clone()),
+        PgConversationRepository,
+    );
+    assert_eq!(admin.prune_handled(90).await.unwrap(), 501);
+    assert_eq!(admin.prune_handled(90).await.unwrap(), 0);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_reports")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
 }

@@ -163,7 +163,7 @@ where
         Self { uow, repo }
     }
 
-    /// Lists the oldest 500 reports and indicates whether more remain.
+    /// Lists the highest-priority 500 reports and indicates whether more remain.
     pub async fn list_unhandled(&self) -> Result<(Vec<UnhandledReport>, bool), TasteError> {
         let mut tx = self.uow.begin().await?;
         let mut reports = self.repo.list_unhandled(&mut tx).await?;

@@ -2226,3 +2226,82 @@ async fn deletion_jobs_migration_upgrades_previous_schema_without_losing_users()
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn chat_reports_upgrade_and_constraints() {
+    let (_container, pool) = start_postgres().await;
+    migrator_through(15).run(&pool).await.unwrap();
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    let chat = Uuid::now_v7();
+    for id in [a, b] {
+        sqlx::query("INSERT INTO users (id,handle,email,password_hash) VALUES ($1,$2,$3,'hash')")
+            .bind(id)
+            .bind(id.simple().to_string())
+            .bind(format!("{id}@example.test"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO conversations (id,kind,direct_key) VALUES ($1,'direct',$2)")
+        .bind(chat)
+        .bind(chat.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let insert = "INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason) VALUES ($1,$2,$3,$4,$5)";
+    let id = Uuid::now_v7();
+    sqlx::query(insert)
+        .bind(id)
+        .bind(a)
+        .bind(b)
+        .bind(chat)
+        .bind("spam")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (reporter, reported, conversation, reason) in [
+        (a, b, chat, "spam"),
+        (a, a, chat, "spam"),
+        (b, a, chat, "invalid"),
+        (b, a, Uuid::now_v7(), "spam"),
+        (Uuid::now_v7(), a, chat, "spam"),
+    ] {
+        assert!(
+            sqlx::query(insert)
+                .bind(Uuid::now_v7())
+                .bind(reporter)
+                .bind(reported)
+                .bind(conversation)
+                .bind(reason)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+    sqlx::query("UPDATE chat_reports SET handled_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(Uuid::now_v7())
+        .bind(a)
+        .bind(b)
+        .bind(chat)
+        .bind("threat")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(Uuid::now_v7())
+        .bind(b)
+        .bind(a)
+        .bind(chat)
+        .bind("underage")
+        .execute(&pool)
+        .await
+        .unwrap();
+}
