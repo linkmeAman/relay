@@ -30,7 +30,7 @@ import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
-import '../widgets/copy_username.dart';
+import '../../../../core/ui/feedback/copy_username.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 import '../widgets/peer_name.dart';
 import '../widgets/storage_recovery_banner.dart';

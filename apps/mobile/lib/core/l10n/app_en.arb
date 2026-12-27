@@ -272,6 +272,10 @@
   "@deleteAccountUnknown": {
     "description": "Deletion outcome could not be confirmed."
   },
+  "deleteAccountNeedsPassword": "Enter your password first.",
+  "@deleteAccountNeedsPassword": {
+    "description": "Under the disabled Delete account button while the password field is empty (design/15 §5)."
+  },
   "settingsTitle": "Settings",
   "@settingsTitle": {
     "description": "Title of the settings tab."

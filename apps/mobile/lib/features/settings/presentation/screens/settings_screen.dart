@@ -15,14 +15,15 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/ui/tokens/relay_typography.dart';
 import '../../application/server_address.dart';
 import '../../application/technical_details_controller.dart';
 
-/// Settings (`design/15` §3): the read-only server, the version, the licenses
-/// and the expandable technical ids. [serverUrl] is injected by the router
+/// Settings (`design/15` §3): the look, blocked people, the read-only server,
+/// the version, licenses and technical ids, and last, deleting the account. [serverUrl] is injected by the router
 /// because the session belongs to the auth feature (UIA-010).
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key, this.serverUrl, this.topBanner});
@@ -39,6 +40,7 @@ class SettingsScreen extends ConsumerWidget {
       topBanner: topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: RelaySpacing.sm,
         children: [
           RelaySection(
             children: [
@@ -46,19 +48,8 @@ class SettingsScreen extends ConsumerWidget {
                 icon: Icons.palette_rounded,
                 title: l10n.lookTitle,
                 subtitle: lookName(l10n, look),
-                chevron: true,
+                trailing: const _LookColours(),
                 onTap: () => context.pushNamed(AppRoutes.lookName),
-              ),
-            ],
-          ),
-          RelaySection(
-            title: l10n.settingsServerSection,
-            children: [
-              RelaySettingsRow(
-                icon: Icons.dns_rounded,
-                title:
-                    serverAddressLabel(serverUrl) ?? l10n.settingsServerUnknown,
-                subtitle: l10n.settingsServerLocked,
               ),
             ],
           ),
@@ -70,6 +61,22 @@ class SettingsScreen extends ConsumerWidget {
                 title: l10n.blockedPeopleTitle,
                 chevron: true,
                 onTap: () => context.pushNamed(AppRoutes.blockedPeopleName),
+              ),
+            ],
+          ),
+          RelaySection(
+            title: l10n.settingsServerSection,
+            children: [
+              RelaySettingsRow(
+                icon: Icons.dns_rounded,
+                title:
+                    serverAddressLabel(serverUrl) ?? l10n.settingsServerUnknown,
+                subtitle: l10n.settingsServerLocked,
+                trailing: Icon(
+                  Icons.lock_outline_rounded,
+                  size: RelaySize.icon,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -103,6 +110,35 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The end of the Look row: a taste of the look in use, next to its name, and
+/// the usual arrow.
+class _LookColours extends StatelessWidget {
+  const _LookColours();
+
+  @override
+  Widget build(BuildContext context) {
+    final art = RelaySemanticColors.of(context).art;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: RelaySpacing.xs,
+      children: [
+        for (final color in [art.fill1, art.fill2, art.fill3])
+          SizedBox.square(
+            dimension: RelaySpacing.md,
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+          ),
+        Icon(
+          Icons.chevron_right_rounded,
+          size: RelaySize.icon,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ],
     );
   }
 }

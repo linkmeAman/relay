@@ -246,20 +246,17 @@ void main() {
         expect(find.byType(YouScreen), findsOneWidget);
         expect(find.byType(RelayNavBar), findsNothing);
         expect(find.textContaining('Memes'), findsNothing);
-        for (final title in ['Devices', 'Settings', 'Sign out']) {
+        for (final title in ['Look', 'Devices', 'Settings']) {
           final row = find.widgetWithText(RelaySettingsRow, title);
           final context = tester.element(row);
           final colors = RelaySemanticColors.of(context).iconTile;
           final icon = tester.widget<Icon>(
             find.descendant(of: row, matching: find.byType(Icon)).first,
           );
-          expect(
-            icon.color,
-            title == 'Sign out'
-                ? Theme.of(context).colorScheme.error
-                : colors.on,
-          );
+          expect(icon.color, colors.on);
         }
+        // Not a row among the others: its own button below them.
+        expect(find.widgetWithText(RelayButton, 'Sign out'), findsOneWidget);
 
         await app.go(tester, AppRoutes.settings);
         expect(find.byType(SettingsScreen), findsOneWidget);
@@ -367,15 +364,14 @@ void main() {
         await _tap(tester, 'You');
         expect(app.location, AppRoutes.you);
         expect(find.byType(YouScreen), findsOneWidget);
-        for (final title in ['Devices', 'Settings', 'Sign out']) {
+        for (final title in ['Look', 'Devices', 'Settings']) {
           final row = find.widgetWithText(RelaySettingsRow, title);
           final context = tester.element(row);
-          final scheme = Theme.of(context).colorScheme;
           final tile = RelaySemanticColors.of(context).iconTile;
           final icon = tester.widget<Icon>(
             find.descendant(of: row, matching: find.byType(Icon)).first,
           );
-          expect(icon.color, title == 'Sign out' ? scheme.error : tile.on);
+          expect(icon.color, tile.on);
           final container = tester.widget<Container>(
             find
                 .ancestor(

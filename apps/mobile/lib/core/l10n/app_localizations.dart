@@ -463,6 +463,12 @@ abstract class AppLocalizations {
   /// **'Relay couldn\'t confirm whether your account was deleted. You can try again.'**
   String get deleteAccountUnknown;
 
+  /// Under the disabled Delete account button while the password field is empty (design/15 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your password first.'**
+  String get deleteAccountNeedsPassword;
+
   /// Title of the settings tab.
   ///
   /// In en, this message translates to:
