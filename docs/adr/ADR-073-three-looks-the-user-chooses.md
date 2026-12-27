@@ -1,6 +1,6 @@
 # ADR-073: Three Looks the User Chooses
 
-- **Status:** Accepted (owner, 2026-12-27)
+- **Status:** Accepted (owner, 2026-12-27); partially superseded by [ADR-074](ADR-074-in-app-updates.md) (the look as the only exception to UID-033, Decision 6)
 - **Date:** 2026-12-27
 - **Deciders:** project owner
 - **Supersedes:** ADR-030, Decision 1 only

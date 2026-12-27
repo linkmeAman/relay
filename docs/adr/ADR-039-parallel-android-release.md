@@ -1,6 +1,6 @@
 # ADR-039: Parallel Android Release Builds
 
-- **Status:** Accepted (owner, 2026-12-11)
+- **Status:** Accepted (owner, 2026-12-11); partially superseded by [ADR-074](ADR-074-in-app-updates.md) (release files)
 - **Date:** 2026-12-11
 - **Deciders:** project owner
 
