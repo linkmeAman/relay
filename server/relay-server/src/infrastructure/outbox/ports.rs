@@ -16,6 +16,7 @@ pub trait OutboxWriter<Tx: Send>: Send + Sync {
 pub trait OutboxStore: Send {
     /// Age of the oldest due row (approximation; exact creation time arrives with a later migration if needed).
     fn lag(&mut self) -> impl Future<Output = Result<Duration, OutboxError>> + Send;
+    /// Claims due `wake` rows only; push jobs belong to [`PushHandoverStore`] (ADR-059).
     fn claim_batch(
         &mut self,
         limit: u32,

@@ -15,7 +15,7 @@ use crate::{
     config::{AuthConfig, Config, DatabaseConfig, MatchingAccess, MetricsConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
-        outbox::{InProcessWakeBus, publisher::OutboxPublisher},
+        outbox::{InProcessWakeBus, publisher::OutboxPublisher, push_handover::PushHandoverWorker},
         postgres::{
             self,
             ports::{PgAuthPorts, PgReceiptsPorts},
@@ -270,6 +270,11 @@ pub async fn run() -> anyhow::Result<()> {
     );
     let mut background_tasks = tokio::task::JoinSet::new();
     background_tasks.spawn(publisher.run(background_token.clone()));
+    let push_handover = PushHandoverWorker::new(
+        postgres::push_handover::PgPushHandoverStore::new(pool.clone()),
+        Arc::new(metrics.outbox()),
+    );
+    background_tasks.spawn(push_handover.run(background_token.clone()));
     let code_pruner = EmailCodePruner::new(
         postgres::email_codes::PgEmailCodeRepository::new(pool.clone()),
         relay_domain::SystemClock,

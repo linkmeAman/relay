@@ -15,7 +15,9 @@ use prometheus_client::{
 };
 
 use crate::{
-    infrastructure::outbox::publisher::OutboxMetrics,
+    infrastructure::outbox::{
+        HandoverSkipReason, publisher::OutboxMetrics, push_handover::HandoverMetrics,
+    },
     modules::deletion::DeletionMetrics,
     transport::ws::{
         CloseOutcome, CloseReason, ReceiptMetrics, ReceiptOperation, ReceiptOutcome,
@@ -176,6 +178,25 @@ pub struct AttemptLabels {
     pub outcome: AttemptOutcome,
 }
 
+/// Closed reason label values for `relay_push_handovers_without_attempt_total` (`SEC-001`).
+impl EncodeLabelValue for HandoverSkipReason {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(match self {
+            Self::NotConfigured => "not_configured",
+            Self::BeforeStart => "before_start",
+            Self::NotAMessage => "not_a_message",
+            Self::EventMissing => "event_missing",
+            Self::NoDevice => "no_device",
+        })
+    }
+}
+
+/// Typed label set for `relay_push_handovers_without_attempt_total` (`ADR-059`).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct HandoverSkipLabels {
+    pub reason: HandoverSkipReason,
+}
+
 /// Closed job label values for `relay_retention_runs_total` (`SEC-001`).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RetentionJob {
@@ -227,6 +248,7 @@ pub struct ServerMetrics {
     outbox_dead_letter_rows: Gauge,
     outbox_lag_seconds: Gauge<f64, AtomicU64>,
     outbox_purged: Counter,
+    push_without_attempt: Family<HandoverSkipLabels, Counter>,
     retention_runs: Family<RetentionRunLabels, Counter>,
     ws_closes: Family<WsCloseLabels, Counter>,
     ws_close_duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
@@ -319,6 +341,16 @@ impl ServerMetrics {
             outbox_purged.clone(),
         );
 
+        let push_without_attempt = Family::<HandoverSkipLabels, Counter>::default();
+        for reason in HandoverSkipReason::ALL {
+            let _ = push_without_attempt.get_or_create(&HandoverSkipLabels { reason });
+        }
+        registry.register(
+            "relay_push_handovers_without_attempt",
+            "Total push jobs settled without a send attempt, by reason; no alert was sent for them",
+            push_without_attempt.clone(),
+        );
+
         let retention_runs = Family::<RetentionRunLabels, Counter>::default();
         let _ = retention_runs.get_or_create(&RetentionRunLabels {
             job: RetentionJob::OutboxCleanup,
@@ -394,6 +426,7 @@ impl ServerMetrics {
             outbox_dead_letter_rows,
             outbox_lag_seconds,
             outbox_purged,
+            push_without_attempt,
             retention_runs,
             ws_closes,
             ws_close_duration,
@@ -425,6 +458,7 @@ impl ServerMetrics {
             dead_letter_rows: self.outbox_dead_letter_rows.clone(),
             lag_seconds: self.outbox_lag_seconds.clone(),
             purged: self.outbox_purged.clone(),
+            push_without_attempt: self.push_without_attempt.clone(),
             retention_runs: self.retention_runs.clone(),
         }
     }
@@ -475,7 +509,16 @@ pub struct PrometheusOutboxMetrics {
     dead_letter_rows: Gauge,
     lag_seconds: Gauge<f64, AtomicU64>,
     purged: Counter,
+    push_without_attempt: Family<HandoverSkipLabels, Counter>,
     retention_runs: Family<RetentionRunLabels, Counter>,
+}
+
+impl HandoverMetrics for PrometheusOutboxMetrics {
+    fn without_attempt(&self, reason: HandoverSkipReason) {
+        self.push_without_attempt
+            .get_or_create(&HandoverSkipLabels { reason })
+            .inc();
+    }
 }
 
 impl OutboxMetrics for PrometheusOutboxMetrics {

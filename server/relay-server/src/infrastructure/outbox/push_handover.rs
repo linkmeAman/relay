@@ -1,28 +1,82 @@
 //! Hands push jobs over one at a time, apart from the wake batches (ADR-059, BE-017, BE-018).
-use super::{OutboxError, PushHandoverStore, publisher::OutboxMetrics};
+use super::{
+    HandoverFailure, HandoverOutcome, HandoverSkipReason, MAX_ATTEMPTS, OutboxError,
+    PushHandoverStore, Topic, backoff,
+    publisher::{OutboxMetrics, POLL},
+};
 use std::sync::Arc;
+use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
-pub struct PushHandoverWorker<S, M> {
-    _store: S,
-    _metrics: Arc<M>,
+/// Reports committed handovers. A count can be missing after a crash: this is no ledger (ADR-059).
+pub trait HandoverMetrics: OutboxMetrics {
+    fn without_attempt(&self, reason: HandoverSkipReason);
 }
 
-impl<S: PushHandoverStore, M: OutboxMetrics> PushHandoverWorker<S, M> {
+pub struct PushHandoverWorker<S, M> {
+    store: S,
+    metrics: Arc<M>,
+}
+
+impl<S: PushHandoverStore, M: HandoverMetrics> PushHandoverWorker<S, M> {
     pub fn new(store: S, metrics: Arc<M>) -> Self {
-        Self {
-            _store: store,
-            _metrics: metrics,
-        }
+        Self { store, metrics }
     }
 
-    // Seam of the test commit: does nothing yet.
+    /// Handles at most one due job; `false` if there was none. A failed job counts as handled once
+    /// its failure is recorded. An error means that nothing was recorded.
     pub async fn handover_next(&mut self) -> Result<bool, OutboxError> {
-        Ok(false)
+        let result = match self.store.handover_one().await {
+            Ok(HandoverOutcome::Empty) => Ok(false),
+            Ok(HandoverOutcome::WithoutAttempt(reason)) => {
+                self.metrics.published(1);
+                self.metrics.without_attempt(reason);
+                Ok(true)
+            }
+            // The store has logged the cause; the job is settled, so go on with the next one.
+            Ok(HandoverOutcome::Uncertain) => Ok(true),
+            Err(failure) => self.record_failure(failure).await.map(|()| true),
+        };
+        if result.is_err() {
+            self.metrics.batch_failed();
+        }
+        result
     }
 
-    pub async fn run(self, cancel: CancellationToken) {
-        cancel.cancelled().await;
+    async fn record_failure(&mut self, failure: HandoverFailure) -> Result<(), OutboxError> {
+        let job = failure.claimed.ok_or(failure.error)?;
+        let earlier = u32::try_from(job.attempts).unwrap_or_default();
+        let attempts = earlier.saturating_add(1);
+        let dead = attempts >= MAX_ATTEMPTS;
+        let next_attempt = OffsetDateTime::now_utc() + backoff(earlier);
+        if !self.store.record_failure(job, next_attempt, dead).await? {
+            return Ok(());
+        }
+        self.metrics.failed(1);
+        // `OutboxError` displays fixed strings only (SEC-001).
+        tracing::warn!(target: "relay::outbox", outbox_id = %job.id, attempts, error = %failure.error, "push handover failed");
+        if dead {
+            self.metrics.dead_lettered(1);
+            tracing::warn!(target: "relay::outbox", outbox_id = %job.id, topic = ?Topic::Push, attempts, "outbox row dead-lettered");
+        }
+        Ok(())
+    }
+
+    pub async fn run(mut self, cancel: CancellationToken) {
+        loop {
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = self.handover_next() => result,
+            };
+            match result {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(target: "relay::outbox", error = %err, "push handover stopped until the next poll");
+                }
+            }
+            tokio::select! { _ = cancel.cancelled() => return, _ = tokio::time::sleep(POLL) => {} }
+        }
     }
 }
 

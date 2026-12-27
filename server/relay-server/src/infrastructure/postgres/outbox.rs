@@ -104,9 +104,9 @@ impl OutboxStore for PgOutboxStore {
             .await
             .map_err(storage_error("outbox_claim_begin"))?;
         let rows = sqlx::query!(
-            r#"SELECT id, topic, user_id, payload::text AS "payload!", attempts
+            r#"SELECT id, user_id, payload::text AS "payload!", attempts
 FROM outbox_events
-WHERE published_at IS NULL AND NOT dead AND next_attempt <= now()
+WHERE topic = 'wake' AND published_at IS NULL AND NOT dead AND next_attempt <= now()
 ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
             limit
         )
@@ -117,11 +117,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         for row in rows {
             claimed.push(ClaimedRow {
                 id: row.id,
-                topic: match row.topic.as_str() {
-                    "wake" => Topic::Wake,
-                    "push" => Topic::Push,
-                    _ => return Err(OutboxError::InvalidRow),
-                },
+                topic: Topic::Wake,
                 user_id: UserId(row.user_id),
                 payload: serde_json::from_str(&row.payload).map_err(|_| OutboxError::InvalidRow)?,
                 attempts: u32::try_from(row.attempts).map_err(|_| OutboxError::InvalidRow)?,

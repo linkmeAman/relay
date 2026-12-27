@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, topic, user_id, payload::text AS \"payload!\", attempts\nFROM outbox_events\nWHERE published_at IS NULL AND NOT dead AND next_attempt <= now()\nORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED",
+  "query": "SELECT id, user_id, payload::text AS \"payload!\", attempts\nFROM outbox_events\nWHERE topic = 'wake' AND published_at IS NULL AND NOT dead AND next_attempt <= now()\nORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,6 @@
       },
       {
         "ordinal": 1,
-        "name": "topic",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "outbox_events",
-            "name": "topic"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
         "name": "user_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,13 +26,13 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "payload!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "attempts",
         "type_info": "Int4",
         "origin": {
@@ -62,10 +51,9 @@
     "nullable": [
       false,
       false,
-      false,
       null,
       false
     ]
   },
-  "hash": "1400112cc1b7e0199a05cbd24e53aeada78623fca73a6edc92669faef1510402"
+  "hash": "b3c09ec655bd86d0843516321a01a7b1fe088571967ef1e2323a301853beccf0"
 }

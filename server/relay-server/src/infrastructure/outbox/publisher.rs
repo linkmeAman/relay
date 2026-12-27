@@ -1,4 +1,4 @@
-//! Polls the transactional outbox and publishes content-free hints.
+//! Polls the wake rows of the transactional outbox and publishes content-free hints.
 use super::{MAX_ATTEMPTS, OutboxError, OutboxStore, PUBLISHED_RETENTION, Topic, WakeBus, backoff};
 use std::{
     sync::{
@@ -137,8 +137,8 @@ impl<S: OutboxStore, B: WakeBus, M: OutboxMetrics> OutboxPublisher<S, B, M> {
         for row in rows {
             let result = match row.topic {
                 Topic::Wake => self.bus.publish(row.user_id, row.payload.event_head).await,
-                // Seam of the test commit: the false success of the former no-op push publisher.
-                Topic::Push => Ok(()),
+                // The store claims wakes only; a push settles in its handover alone (ADR-059).
+                Topic::Push => Err(OutboxError::InvalidRow),
             };
             if result.is_ok() {
                 self.store.mark_published(&[row.id]).await?;
