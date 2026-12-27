@@ -25,6 +25,7 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/components/relay_date_chip.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
@@ -53,9 +54,15 @@ const String _otherChat = '/conversations/c-2';
 const int _short = 4;
 const int _long = 40;
 
+/// When the message with [sequence] was sent: one minute after the one before
+/// it, always on the same day. A message keeps its time when more arrive, and
+/// no case depends on the time of day it runs at.
+DateTime _sentAt(int sequence) => DateTime(2026, 12, 9, 9, sequence);
+
 /// [count] peer messages, newest first, one minute apart, sequences 1…count.
-List<ChatMessage> _history(int count) {
-  final start = DateTime.now().subtract(Duration(minutes: count));
+/// The oldest [dayBefore] of them are from the day before, so a day line stands
+/// above the next one.
+List<ChatMessage> _history(int count, {int dayBefore = 0}) {
   return [
     for (var sequence = count; sequence >= 1; sequence -= 1)
       message(
@@ -63,7 +70,9 @@ List<ChatMessage> _history(int count) {
         mine: false,
         text: 'Message $sequence',
         sequence: sequence,
-        at: start.add(Duration(minutes: sequence)),
+        at: sequence > dayBefore
+            ? _sentAt(sequence)
+            : _sentAt(sequence).subtract(const Duration(days: 1)),
       ),
   ];
 }
@@ -207,9 +216,9 @@ class _Rig {
     log('covering page: left edge $left, opacity $opacity');
   }
 
-  void setHistory(int count) {
+  void setHistory(int count, {int dayBefore = 0}) {
     log('messages: $count');
-    repository.setMessages('c-1', _history(count));
+    repository.setMessages('c-1', _history(count, dayBefore: dayBefore));
   }
 
   void push(String location) {
@@ -278,7 +287,7 @@ class _Rig {
           mine: false,
           text: 'Other $sequence',
           sequence: sequence,
-          at: DateTime.now(),
+          at: _sentAt(sequence),
         ),
     ];
   }
@@ -1015,7 +1024,7 @@ void main() {
       id: 'failed',
       text: 'Not out',
       status: ChatMessageStatus.failed,
-      at: DateTime.now(),
+      at: _sentAt(5),
     );
     rig.repository.setMessages('c-1', [failed, ..._history(4)]);
     await tester.pumpAndSettle();
@@ -1750,6 +1759,84 @@ void main() {
         await tester.pumpAndSettle();
         await rig.quiet();
         expect(rig.marks.last, _long + arriving, reason: rig.trace);
+      });
+    }
+
+    // The oldest messages from the day before, when the page opens and after
+    // the new ones came. A day line moves when the phone gets another time zone.
+    for (final (name, before, after) in [
+      ('directly below the message', 20, 20),
+      ('that moves away from the message', 20, 23),
+      ('above the new messages', _long, _long),
+    ]) {
+      testWidgets('CI-93 a day line $name: the reading place stays', (
+        tester,
+      ) async {
+        final rig = await _openApp(tester, messages: _long);
+        rig.setHistory(_long, dayBefore: before);
+        await rig.quiet();
+        await tester.drag(rig._list, const Offset(0, 900));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        if (before < _long) {
+          expect(reading.$1, 'Message $before');
+          expect(find.byType(RelayDateChip).hitTestable(), findsOneWidget);
+        }
+        await rig.openInfo();
+        rig.setHistory(43, dayBefore: after);
+        await rig.quiet();
+        await rig.pop();
+        await rig.quiet();
+
+        rig.expectReadingPlace(reading);
+        expect(rig.marks, [_long], reason: rig.trace);
+      });
+    }
+
+    // Message 41 arrives in the open chat, below the "New messages" line, and
+    // is long enough to be read scrolled up. The gap below it gets smaller when
+    // 42 joins its group.
+    for (final (name, dayBefore) in [
+      ('joins its group', 0),
+      ('comes on a new day', 41),
+    ]) {
+      testWidgets('CI-93 the newest message is being read and the next one '
+          '$name: the reading place stays', (tester) async {
+        final text = List.filled(12, 'A line of a long message.').join('\n');
+        List<ChatMessage> history(int count) => [
+          for (final one in _history(count, dayBefore: dayBefore))
+            one.sequence == 41
+                ? message(
+                    id: one.id,
+                    mine: false,
+                    text: text,
+                    sequence: 41,
+                    at: one.sentAt,
+                  )
+                : one,
+        ];
+        final rig = await _openApp(tester, messages: _long);
+        final newest = find.text(text);
+        double fromBottom() {
+          expect(newest.hitTestable(), findsOneWidget, reason: rig.trace);
+          return tester.getRect(rig._list).bottom -
+              tester.getRect(newest).bottom;
+        }
+
+        rig.repository.setMessages('c-1', history(41));
+        await rig.quiet();
+        await tester.drag(rig._list, const Offset(0, 120));
+        await tester.pumpAndSettle();
+        expect(rig.position.pixels, greaterThan(48));
+        final reading = fromBottom();
+        await rig.openInfo();
+        rig.repository.setMessages('c-1', history(42));
+        await rig.quiet();
+        await rig.pop();
+        await rig.quiet();
+
+        expect(fromBottom(), closeTo(reading, 1), reason: rig.trace);
+        expect(rig.marks, [_long, 41], reason: rig.trace);
       });
     }
 
