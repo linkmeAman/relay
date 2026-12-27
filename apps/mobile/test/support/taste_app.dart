@@ -91,6 +91,11 @@ class TasteApp {
           return const SizedBox();
         },
       ),
+      GoRoute(
+        path: AppRoutes.chats,
+        name: AppRoutes.chatsName,
+        builder: (_, _) => const Scaffold(),
+      ),
       GoRoute(path: elsewhere, builder: (_, _) => const Scaffold()),
     ],
   );

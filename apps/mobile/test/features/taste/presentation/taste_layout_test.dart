@@ -88,7 +88,7 @@ void main() {
     // After an answer the introduction has a banner and a chosen button.
     await show(member, TasteRoutes.introductionName);
     await tapText(tester, 'Interested');
-    await tapText(tester, 'Report');
+    await tapText(tester, 'Report this person');
     expect(tester.takeException(), isNull);
   });
 

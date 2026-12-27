@@ -1346,13 +1346,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteOpenChat => 'Open the chat';
 
   @override
-  String get tasteReport => 'Report';
+  String get tasteReport => 'Report this person';
 
   @override
-  String get tasteReportTitle => 'What is wrong?';
+  String get tasteReportHelp =>
+      'Is something wrong, such as an insulting nickname? Tell us. It also blocks this person.';
 
   @override
-  String get tasteReportConfirm => 'Report and block?';
+  String get tasteReportTitle => 'Why do you report this person?';
+
+  @override
+  String get tasteReportChoose => 'Choose a reason. Nothing is sent yet.';
+
+  @override
+  String get tasteReportConfirm => 'Report and block this person?';
 
   @override
   String get tasteReportBody =>
@@ -1362,22 +1369,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteReportAction => 'Report and block';
 
   @override
+  String get tasteReportSentTitle => 'Report sent';
+
+  @override
+  String get tasteReportSentBody =>
+      'This person is blocked: you can\'t write to each other or be introduced again. They are not told.\n\nTo unblock, open You > Settings > Blocked people.';
+
+  @override
+  String get tasteBackToMemes => 'Back to Memes';
+
+  @override
   String get tasteReportDone => 'Reported and blocked.';
 
   @override
-  String get tasteReasonSpam => 'Spam';
+  String get tasteReasonSpam => 'Spam or advertising';
 
   @override
-  String get tasteReasonHarassment => 'Harassment';
+  String get tasteReasonHarassment => 'Insults or harassment';
 
   @override
-  String get tasteReasonUnderage => 'Seems under age';
+  String get tasteReasonUnderage => 'Seems to be under 18';
 
   @override
   String get tasteReasonSexual => 'Sexual content';
 
   @override
-  String get tasteReasonThreat => 'Threat';
+  String get tasteReasonThreat => 'Threats';
 
   @override
   String get tasteReasonOther => 'Something else';

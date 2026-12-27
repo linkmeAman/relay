@@ -453,7 +453,8 @@ void main() {
       );
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.byType(TasteHubScreen), findsOneWidget);
+      expect(find.byType(ChatsScreen), findsOneWidget);
+      expect(app.location, AppRoutes.chats);
     });
 
     testWidgets('a leave of the old account says nothing to the new one', (
@@ -631,6 +632,64 @@ void main() {
       );
       semantics.dispose();
     });
+
+    testWidgets('the button never covers the last chat at the end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(420, 933);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(top: 54, bottom: 15);
+      tester.view.viewPadding = const FakeViewPadding(top: 54, bottom: 15);
+      addTearDown(tester.view.reset);
+      await _App(
+        taste: true,
+        chats: FakeChatRepository()
+          ..conversations = [
+            for (var i = 0; i < 14; i++)
+              conversation(id: 'c-$i', peerHandle: 'peer$i', unread: 1),
+          ],
+      ).pump(tester);
+      await tester.drag(find.byType(ListView), const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.byType(RelayChatRow).last).bottom,
+        lessThanOrEqualTo(tester.getRect(find.byType(RelayFab)).top),
+      );
+    });
+
+    // The owner's phone, 2026-12-27: opened messages stayed unread, because the
+    // pages inside the bar's shell counted as lying over the chat.
+    for (final from in ['Chats', 'Memes', 'You']) {
+      testWidgets('an opened chat is read, coming from $from', (tester) async {
+        final chats = FakeChatRepository()
+          ..conversations = [conversation(unread: 1, lastSequence: 1)]
+          ..messages = {
+            'c-1': [message(mine: false, sequence: 1)],
+          };
+        final app = _App(
+          taste: true,
+          chats: chats,
+          area: FakeTasteRepository(tasteMember()),
+        );
+        await app.pump(tester);
+        for (final place in ['Memes', 'You', from]) {
+          await _tap(tester, place);
+        }
+        int badge() => tester
+            .widget<RelayNavBar>(find.byType(RelayNavBar))
+            .items
+            .first
+            .count;
+        expect(badge(), 1);
+
+        app.router.push('/conversations/c-1').ignore();
+        await tester.pumpAndSettle(const Duration(milliseconds: 400));
+        expect(chats.markedRead, [(conversationId: 'c-1', upTo: 1)]);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(badge(), 0);
+      });
+    }
 
     testWidgets('changing account clears the old unread count', (tester) async {
       final chats = FakeChatRepository()

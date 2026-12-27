@@ -162,17 +162,27 @@ void main() {
     tester,
   ) async {
     await open(tester);
-    await tapText(tester, 'Report');
-    await tapText(tester, 'Spam');
-    expect(find.textContaining('also blocks this person'), findsOneWidget);
+    await tapText(tester, 'Report this person');
+    await tapText(tester, 'Spam or advertising');
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('also blocks this person'),
+      ),
+      findsOneWidget,
+    );
     await tapText(tester, 'Cancel');
     expect(area.called('report'), isEmpty);
-    await tapText(tester, 'Report');
-    await tapText(tester, 'Seems under age');
+    await tapText(tester, 'Report this person');
+    await tapText(tester, 'Seems to be under 18');
     await tapText(tester, 'Report and block');
     expect(area.called('report'), ['report i-1 underage']);
-    expect(find.text('Reported and blocked.'), findsOneWidget);
+    expect(find.text('Report sent'), findsOneWidget);
+    expect(find.textContaining('This person is blocked'), findsOneWidget);
+    expect(find.textContaining('Blocked people'), findsOneWidget);
     expect(find.text('Interested'), findsNothing);
+    await tapText(tester, 'Back to Memes');
+    expect(app.location, TasteRoutes.hub);
   });
 
   testWidgets('a report that fails after leaving the page is still told', (
@@ -181,8 +191,8 @@ void main() {
     await open(tester);
     final gate = area.gates['report'] = Completer<void>();
     area.failures['report'] = _network;
-    await tapText(tester, 'Report');
-    await tapText(tester, 'Threat');
+    await tapText(tester, 'Report this person');
+    await tapText(tester, 'Threats');
     await tapText(tester, 'Report and block');
     app.router.goNamed(TasteRoutes.hubName);
     await tester.pumpAndSettle();

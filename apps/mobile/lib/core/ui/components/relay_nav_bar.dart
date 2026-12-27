@@ -50,11 +50,10 @@ class RelayNavBar extends StatelessWidget {
         media.size.height < RelayLayout.navDockHeight ||
         media.size.width < RelayLayout.navDockWidth;
     final scheme = Theme.of(context).colorScheme;
-    final highContrast = media.highContrast;
     final pillAlignment = items.length <= 1
         ? 0.0
         : -1 + 2 * selectedIndex / (items.length - 1);
-    return Padding(
+    final bar = Padding(
       padding: EdgeInsets.fromLTRB(
         docked ? 0 : RelaySpacing.lg,
         0,
@@ -71,9 +70,7 @@ class RelayNavBar extends StatelessWidget {
             minHeight: RelaySize.navigationBar,
           ),
           child: Material(
-            color: scheme.surfaceContainerLowest.withValues(
-              alpha: highContrast ? 1 : .95,
-            ),
+            color: scheme.surfaceContainerLowest,
             elevation: 6,
             shadowColor: scheme.shadow.withValues(alpha: .22),
             borderRadius: docked
@@ -220,6 +217,30 @@ class RelayNavBar extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (docked) return bar;
+    // The page scrolls away under the floating bar: it fades out behind it, so
+    // that nothing shows through, beside or below it.
+    final ground = Theme.of(context).scaffoldBackgroundColor;
+    return Stack(
+      children: [
+        Positioned.fill(
+          // Beside the bar the page still takes taps.
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [ground.withValues(alpha: 0), ground],
+                  stops: const [0, .4],
+                ),
+              ),
+            ),
+          ),
+        ),
+        bar,
+      ],
     );
   }
 }

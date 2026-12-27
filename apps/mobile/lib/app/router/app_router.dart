@@ -364,6 +364,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       if (taste)
         StatefulShellRoute.indexedStack(
+          // The pages inside the places lie under a chat, never over it.
+          notifyRootObserver: false,
           builder: (context, state, shell) =>
               TasteShell(shell: shell, path: state.uri.path),
           branches: [

@@ -1,4 +1,5 @@
-import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/ui/brand/relay_meme_icon.dart';
@@ -97,6 +98,99 @@ void main() {
       }
     });
   }
+
+  for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+    testWidgets('nothing of the page shows through or below the floating bar, '
+        '${theme.brightness}', (tester) async {
+      tester.view.physicalSize = const Size(420, 933);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(bottom: 15);
+      addTearDown(tester.view.reset);
+      final key = GlobalKey();
+      Future<ByteData> pixels(Color page) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: RepaintBoundary(
+              key: key,
+              child: Scaffold(
+                extendBody: true,
+                body: ColoredBox(color: page, child: const SizedBox.expand()),
+                bottomNavigationBar: bar(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        return (await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          return (await image.toByteData())!;
+        }))!;
+      }
+
+      final red = await pixels(const Color(0xFFFF0000));
+      final blue = await pixels(const Color(0xFF0000FF));
+      final rect = tester.getRect(find.byType(RelayNavBar));
+      int at(ByteData image, double x, double y) =>
+          image.getUint32((y.floor() * 420 + x.floor()) * 4);
+      // Every point of the lower part, and the whole bar without its round ends.
+      final pill = tester.getRect(
+        find
+            .descendant(
+              of: find.byType(RelayNavBar),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      final ends = pill.height / 2;
+      for (var y = rect.top.ceil(); y < 933; y++) {
+        for (var x = 0; x < 420; x++) {
+          final inPill =
+              x > pill.left + ends &&
+              x < pill.right - ends &&
+              y > pill.top + 1 &&
+              y < pill.bottom - 1;
+          final onGround = y > rect.top + rect.height * .4 + 1;
+          if (!inPill && !onGround) continue;
+          final point = Offset(x.toDouble(), y.toDouble());
+          if (at(red, point.dx, point.dy) != at(blue, point.dx, point.dy)) {
+            fail('the page shows at $point');
+          }
+        }
+      }
+      // Above the bar the page is there as before.
+      expect(at(red, 210, rect.top - 4), isNot(at(blue, 210, rect.top - 4)));
+    });
+  }
+
+  testWidgets('beside the floating bar the page still takes taps', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 933);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var taps = 0;
+    var selected = -1;
+    await tester.pumpWidget(
+      relayTestApp(
+        Scaffold(
+          extendBody: true,
+          body: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => taps += 1,
+          ),
+          bottomNavigationBar: bar(onSelected: (index) => selected = index),
+        ),
+      ),
+    );
+    final rect = tester.getRect(find.byType(RelayNavBar));
+    await tester.tapAt(Offset(rect.left + 4, rect.center.dy));
+    expect(taps, 1);
+    await tester.tap(find.text('Memes'));
+    expect((taps, selected), (1, 1));
+  });
 
   testWidgets('badge uses semantic unread colors', (tester) async {
     await tester.pumpWidget(
