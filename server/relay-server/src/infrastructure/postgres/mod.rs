@@ -82,6 +82,7 @@ pub mod push_attempts;
 pub mod receipts;
 pub mod sync;
 
+mod chat_reports;
 pub mod taste;
 mod taste_answers;
 pub mod taste_introductions;

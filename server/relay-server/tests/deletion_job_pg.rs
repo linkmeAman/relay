@@ -235,6 +235,9 @@ async fn one_batch_at_a_time_parks_three_chats_and_preserves_peers() {
             .fetch_all(&pool)
             .await
             .unwrap();
+    let chat_report = Uuid::now_v7();
+    sqlx::query("INSERT INTO chat_reports (id,reporter,reported,conversation_id,reason) SELECT $1,$2,$3,id,'spam' FROM conversations LIMIT 1")
+        .bind(chat_report).bind(peers[0]).bind(author.0).execute(&pool).await.unwrap();
     let report = Uuid::now_v7();
     sqlx::query("INSERT INTO taste_reports (id,reporter,reported,introduction_id,reason) VALUES ($1,$2,$3,$4,'spam')")
         .bind(report)
@@ -294,6 +297,15 @@ async fn one_batch_at_a_time_parks_three_chats_and_preserves_peers() {
     .await
     .unwrap();
     assert!(report_exists);
+    let chat_report_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM chat_reports WHERE id=$1 AND reported=$2)",
+    )
+    .bind(chat_report)
+    .bind(author.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(chat_report_exists);
     let peers_after: Vec<(Uuid, String, Option<String>)> =
         sqlx::query_as("SELECT id,handle,email FROM users WHERE id=ANY($1) ORDER BY id")
             .bind(&peers)

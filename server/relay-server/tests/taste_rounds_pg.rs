@@ -731,3 +731,21 @@ async fn the_command_runs_a_trial_round_once() {
         );
     }
 }
+
+#[tokio::test]
+async fn chat_reports_in_either_direction_are_excluded_by_the_existing_chat() {
+    let world = World::start(2, 20).await;
+    world
+        .sql(&format!(
+            "INSERT INTO conversations (id, kind, direct_key) VALUES ('{}', 'direct', '{}:{}')",
+            person(10),
+            person(1),
+            person(2)
+        ))
+        .await;
+    for (reporter, reported) in [(1, 2), (2, 1)] {
+        world.sql(&between(&format!("INSERT INTO chat_reports (id, reporter, reported, conversation_id, reason) VALUES (gen_random_uuid(), $me, $other, '{}', 'spam')", person(10)), reporter, reported)).await;
+        assert_eq!(world.possible_pairs().await, 0);
+        world.sql("DELETE FROM chat_reports").await;
+    }
+}

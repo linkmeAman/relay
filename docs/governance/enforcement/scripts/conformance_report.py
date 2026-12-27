@@ -34,6 +34,7 @@ TABLE_OWNERS = {
     'conversation_counters': 'conversations',
     'conversation_members': 'conversations',
     'contact_stops': 'conversations',
+    'chat_reports': 'conversations',
     'messages': 'messaging',
     'user_events': 'sync',
     'user_event_counters': 'sync',
@@ -44,6 +45,7 @@ TABLE_OWNERS = {
 # Postgres adapter file stems whose module owner differs from their filename stem.
 POSTGRES_FILE_OWNERS = {
     'email_codes': 'auth',
+    'chat_reports': 'conversations',
 }
 ARC019_REQUIRED = ('mod.rs', 'model.rs', 'error.rs', 'ports.rs', 'service.rs')
 CE003_CRATES = ('relay-core', 'relay-network', 'relay-bridge', 'relay-protocol', 'relay-domain')

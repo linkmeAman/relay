@@ -294,6 +294,13 @@ pub async fn run() -> anyhow::Result<()> {
         ),
     );
     background_tasks.spawn(taste_pruner.run(background_token.clone()));
+    let chat_pruner = crate::modules::conversations::ChatReportPruner::new(
+        crate::modules::conversations::ChatReportAdmin::new(
+            postgres::PgUnitOfWork::new(pool.clone()),
+            postgres::conversations::PgConversationRepository,
+        ),
+    );
+    background_tasks.spawn(chat_pruner.run(background_token.clone()));
     background_tasks.spawn(
         deletion_worker(&pool, &metrics).run_with_wake(background_token.clone(), deletion_wake),
     );

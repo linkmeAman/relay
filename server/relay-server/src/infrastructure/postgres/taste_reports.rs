@@ -82,7 +82,7 @@ impl TasteReportsRepository<PgTx> for PgTasteRepository {
             "SELECT id, created_at, reason, reporter, reported
              FROM taste_reports
              WHERE handled_at IS NULL
-             ORDER BY created_at ASC, id ASC
+             ORDER BY (reason IN ('underage', 'threat')) DESC, created_at ASC, id ASC
              LIMIT 501",
         )
         .fetch_all(&mut **tx)
