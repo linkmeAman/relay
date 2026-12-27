@@ -272,9 +272,9 @@
 
 ### UID-033 — Persisted and server-derived state lives in engine SQLite
 - **Level:** MUST
-- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules). The chosen look is the only exception: it is one key in the phone's key-value store, because it is needed before the engine opens (ADR-073).
+- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules). There are two exceptions. The chosen look is one key in the phone's key-value store, because it is needed before the engine opens (ADR-073). The state of an app update is a private Android preference file without account data, because the installing job runs without the engine (ADR-074).
 - **Why:** Prevents split-brain state duplication across the FFI boundary.
-- **Source:** doc 02 §2; ADR-018; ADR-021; ADR-073
+- **Source:** doc 02 §2; ADR-018; ADR-021; ADR-073; ADR-074
 - **Enforced by:** ci:check_dart_architecture.py; review:Is persisted state queried from SQLite via data/ repositories on engine notifications?
 - **Gate:** G6
 
@@ -312,9 +312,9 @@
 
 ### UID-038 — Forbidden duplicate stack packages
 - **Level:** MUST NOT
-- **Rule:** `apps/mobile/pubspec.yaml` MUST NOT add a second state-management library, a second routing library, or any Dart HTTP or WebSocket client package.
+- **Rule:** `apps/mobile/pubspec.yaml` MUST NOT add a second state-management library, a second routing library, or any Dart HTTP or WebSocket client package. The download of an app update is handed to Android's `DownloadManager` by the Kotlin part (ADR-074); it adds no package.
 - **Why:** Preserves ADR-021 uniformity and keeps all network transport inside the Rust client engine.
-- **Source:** ADR-001; ADR-021; GOV
+- **Source:** ADR-001; ADR-021; ADR-074; GOV
 - **Enforced by:** ci:check_dart_architecture.py; review:Does pubspec.yaml avoid extra state, routing, or Dart HTTP/WS client packages?
 - **Gate:** G6
 
