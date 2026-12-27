@@ -4,6 +4,9 @@ import 'package:relay/core/ui/brand/relay_illustration.dart';
 import 'package:relay/core/ui/brand/relay_mark.dart';
 import 'package:relay/core/ui/brand/relay_meme_icon.dart';
 import 'package:relay/core/ui/brand/relay_wordmark.dart';
+import 'package:relay/core/ui/components/relay_feature_icon.dart';
+import 'package:relay/core/ui/components/relay_hero.dart';
+import 'package:relay/core/ui/components/relay_journey.dart';
 import 'package:relay/core/ui/components/relay_app_bar.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
@@ -11,6 +14,7 @@ import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
+import 'package:relay/core/ui/components/relay_choice.dart';
 import 'package:relay/core/ui/components/relay_code_field.dart';
 import 'package:relay/core/ui/components/relay_connection_banner.dart';
 import 'package:relay/core/ui/components/relay_date_chip.dart';
@@ -84,6 +88,79 @@ Widget _opener(void Function(BuildContext context) open) => Builder(
 
 /// Every `design/11` component, as it appears on a screen (UIA-040, UID-040).
 final Map<String, GoldenCase> components = {
+  'hero': GoldenCase(
+    () => Builder(
+      builder: (context) => RelayHero(
+        colors: RelaySemanticColors.of(context).areaYou,
+        child: const Text('Your space'),
+      ),
+    ),
+  ),
+  'feature_icon': GoldenCase(
+    () => _column([
+      Builder(
+        builder: (context) => RelayFeatureIcon(
+          icon: Icons.person,
+          colors: RelaySemanticColors.of(context).stepNow,
+        ),
+      ),
+    ]),
+    hasText: false,
+  ),
+  for (var step = 1; step <= 3; step++)
+    'journey_$step': GoldenCase(
+      () => RelayJourney(
+        steps: const ['Sort memes', 'We look', 'Meet'],
+        step: step,
+        doneLabel: 'Done',
+        nowLabel: 'Current',
+        upcomingLabel: 'Upcoming',
+      ),
+    ),
+  'step_header_back': GoldenCase(
+    () => const RelayStepHeader(
+      title: 'Your details',
+      step: 2,
+      stepCount: 4,
+      onBack: _noop,
+    ),
+  ),
+  'handoff_and_meme_cards': GoldenCase(
+    () => const Wrap(
+      children: [
+        RelayIllustration(kind: RelayIllustrationKind.handoff, size: 96),
+        RelayIllustration(kind: RelayIllustrationKind.handoff, size: 160),
+        RelayIllustration(kind: RelayIllustrationKind.memeCards, size: 96),
+      ],
+    ),
+    hasText: false,
+  ),
+  'choice_rows_and_chips': GoldenCase(
+    () => _column([
+      const RelayChoiceRow(label: 'One', selected: true, onTap: _noop),
+      const RelayChoiceRow(label: 'Two', selected: false, onTap: _noop),
+      const RelayChoiceRow(
+        label: 'Check',
+        selected: true,
+        multiple: true,
+        onTap: _noop,
+      ),
+      Wrap(
+        spacing: 8,
+        children: const [
+          RelayChoiceChip(label: 'Chosen', selected: true, onTap: _noop),
+          RelayChoiceChip(label: 'Other', selected: false, onTap: _noop),
+        ],
+      ),
+    ]),
+  ),
+  'button_explanation': GoldenCase(
+    () => const RelayButton(
+      label: 'Continue',
+      explanation: 'You can change this later.',
+      onPressed: _noop,
+    ),
+  ),
   'navigation_bar': GoldenCase(
     () => Builder(
       builder: (context) {

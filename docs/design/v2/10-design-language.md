@@ -147,7 +147,7 @@ Depth is tonal (surface containers), not shadow. Shadows appear only on the FAB 
 
   | Illustration | Picture | Used on |
   |---|---|---|
-  | `RelayIllustration.handoff` | Two rounded "hands" (pill shapes) and the dot passing between them along an arc | Welcome |
+  | `RelayIllustration.handoff` | Two rounded speech bubbles and, between them, the slanted baton | Welcome |
   | `RelayIllustration.emptyChats` | Two speech-bubble outlines, one filled, with the dot between them | Chats empty state |
   | `RelayIllustration.inbox` | An envelope outline with the dot rising out of it | Code screen, forgot password |
   | `RelayIllustration.noResult` | A magnifier ring with a small "?" | New chat, not found |

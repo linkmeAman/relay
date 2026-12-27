@@ -2,9 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_radius.dart';
 import '../tokens/relay_spacing.dart';
+import '../tokens/relay_semantic_colors.dart';
 
 /// A titled group of rows (`design/11` §4): an optional titleSmall header in
-/// `onSurfaceVariant`, then a `surfaceContainerLow` card (radius `md`) whose
+/// `onSurfaceVariant`, then a `surfaceContainerLow` card (radius `lg`) whose
 /// children are separated by `outlineVariant` dividers inset by `lg`.
 class RelaySection extends StatelessWidget {
   const RelaySection({super.key, this.title, required this.children});
@@ -43,7 +44,8 @@ class RelaySection extends StatelessWidget {
           color: scheme.surfaceContainerLow,
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(RelayRadius.md),
+            borderRadius: BorderRadius.circular(RelayRadius.lg),
+            side: BorderSide(color: RelaySemanticColors.of(context).cardBorder),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

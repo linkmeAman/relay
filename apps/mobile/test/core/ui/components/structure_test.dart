@@ -308,12 +308,24 @@ void main() {
       expect(body.style?.color, theme.colorScheme.onSurfaceVariant);
       expect(body.style?.fontSize, theme.textTheme.bodyLarge?.fontSize);
 
-      final progress = tester.getRect(find.byType(RelayStepProgress));
+      // The bars stand in one row with the words "Step 2 of 3".
+      final progress = tester.getRect(
+        find
+            .ancestor(
+              of: find.byType(RelayStepProgress),
+              matching: find.byType(Row),
+            )
+            .first,
+      );
       final titleRect = tester.getRect(find.text('Pick a handle'));
       final bodyRect = tester.getRect(
         find.text('This is how people find you.'),
       );
-      expect(titleRect.top - progress.bottom, 24, reason: 'xl');
+      expect(
+        titleRect.top - progress.bottom,
+        24,
+        reason: 'xl after the progress row',
+      );
       expect(bodyRect.top - titleRect.bottom, 8, reason: 'sm');
 
       expect(find.bySemanticsLabel('Step 2 of 3'), findsOneWidget);
@@ -404,27 +416,36 @@ void main() {
       expect(first.width, 100);
     });
 
-    testWidgets('done and current segments are primary, the rest empty', (
+    testWidgets('done, current and upcoming use their theme roles', (
       tester,
     ) async {
       await tester.pumpWidget(progress(2));
       expect(fillWidth(tester, 0), 100);
-      expect(fillWidth(tester, 1), 100);
+      expect(fillWidth(tester, 1), 0);
       expect(fillWidth(tester, 2), 0);
       final scheme = schemeOf(tester, find.byType(RelayStepProgress));
+      final colors = RelaySemanticColors.of(
+        tester.element(find.byType(RelayStepProgress)),
+      );
       final fill = tester.widget<ColoredBox>(
         find.descendant(
           of: segments().at(0),
           matching: find.byType(ColoredBox),
         ),
       );
-      expect(fill.color, scheme.primary);
+      expect(fill.color, colors.stepDone.fill);
       final track = tester.widget<Container>(
         find
             .ancestor(of: segments().at(2), matching: find.byType(Container))
             .first,
       );
-      expect(track.color, scheme.surfaceContainerHighest);
+      expect(track.color, scheme.outlineVariant);
+      final current = tester.widget<Container>(
+        find
+            .ancestor(of: segments().at(1), matching: find.byType(Container))
+            .first,
+      );
+      expect(current.color, colors.stepNow.fill);
     });
 
     testWidgets('screen readers hear "Step 2 of 3" once', (tester) async {
@@ -436,7 +457,7 @@ void main() {
 
     testWidgets('the fill animates over medium', (tester) async {
       await tester.pumpWidget(progress(1));
-      await tester.pumpWidget(progress(2));
+      await tester.pumpWidget(progress(3));
       await tester.pump(const Duration(milliseconds: 100));
       expect(fillWidth(tester, 1), inExclusiveRange(0, 100));
       await tester.pump(const Duration(milliseconds: 200));
@@ -447,7 +468,7 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(progress(1, reduceMotion: true));
-      await tester.pumpWidget(progress(2, reduceMotion: true));
+      await tester.pumpWidget(progress(3, reduceMotion: true));
       await tester.pump();
       expect(fillWidth(tester, 1), 100);
       expect(tester.takeException(), isNull);
@@ -485,7 +506,12 @@ void main() {
       expect(
         card.shape,
         RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(RelayRadius.md),
+          borderRadius: BorderRadius.circular(RelayRadius.lg),
+          side: BorderSide(
+            color: RelaySemanticColors.of(
+              tester.element(find.byType(RelaySection)),
+            ).cardBorder,
+          ),
         ),
       );
 
@@ -567,7 +593,7 @@ void main() {
       final scheme = schemeOf(tester, find.byType(RelaySettingsRow));
       expect(
         tester.widget<Icon>(find.byIcon(Icons.logout_rounded)).color,
-        scheme.onError,
+        scheme.error,
       );
       expect(
         tester.widget<Text>(find.text('Sign out')).style?.color,
@@ -609,7 +635,7 @@ void main() {
       for (final (key, iconData, bg, fg) in [
         ('accent', Icons.devices_rounded, tile.fill, tile.on),
         ('brand', Icons.settings_rounded, tile.fill, tile.on),
-        ('error', Icons.logout_rounded, scheme.error, scheme.onError),
+        ('error', Icons.logout_rounded, tile.fill, scheme.error),
       ]) {
         final iconFinder = find.descendant(
           of: find.byKey(Key(key)),

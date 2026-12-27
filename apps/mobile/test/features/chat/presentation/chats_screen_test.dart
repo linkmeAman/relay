@@ -853,6 +853,23 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the last chat scrolls clear of the FAB', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [
+        for (var index = 0; index < 30; index += 1)
+          conversation(id: 'c-$index', peerHandle: 'friend_$index'),
+      ];
+    await pumpChats(tester, repository);
+    await tester.drag(find.byType(ListView), const Offset(0, -5000));
+    await tester.pumpAndSettle();
+    final row = find.text('@friend_29');
+    expect(row, findsOneWidget);
+    expect(
+      tester.getRect(row).bottom,
+      lessThan(tester.getRect(find.byType(RelayFab)).top),
+    );
+  });
+
   testWidgets('the FAB collapses on scroll down and extends on scroll up', (
     tester,
   ) async {

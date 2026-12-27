@@ -347,11 +347,10 @@ class _ConversationList extends StatelessWidget {
           padding: EdgeInsets.only(
             top: RelaySpacing.xs,
             // Over the bar the button would cover the last chat for good.
-            bottom: relayBottomInset(context) > 0
-                ? relayBottomScrollPadding(context) +
-                      RelaySize.fab +
-                      RelaySpacing.xl
-                : RelaySpacing.xs,
+            bottom:
+                relayBottomScrollPadding(context) +
+                RelaySize.fab +
+                RelaySpacing.xl,
           ),
           itemCount: length,
           itemBuilder: (context, index) => _ChatRowItem(index: index),

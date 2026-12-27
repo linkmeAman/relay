@@ -6,8 +6,7 @@ import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 
 /// A non-chat row, e.g. in the You hub or settings (`design/11` §4): at least
-/// 56 dp (72 with a subtitle), a leading icon tile (using error colors when
-/// [destructive]), a bodyLarge title, a bodyMedium subtitle and
+/// 56 dp (72 with a subtitle), a leading icon tile, a bodyLarge title, a bodyMedium subtitle and
 /// a trailing widget or chevron. Tappable only with [onTap].
 class RelaySettingsRow extends StatelessWidget {
   const RelaySettingsRow({
@@ -67,7 +66,7 @@ class RelaySettingsRow extends StatelessWidget {
                     width: RelaySize.settingsIconTile,
                     height: RelaySize.settingsIconTile,
                     decoration: BoxDecoration(
-                      color: destructive ? scheme.error : tile.fill,
+                      color: tile.fill,
                       borderRadius: BorderRadius.circular(
                         RelayRadius.settingsIcon,
                       ),
@@ -75,7 +74,7 @@ class RelaySettingsRow extends StatelessWidget {
                     child: Icon(
                       icon,
                       size: RelaySize.iconDense,
-                      color: destructive ? scheme.onError : tile.on,
+                      color: destructive ? scheme.error : tile.on,
                     ),
                   ),
                   const SizedBox(width: RelaySpacing.lg),

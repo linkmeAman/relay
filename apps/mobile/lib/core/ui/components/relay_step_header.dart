@@ -15,6 +15,7 @@ class RelayStepHeader extends StatelessWidget {
     this.step,
     this.stepCount,
     this.stepLabel,
+    this.onBack,
   });
 
   final String title;
@@ -24,6 +25,7 @@ class RelayStepHeader extends StatelessWidget {
 
   /// Screen-reader label of the progress; defaults to "Step 2 of 3".
   final String? stepLabel;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -36,12 +38,28 @@ class RelayStepHeader extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (step != null && count != null) ...[
-          RelayStepProgress(
-            step: step,
-            count: count,
-            semanticsLabel:
-                stepLabel ??
-                AppLocalizations.of(context).a11yStepProgress(step, count),
+          Row(
+            children: [
+              if (onBack != null) BackButton(onPressed: onBack),
+              Expanded(
+                child: ExcludeSemantics(
+                  child: RelayStepProgress(
+                    step: step,
+                    count: count,
+                    semanticsLabel: '',
+                  ),
+                ),
+              ),
+              const SizedBox(width: RelaySpacing.sm),
+              Flexible(
+                child: Text(
+                  stepLabel ??
+                      AppLocalizations.of(context)
+                          .a11yStepProgress(step, count),
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: RelaySpacing.xl),
         ],
