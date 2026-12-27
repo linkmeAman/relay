@@ -10,13 +10,14 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_code_field.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_field_rules.dart';
 import '../../application/code_entry_controller.dart';
 import '../widgets/auth_failure_banner.dart';
+import '../widgets/auth_header.dart';
 import '../widgets/code_focus.dart';
 import '../widgets/resend_countdown.dart';
 import '../widgets/verify_email_form.dart';
@@ -127,9 +128,11 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            RelayStepHeader(
+            AuthHeader(
+              icon: Icons.mail_outline_rounded,
+              colors: RelaySemanticColors.of(context).stepNow,
               title: l10n.verifyLaterScreenTitle,
-              body: l10n.verifyLaterScreenBody,
+              body: '${l10n.verifyLaterScreenBody} ${l10n.authCodeHelp}',
             ),
             const SizedBox(height: RelaySpacing.xl),
             if (failure != null && !wrongCode) ...[

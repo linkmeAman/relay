@@ -40,6 +40,11 @@ void main() {
     );
     expect(authField('Email'), findsOneWidget);
     expect(authCta('Send code'), findsOneWidget);
+    expect(find.text('Step 1 of 2'), findsOneWidget);
+    expect(find.bySemanticsLabel('Step 1 of 2'), findsOneWidget);
+    expect(find.byTooltip('Back'), findsOneWidget);
+    expect(find.text('Get a code by email'), findsOneWidget);
+    expect(find.text('Enter the code and choose a new password'), findsOne);
   });
 
   testWidgets('the keyboard does not correct the email', (tester) async {

@@ -65,7 +65,8 @@ void main() {
     expect(find.text('Verify your email'), findsOneWidget);
     expect(
       find.text(
-        'Enter the email you signed up with and the 6-digit code we sent.',
+        'Enter the email you signed up with and the 6-digit code we sent. '
+        '$authCodeHelp',
       ),
       findsOneWidget,
     );

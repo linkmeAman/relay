@@ -643,6 +643,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorGeneric => 'Something went wrong on our side. Try again.';
 
   @override
+  String get authCodeHelp =>
+      'No code? Check your spam folder or request a new one.';
+
+  @override
+  String get authResetStepCode => 'Get a code by email';
+
+  @override
+  String get authResetStepPassword =>
+      'Enter the code and choose a new password';
+
+  @override
   String get codeTitle => 'Check your inbox';
 
   @override
@@ -750,6 +761,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get resetTitle => 'Enter your code';
+
+  @override
+  String get resetAskBody =>
+      'Enter your account\'s email and the 6-digit code.';
 
   @override
   String resetBody(String maskedEmail) {

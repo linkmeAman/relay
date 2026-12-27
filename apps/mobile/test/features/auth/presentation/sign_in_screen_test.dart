@@ -225,6 +225,8 @@ void main() {
     await tester.pump();
 
     expect(app.auth.loginCalls, 1);
+    await tester.ensureVisible(find.textContaining('Server: '));
+    await tester.pump();
     await tester.tap(find.textContaining('Server: '));
     await tester.pump();
     expect(find.byType(ServerSheetForm), findsNothing);
@@ -271,6 +273,8 @@ void main() {
     await tester.pump();
 
     expect(app.auth.loginCalls, 0);
+    await tester.ensureVisible(find.text('Server: 192.168.1.20:8080'));
+    await tester.pump();
     await tester.tap(find.text('Server: 192.168.1.20:8080'));
     await tester.pump();
     expect(find.widgetWithText(TextField, 'Server address'), findsNothing);
@@ -371,6 +375,8 @@ void main() {
         ..failures['login'] = failure(RelayErrorCode.network),
     );
     await app.pump(tester);
+    await tester.ensureVisible(find.textContaining('Server: '));
+    await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Server: '));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -391,6 +397,8 @@ void main() {
       findsOneWidget,
     );
     expect(app.auth.lastServerUrl, 'http://192.168.1.20:8080');
+    await tester.ensureVisible(find.widgetWithText(TextButton, 'Server'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Server'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);

@@ -10,15 +10,16 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
+import '../../../../core/ui/tokens/relay_layout.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_field_rules.dart';
-import '../../application/auth_providers.dart';
 import '../../application/session_controller.dart';
+import '../widgets/auth_failure_banner.dart';
+import '../widgets/auth_header.dart';
 import '../widgets/handle_input_formatter.dart';
 import '../widgets/server_chip.dart';
-import '../widgets/server_sheet.dart';
 
 /// Sign in (`design/13` §5): username and password, the error banner with
 /// its action, and the ways to sign-up, verify and reset. Entering or
@@ -43,7 +44,12 @@ class SignInScreen extends ConsumerStatefulWidget {
   ConsumerState<SignInScreen> createState() => _SignInScreenState();
 }
 
-class _SignInScreenState extends ConsumerState<SignInScreen> {
+class _SignInScreenState extends ConsumerState<SignInScreen>
+    with WidgetsBindingObserver {
+  final _passwordAndForgot = GlobalKey();
+
+  /// Keeps "Create account" itself when it moves between bar and form.
+  final _createAccount = GlobalKey();
   late final _handle = TextEditingController(
     text: AuthFieldRules.normalizeHandle(widget.handle ?? ''),
   );
@@ -60,7 +66,29 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   RelayFailure? _localFailure;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _passwordFocus.addListener(_showForgot);
+  }
+
+  @override
+  void didChangeMetrics() => _showForgot();
+
+  void _showForgot() {
+    if (!_passwordFocus.hasFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _passwordAndForgot.currentContext;
+      if (mounted && _passwordFocus.hasFocus && target != null) {
+        Scrollable.ensureVisible(target, alignment: 1);
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _passwordFocus.removeListener(_showForgot);
     _handle.dispose();
     _password.dispose();
     _passwordFocus.dispose();
@@ -85,7 +113,11 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     if (_submitting) return;
     final l10n = AppLocalizations.of(context);
     setState(() => _submitted = true);
-    if (_handleError(l10n) != null || _passwordError(l10n) != null) return;
+    if (_handleError(l10n) != null || _passwordError(l10n) != null) {
+      // The new error row pushes "Forgot password?" down.
+      _showForgot();
+      return;
+    }
     if (ref.read(sessionControllerProvider).busy) return;
     // Guard before the first await: session.busy is only set inside
     // login(), after ensureServer(), so rapid taps could otherwise run
@@ -124,32 +156,6 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     }
   }
 
-  Widget _failureBanner(AppLocalizations l10n, RelayFailure failure) {
-    final address = ref.watch(savedServerUrlProvider).value;
-    final (String? label, VoidCallback? action) = switch (failure.code) {
-      RelayErrorCode.deviceLimit => (
-        l10n.actionResetPassword,
-        () => context.pushNamed(AppRoutes.forgotPasswordName),
-      ),
-      RelayErrorCode.network => (
-        l10n.actionServer,
-        () => showServerSheet(context, releaseMode: widget.releaseMode),
-      ),
-      _ => (null, null),
-    };
-    return RelayBanner(
-      message: relayFailureText(
-        l10n,
-        failure,
-        serverAddress: address,
-        context: RelayErrorContext.signIn,
-      ),
-      kind: RelayBannerKind.error,
-      actionLabel: label,
-      onAction: action,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -158,6 +164,21 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     final failure = busy
         ? null
         : (_localFailure ?? (_attempted ? session.failure : null));
+    final scheme = Theme.of(context).colorScheme;
+    // Only where the whole button fits over the keyboard, also at 200% text.
+    final createInBar =
+        MediaQuery.sizeOf(context).height -
+            MediaQuery.viewInsetsOf(context).bottom >=
+        RelayLayout.compactHeight;
+    final createAccount = RelayButton(
+      key: _createAccount,
+      label: l10n.signInCreateAccount,
+      variant: RelayButtonVariant.text,
+      expand: true,
+      onPressed: busy
+          ? null
+          : () => context.pushReplacementNamed(AppRoutes.signUpName),
+    );
     return RelayScaffold(
       bottomBar: Column(
         mainAxisSize: MainAxisSize.min,
@@ -170,32 +191,22 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             loading: busy,
             onPressed: _submit,
           ),
-          const SizedBox(height: RelaySpacing.xs),
-          RelayButton(
-            label: l10n.signInCreateAccount,
-            variant: RelayButtonVariant.text,
-            expand: true,
-            onPressed: busy
-                ? null
-                : () => context.pushReplacementNamed(AppRoutes.signUpName),
-          ),
-          // Always offered; that screen also sends a new code (design/13 §5).
-          RelayButton(
-            label: l10n.signInEnterCode,
-            variant: RelayButtonVariant.text,
-            expand: true,
-            onPressed: busy
-                ? null
-                : () => context.pushNamed(AppRoutes.verifyEmailName),
-          ),
-          ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
+          if (createInBar) ...[
+            const SizedBox(height: RelaySpacing.xs),
+            createAccount,
+          ],
         ],
       ),
       child: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            RelayStepHeader(title: l10n.signInTitle, body: l10n.signInBody),
+            AuthHeader(
+              icon: Icons.waving_hand_rounded,
+              colors: RelayRolePair(fill: scheme.primary, on: scheme.onPrimary),
+              title: l10n.signInTitle,
+              body: l10n.signInBody,
+            ),
             const SizedBox(height: RelaySpacing.xl),
             if (session.credentialsNotCleared) ...[
               RelayBanner(
@@ -215,7 +226,11 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
               const SizedBox(height: RelaySpacing.lg),
             ],
             if (failure != null) ...[
-              _failureBanner(l10n, failure),
+              AuthFailureBanner(
+                failure: failure,
+                errorContext: RelayErrorContext.signIn,
+                releaseMode: widget.releaseMode,
+              ),
               const SizedBox(height: RelaySpacing.lg),
             ],
             RelayTextField(
@@ -235,33 +250,50 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
               onSubmitted: (_) => _passwordFocus.requestFocus(),
             ),
             const SizedBox(height: RelaySpacing.md),
-            RelayTextField(
-              label: l10n.fieldPassword,
-              controller: _password,
-              focusNode: _passwordFocus,
-              autofocus: _handle.text.isNotEmpty,
-              obscureText: true,
-              showPasswordLabel: l10n.a11yShowPassword,
-              hidePasswordLabel: l10n.a11yHidePassword,
-              error: _passwordError(l10n),
-              autofillHints: const [AutofillHints.password],
-              textInputAction: TextInputAction.done,
-              enabled: !busy,
-              onChanged: (_) {
-                if (_submitted) setState(() {});
-              },
-              onSubmitted: (_) => _submit(),
+            Column(
+              key: _passwordAndForgot,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                RelayTextField(
+                  label: l10n.fieldPassword,
+                  controller: _password,
+                  focusNode: _passwordFocus,
+                  autofocus: _handle.text.isNotEmpty,
+                  obscureText: true,
+                  showPasswordLabel: l10n.a11yShowPassword,
+                  hidePasswordLabel: l10n.a11yHidePassword,
+                  error: _passwordError(l10n),
+                  autofillHints: const [AutofillHints.password],
+                  textInputAction: TextInputAction.done,
+                  enabled: !busy,
+                  onChanged: (_) {
+                    if (_submitted) setState(() {});
+                  },
+                  onSubmitted: (_) => _submit(),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: RelayButton(
+                    label: l10n.actionForgotPassword,
+                    variant: RelayButtonVariant.text,
+                    onPressed: busy
+                        ? null
+                        : () => context.pushNamed(AppRoutes.forgotPasswordName),
+                  ),
+                ),
+              ],
             ),
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: RelayButton(
-                label: l10n.actionForgotPassword,
-                variant: RelayButtonVariant.text,
-                onPressed: busy
-                    ? null
-                    : () => context.pushNamed(AppRoutes.forgotPasswordName),
-              ),
+            if (!createInBar) createAccount,
+            // Always offered; that screen also sends a new code (design/13 §5).
+            RelayButton(
+              label: l10n.signInEnterCode,
+              variant: RelayButtonVariant.text,
+              expand: true,
+              onPressed: busy
+                  ? null
+                  : () => context.pushNamed(AppRoutes.verifyEmailName),
             ),
+            ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
           ],
         ),
       ),

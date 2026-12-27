@@ -844,6 +844,12 @@
   "@errorGeneric": {
     "description": "internal or unknown errors on the auth screens (design/13 §4.3)."
   },
+  "authCodeHelp": "No code? Check your spam folder or request a new one.",
+  "@authCodeHelp": {"description": "Guidance when an email code does not arrive."},
+  "authResetStepCode": "Get a code by email",
+  "@authResetStepCode": {"description": "First of the two steps for resetting a password, on Forgot password."},
+  "authResetStepPassword": "Enter the code and choose a new password",
+  "@authResetStepPassword": {"description": "Second of the two steps for resetting a password, on Forgot password."},
   "codeTitle": "Check your inbox",
   "@codeTitle": {
     "description": "Title of the sign-up code step (design/13 §4.4)."
@@ -987,6 +993,10 @@
   "resetTitle": "Enter your code",
   "@resetTitle": {
     "description": "Title of Reset password (design/13 §8)."
+  },
+  "resetAskBody": "Enter your account's email and the 6-digit code.",
+  "@resetAskBody": {
+    "description": "Body of Reset password when it was opened without an email (design/13 §8)."
   },
   "resetBody": "If an account uses {maskedEmail}, we've sent it a 6-digit code.",
   "@resetBody": {

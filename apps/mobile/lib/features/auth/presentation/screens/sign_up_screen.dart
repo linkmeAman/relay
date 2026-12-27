@@ -12,14 +12,16 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_field_rules.dart';
 import '../../application/sign_up_controller.dart';
 import '../widgets/auth_failure_banner.dart';
+import '../widgets/auth_header.dart';
+import '../widgets/auth_step_bar.dart';
 import '../widgets/handle_input_formatter.dart';
 import '../widgets/password_rule.dart';
 import '../widgets/sign_up_code_step.dart';
@@ -282,6 +284,16 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       _ => (l10n.signUpPasswordTitle, l10n.signUpPasswordBody),
     };
     final failure = state.failure;
+    final colors = RelaySemanticColors.of(context);
+    final chats = colors.areaChats;
+    final (icon, pair) = switch (step) {
+      1 => (
+        Icons.alternate_email_rounded,
+        RelayRolePair(fill: chats.fill, on: chats.on),
+      ),
+      2 => (Icons.mail_outline_rounded, colors.stepNow),
+      _ => (Icons.lock_outline_rounded, colors.stepDone),
+    };
     return StepSwitcher(
       stepKey: ValueKey<int>(step),
       forward: state.forward,
@@ -292,12 +304,7 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            RelayStepHeader(
-              title: title,
-              body: body,
-              step: step,
-              stepCount: SignUpState.formSteps,
-            ),
+            AuthHeader(icon: icon, colors: pair, title: title, body: body),
             const SizedBox(height: RelaySpacing.xl),
             if (failure != null &&
                 failure.code != RelayErrorCode.handleTaken) ...[
@@ -358,7 +365,12 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       },
       child: switch (phase) {
         SignUpPhase.form => RelayScaffold(
-          leading: leading,
+          showAppBar: false,
+          topBanner: AuthStepBar(
+            step: state.step,
+            count: SignUpState.formSteps,
+            leading: leading,
+          ),
           bottomBar: RelayButton(
             label: state.step == SignUpState.formSteps
                 ? l10n.actionCreateAccount

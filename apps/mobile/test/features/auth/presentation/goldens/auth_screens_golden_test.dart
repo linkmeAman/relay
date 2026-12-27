@@ -13,6 +13,26 @@ void main() {
       location: AppRoutes.signIn,
       views: criticalFieldViews,
     ),
+    'sign_up': const ScreenScene(
+      signedIn: false,
+      location: AppRoutes.signUp,
+      views: criticalFieldViews,
+    ),
+    'forgot_password': const ScreenScene(
+      signedIn: false,
+      location: AppRoutes.forgotPassword,
+      views: criticalFieldViews,
+    ),
+    'reset_password': const ScreenScene(
+      signedIn: false,
+      location: '${AppRoutes.resetPassword}?email=meera@example.com',
+      views: criticalFieldViews,
+    ),
+    'verify_email': const ScreenScene(
+      signedIn: false,
+      location: AppRoutes.verifyEmail,
+      views: criticalFieldViews,
+    ),
     // Sign-up after its three steps: the code and the password to choose.
     'code_entry': const ScreenScene(
       signedIn: false,

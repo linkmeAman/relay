@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_code_field.dart';
 import 'package:relay/core/ui/components/relay_icon_button.dart';
@@ -56,6 +57,7 @@ Future<AuthTestApp> _open(
   String location, {
   FakeAuthRepository? auth,
   bool reduced = true,
+  TextScaler? scale,
 }) async {
   tester.view
     ..devicePixelRatio = 1
@@ -66,7 +68,7 @@ Future<AuthTestApp> _open(
   await app.pump(
     tester,
     location: location,
-    textScaler: view.scale,
+    textScaler: scale ?? view.scale,
     disableAnimations: reduced,
     screens: {
       AppRoutes.signUp: (_) => const SignUpScreen(),
@@ -213,6 +215,31 @@ void _expectCode(WidgetTester tester) {
   _expectFocused(tester, find.byType(RelayCodeField));
   expect(_boxes, findsNWidgets(6));
   _expectVisible(tester, _boxes);
+}
+
+/// The banner lies inside the visible part of the form, or fills it from its
+/// top on when it is higher.
+void _expectBannerSeen(WidgetTester tester) {
+  final banner = tester.getRect(find.byType(RelayBanner));
+  final page = tester.getRect(
+    find
+        .ancestor(
+          of: find.byType(AutofillGroup),
+          matching: find.byType(SingleChildScrollView),
+        )
+        .first,
+  );
+  final reason = 'banner $banner, visible part $page';
+  expect(banner.top, greaterThanOrEqualTo(page.top - 0.01), reason: reason);
+  if (banner.height > page.height) {
+    expect(banner.top, moreOrLessEquals(page.top), reason: reason);
+  } else {
+    expect(
+      banner.bottom,
+      lessThanOrEqualTo(page.bottom + 0.01),
+      reason: reason,
+    );
+  }
 }
 
 /// The scroll position of the form, not of the footer.
@@ -466,6 +493,159 @@ void main() {
     }
   }
 
+  for (final view in [_View.keyboard, _View.keyboardText200]) {
+    testWidgets(
+      '${view.label}: forgot password stays tappable below password',
+      (tester) async {
+        await _open(tester, view, AppRoutes.signIn);
+        await _type(tester, authField('Username'), 'alice');
+        await _key(tester, TextInputAction.next);
+        await _slide(tester, view.inset);
+        final forgot = find.text('Forgot password?');
+        _expectVisible(tester, forgot);
+        await tester.tap(forgot);
+        await _rest(tester);
+        expect(find.byType(ForgotPasswordScreen), findsOneWidget);
+      },
+    );
+  }
+
+  for (final view in [_View.keyboard, _View.keyboardText200]) {
+    testWidgets('${view.label}: forgot password stays under the error of an '
+        'empty password', (tester) async {
+      await _open(tester, view, AppRoutes.signIn);
+      await _type(tester, authField('Username'), 'alice');
+      await _key(tester, TextInputAction.next);
+      await _slide(tester, view.inset);
+      await tester.tap(authCta('Sign in'));
+      await _rest(tester);
+      _expectField(tester, authField('Password'));
+      _expectVisible(tester, find.text('This is required.'));
+      _expectVisible(tester, find.text('Forgot password?'));
+    });
+  }
+
+  for (final inset in [0.0, 280.0]) {
+    testWidgets('a failure on the code page is seen, keyboard '
+        '${inset.round()}', (tester) async {
+      final app = await _open(
+        tester,
+        _View.keyboard,
+        AppRoutes.signUp,
+        auth: FakeAuthRepository()
+          ..failures['verify'] = failure(RelayErrorCode.network),
+      );
+      await _toCode(tester);
+      await _slide(tester, inset);
+      await _type(tester, authCodeInput, '483920');
+      await _type(tester, _newPassword, 'chosen password');
+      await tester.tap(authCta(_verifyLabel));
+      await _rest(tester);
+      expect(app.auth.verifyCalls, 1);
+      _expectBannerSeen(tester);
+      await _slide(tester, 0);
+      _expectBannerSeen(tester);
+    });
+  }
+
+  for (final (size, scale) in [
+    (const Size(320, 640), doubleTextScaler),
+    (const Size(640, 360), TextScaler.noScaling),
+  ]) {
+    testWidgets('a failure on sign in is seen once, '
+        '${size.width.round()}x${size.height.round()} at $scale', (
+      tester,
+    ) async {
+      final app = await _open(
+        tester,
+        _View.text200,
+        AppRoutes.signIn,
+        scale: scale,
+        auth: FakeAuthRepository()
+          ..failures['login'] = failure(RelayErrorCode.network),
+      );
+      tester.view.physicalSize = size;
+      await _rest(tester);
+      await _type(tester, authField('Username'), 'alice');
+      await _type(tester, authField('Password'), 'password123');
+      await tester.tap(authCta('Sign in'));
+      await _rest(tester);
+      expect(app.auth.loginCalls, 1);
+      _expectBannerSeen(tester);
+
+      // Who scrolls on is not pulled back; the next failure shows again.
+      final end = _form(tester).maxScrollExtent;
+      _form(tester).jumpTo(end);
+      await _rest(tester);
+      expect(_form(tester).pixels, end);
+      // A failure of its own, as the engine sends it.
+      app.auth.failures['login'] = failure(RelayErrorCode.network);
+      await tester.tap(authCta('Sign in'));
+      await _rest(tester);
+      expect(app.auth.loginCalls, 2);
+      _expectBannerSeen(tester);
+    });
+  }
+
+  for (final size in [const Size(360, 640), const Size(392, 800)]) {
+    for (final scale in [TextScaler.noScaling, doubleTextScaler]) {
+      testWidgets('sign in, ${size.width.round()} wide at $scale: both fixed '
+          'buttons are whole, the rest is at the end of the form', (
+        tester,
+      ) async {
+        await _open(tester, _View.text200, AppRoutes.signIn, scale: scale);
+        tester.view.physicalSize = size;
+        await _rest(tester);
+        final create = find.widgetWithText(
+          RelayButton,
+          'New here? Create account',
+        );
+        _expectVisible(tester, authCta('Sign in'));
+        _expectVisible(tester, create);
+        for (final label in ['Verify email', 'Server:']) {
+          final action = find.ancestor(
+            of: find.textContaining(label),
+            matching: find.byType(RelayButton),
+          );
+          await tester.ensureVisible(action);
+          await _rest(tester);
+          _expectVisible(tester, action);
+          expect(tester.getSize(action).height, greaterThanOrEqualTo(48));
+        }
+        // With the keyboard, "Create account" follows in the form.
+        await _slide(tester, 280);
+        await tester.ensureVisible(create);
+        await _rest(tester);
+        _expectVisible(tester, create);
+      });
+    }
+  }
+
+  testWidgets('sign up: the countdown stands whole right under the code', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      _View.text200,
+      AppRoutes.signUp,
+      scale: TextScaler.noScaling,
+    );
+    tester.view.physicalSize = const Size(392, 800);
+    await _toCode(tester);
+    final countdown = find.textContaining('Resend code in');
+    _expectVisible(tester, countdown);
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    final order = [
+      top(find.byType(RelayCodeField)),
+      top(countdown),
+      top(find.text('Paste')),
+      top(find.text(choosePasswordNote)),
+      top(_newPassword),
+      top(find.text(handleNotSecuredNote)),
+    ];
+    expect(order, [...order]..sort());
+  });
+
   for (final reduced in [true, false]) {
     final motion = reduced ? 'reduced motion' : 'motion on';
 
@@ -567,10 +747,10 @@ void main() {
       'Password',
       'Show password',
       'Forgot password?',
-      'Sign in',
       'New here? Create account',
       'Verify email',
       startsWith('Server:'),
+      'Sign in',
       'Back',
     ]);
   });
@@ -587,30 +767,32 @@ void main() {
       await _type(tester, authField('Username'), 'alice');
       await _type(tester, authField('Password'), 'password123');
       final before = [
-        for (final state in _footerStates(tester)) identityHashCode(state),
+        for (final state in _actionStates(tester)) identityHashCode(state),
       ];
       expect(find.semantics.byLabel('Sign in'), findsOne);
 
       await _slide(tester, height);
       final open = await _tabStops(tester);
-      expect(open, contains('Forgot password?'));
-      for (final label in [
-        'Sign in',
-        'New here? Create account',
-        'Verify email',
-      ]) {
-        expect(open, isNot(contains(label)));
-        expect(find.semantics.byLabel(label), findsNothing);
-      }
+      expect(
+        open,
+        containsAll([
+          'Forgot password?',
+          'New here? Create account',
+          'Verify email',
+        ]),
+        reason: 'they are part of the form',
+      );
+      expect(open, isNot(contains('Sign in')));
+      expect(find.semantics.byLabel('Sign in'), findsNothing);
       expect(find.semantics.byLabel('Forgot password?'), findsOne);
 
       await _slide(tester, 0);
       expect(await _tabStops(tester), contains('Sign in'));
       expect(find.semantics.byLabel('Sign in'), findsOne);
       expect(
-        [for (final state in _footerStates(tester)) identityHashCode(state)],
+        [for (final state in _actionStates(tester)) identityHashCode(state)],
         before,
-        reason: 'the footer keeps its state',
+        reason: 'footer and form keep their state',
       );
       // Tab has scrolled the footer to its end.
       await tester.ensureVisible(authCta('Sign in'));
@@ -642,14 +824,13 @@ void main() {
       360 - 150,
       reason: 'the form reaches the keyboard',
     );
-    final footer = [
-      for (final state in _footerStates(tester))
-        state.context.findRenderObject()!,
-    ];
+    final footer = tester.renderObject(
+      find.widgetWithText(RelayButton, 'Sign in'),
+    );
     for (var y = 82.0; y < 210; y += 4) {
       for (final target in tester.hitTestOnBinding(Offset(320, y)).path) {
         if (target.target case final RenderObject hit) {
-          expect(footer.any((button) => _within(hit, button)), isFalse);
+          expect(_within(hit, footer), isFalse);
         }
       }
     }
@@ -738,7 +919,7 @@ Future<List<String>> _tabStops(WidgetTester tester) async {
   return stops;
 }
 
-Iterable<State> _footerStates(WidgetTester tester) => [
+Iterable<State> _actionStates(WidgetTester tester) => [
   for (final label in ['Sign in', 'New here? Create account', 'Verify email'])
     tester.state(find.widgetWithText(RelayButton, label)),
 ];

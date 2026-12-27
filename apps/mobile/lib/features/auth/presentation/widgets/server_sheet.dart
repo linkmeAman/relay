@@ -6,9 +6,11 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/ui/components/relay_feature_icon.dart';
 import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
+import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_providers.dart';
 import '../../application/server_url_validator.dart';
@@ -131,6 +133,11 @@ class _ServerSheetFormState extends ConsumerState<ServerSheetForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          RelayFeatureIcon(
+            icon: Icons.dns_rounded,
+            colors: RelaySemanticColors.of(context).iconTile,
+          ),
+          const SizedBox(height: RelaySpacing.lg),
           Text(
             l10n.serverSheetBody,
             style: theme.textTheme.bodyLarge?.copyWith(

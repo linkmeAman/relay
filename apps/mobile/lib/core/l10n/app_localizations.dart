@@ -1170,6 +1170,24 @@ abstract class AppLocalizations {
   /// **'Something went wrong on our side. Try again.'**
   String get errorGeneric;
 
+  /// Guidance when an email code does not arrive.
+  ///
+  /// In en, this message translates to:
+  /// **'No code? Check your spam folder or request a new one.'**
+  String get authCodeHelp;
+
+  /// First of the two steps for resetting a password, on Forgot password.
+  ///
+  /// In en, this message translates to:
+  /// **'Get a code by email'**
+  String get authResetStepCode;
+
+  /// Second of the two steps for resetting a password, on Forgot password.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the code and choose a new password'**
+  String get authResetStepPassword;
+
   /// Title of the sign-up code step (design/13 §4.4).
   ///
   /// In en, this message translates to:
@@ -1367,6 +1385,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter your code'**
   String get resetTitle;
+
+  /// Body of Reset password when it was opened without an email (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your account\'s email and the 6-digit code.'**
+  String get resetAskBody;
 
   /// Body of Reset password; the email is masked (design/13 §8).
   ///

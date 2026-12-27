@@ -28,6 +28,7 @@ import '../../../support/pump.dart';
 import 'auth_test_app.dart'
     show
         authTap,
+        authCodeHelp,
         choosePasswordNote,
         finishedAutofill,
         handleNotSecuredNote,
@@ -235,6 +236,11 @@ void main() {
         findsOneWidget,
       );
       expect(find.bySemanticsLabel('Step 1 of 3'), findsOneWidget);
+      // In words too, in one row with the back arrow.
+      expect(
+        tester.getCenter(find.text('Step 1 of 3')).dy,
+        tester.getCenter(find.byTooltip('Back')).dy,
+      );
       expect(find.byTooltip('Back'), findsOneWidget);
       expect(_enabled(tester, 'Next'), isFalse);
 
@@ -506,7 +512,9 @@ void main() {
 
       expect(find.text('Check your inbox'), findsOneWidget);
       expect(
-        find.text('Enter the 6-digit code we sent to a•••@example.com.'),
+        find.text(
+          'Enter the 6-digit code we sent to a•••@example.com. $authCodeHelp',
+        ),
         findsOneWidget,
       );
       expect(find.bySemanticsLabel(RegExp('Step 1 of 3')), findsNothing);
