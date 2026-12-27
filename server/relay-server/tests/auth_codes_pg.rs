@@ -532,6 +532,18 @@ async fn reset_password_frees_device_slots_and_revokes_every_session() {
         Err(AuthServiceError::DeviceLimit)
     ));
 
+    for session in &sessions {
+        let caller = relay_server::modules::auth::AuthenticatedCaller {
+            user_id: session.user_id,
+            device_id: session.device_id,
+            session_id: session.session_id,
+        };
+        let address = format!("reset-device-{}", session.device_id);
+        auth.register_push_address(caller, Some(("fcm", "token", &address)))
+            .await
+            .unwrap();
+    }
+
     auth.request_password_reset("alice@example.com")
         .await
         .unwrap();
@@ -550,6 +562,16 @@ async fn reset_password_frees_device_slots_and_revokes_every_session() {
             Err(AuthServiceError::Unauthorized),
             "a reset revokes every session"
         );
+        let caller = relay_server::modules::auth::AuthenticatedCaller {
+            user_id: session.user_id,
+            device_id: session.device_id,
+            session_id: session.session_id,
+        };
+        assert!(matches!(
+            auth.register_push_address(caller, Some(("fcm", "token", "after-reset")))
+                .await,
+            Err(relay_server::modules::devices::DevicesError::Inactive)
+        ));
     }
     let after = auth
         .login(
@@ -736,6 +758,158 @@ async fn password_reset_succeeds_with_one_pool_connection() {
         .await
         .is_ok()
     );
+}
+
+#[tokio::test]
+async fn registration_waiting_for_verification_cannot_restore_address() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("pending"),
+        email("pending@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_verify_code();
+    let user: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'pending@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let device = uuid::Uuid::now_v7();
+    let session = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, now() + interval '1 day')")
+        .bind(session).bind(device).bind(uuid::Uuid::now_v7()).bind(session.as_bytes().as_slice()).execute(&pool).await.unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: UserId(user),
+        device_id: DeviceId(device),
+        session_id: SessionId(session),
+    };
+    auth.register_push_address(caller, Some(("fcm", "token", "before-verify")))
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE FUNCTION pause_push_verify() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(733); RETURN NEW; END $$; CREATE TRIGGER pause_push_verify BEFORE UPDATE ON sessions FOR EACH ROW EXECUTE FUNCTION pause_push_verify()")
+        .execute(&pool).await.unwrap();
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(733)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let verify_auth = auth.clone();
+    let verify = tokio::spawn(async move {
+        verify_auth
+            .verify_email("pending@example.com", &code, "valid password", None)
+            .await
+    });
+    wait_for_lock(&pool, "advisory").await;
+    let register_auth = auth.clone();
+    let register = tokio::spawn(async move {
+        register_auth
+            .register_push_address(caller, Some(("fcm", "token", "after-verify")))
+            .await
+    });
+    wait_for_lock(&pool, "transactionid").await;
+    blocker.commit().await.unwrap();
+    verify.await.unwrap().unwrap();
+    assert!(matches!(
+        register.await.unwrap(),
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+    let (token, generation): (Option<String>, i64) =
+        sqlx::query_as("SELECT push_token, push_generation FROM devices WHERE id = $1")
+            .bind(device)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((token, generation), (None, 2));
+}
+
+#[tokio::test]
+async fn registration_waiting_for_password_reset_cannot_restore_address() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
+    let session = auth
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+    };
+    auth.register_push_address(caller, Some(("fcm", "token", "before-reset")))
+        .await
+        .unwrap();
+    auth.request_password_reset("alice@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_reset_code();
+    sqlx::raw_sql("CREATE FUNCTION pause_push_reset() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(732); RETURN NEW; END $$; CREATE TRIGGER pause_push_reset BEFORE UPDATE ON sessions FOR EACH ROW EXECUTE FUNCTION pause_push_reset()")
+        .execute(&pool).await.unwrap();
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(732)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let reset_auth = auth.clone();
+    let reset = tokio::spawn(async move {
+        reset_auth
+            .confirm_password_reset("alice@example.com", &code, password("new valid password"))
+            .await
+    });
+    wait_for_lock(&pool, "advisory").await;
+    let register_auth = auth.clone();
+    let register = tokio::spawn(async move {
+        register_auth
+            .register_push_address(caller, Some(("fcm", "token", "after-reset")))
+            .await
+    });
+    wait_for_lock(&pool, "transactionid").await;
+    blocker.commit().await.unwrap();
+    reset.await.unwrap().unwrap();
+    assert!(matches!(
+        register.await.unwrap(),
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+    let (token, generation): (Option<String>, i64) =
+        sqlx::query_as("SELECT push_token, push_generation FROM devices WHERE id = $1")
+            .bind(session.device_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((token, generation), (None, 2));
 }
 
 #[tokio::test]
@@ -1870,4 +2044,477 @@ async fn proof_hashing_and_permit_wait_leave_database_connection_available_pg() 
             );
         }
     }
+}
+
+type PushDeviceSessionRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<time::OffsetDateTime>,
+    i64,
+    Option<time::OffsetDateTime>,
+    Option<time::OffsetDateTime>,
+);
+
+type PushVerifyRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<time::OffsetDateTime>,
+    i64,
+    Option<time::OffsetDateTime>,
+    Option<time::OffsetDateTime>,
+    Option<time::OffsetDateTime>,
+);
+
+#[tokio::test]
+async fn registration_finishing_first_is_cleared_by_password_reset() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
+    let session = auth
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+    };
+    auth.request_password_reset("alice@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_reset_code();
+
+    let mut session_lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session.session_id.0)
+        .fetch_one(&mut *session_lock)
+        .await
+        .unwrap();
+    let register = tokio::spawn({
+        let auth = auth.clone();
+        async move {
+            auth.register_push_address(caller, Some(("fcm", "token", "before-reset")))
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if sqlx::query("SELECT id FROM devices WHERE id = $1 FOR UPDATE NOWAIT")
+                .bind(session.device_id.0)
+                .fetch_one(&pool)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    common::races::wait_for_wait_event_count(&pool, "transactionid", 1).await;
+
+    let reset = tokio::spawn({
+        let auth = auth.clone();
+        async move {
+            auth.confirm_password_reset("alice@example.com", &code, password("new valid password"))
+                .await
+        }
+    });
+    common::races::wait_for_wait_event_count(&pool, "transactionid", 2).await;
+    session_lock.commit().await.unwrap();
+    register.await.unwrap().unwrap();
+    reset.await.unwrap().unwrap();
+
+    let row: PushDeviceSessionRow = sqlx::query_as(
+        "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at
+         FROM devices d JOIN sessions s ON s.device_id = d.id WHERE s.id = $1",
+    )
+    .bind(session.session_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        row.0.is_none() && row.1.is_none() && row.2.is_none() && row.3.is_none() && row.4.is_none()
+    );
+    assert_eq!(row.5, 2);
+    assert!(row.6.is_some() && row.7.is_some());
+    assert_eq!(
+        auth.authenticate_bearer(&session.access_token).await,
+        Err(AuthServiceError::Unauthorized)
+    );
+    assert!(auth.refresh(&session.refresh_token).await.is_err());
+    assert!(matches!(
+        auth.register_push_address(caller, Some(("fcm", "token", "after-reset")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+}
+
+#[tokio::test]
+async fn registration_finishing_first_is_cleared_by_email_verification() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("pending2"),
+        email("pending2@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_verify_code();
+    let user: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'pending2@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let device = uuid::Uuid::now_v7();
+    let session = uuid::Uuid::now_v7();
+    let (refresh_token, refresh_hash) =
+        relay_server::modules::auth::OpaqueToken::generate().unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, now() + interval '1 day')",
+    )
+    .bind(session)
+    .bind(device)
+    .bind(uuid::Uuid::now_v7())
+    .bind(refresh_hash.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: UserId(user),
+        device_id: DeviceId(device),
+        session_id: SessionId(session),
+    };
+
+    let mut session_lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session)
+        .fetch_one(&mut *session_lock)
+        .await
+        .unwrap();
+    let register = tokio::spawn({
+        let auth = auth.clone();
+        async move {
+            auth.register_push_address(caller, Some(("fcm", "token", "before-verify")))
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if sqlx::query("SELECT id FROM devices WHERE id = $1 FOR UPDATE NOWAIT")
+                .bind(device)
+                .fetch_one(&pool)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    common::races::wait_for_wait_event_count(&pool, "transactionid", 1).await;
+
+    let verify = tokio::spawn({
+        let auth = auth.clone();
+        async move {
+            auth.verify_email("pending2@example.com", &code, "chosen password", None)
+                .await
+        }
+    });
+    common::races::wait_for_wait_event_count(&pool, "transactionid", 2).await;
+    session_lock.commit().await.unwrap();
+    register.await.unwrap().unwrap();
+    verify.await.unwrap().unwrap();
+
+    let row: PushDeviceSessionRow = sqlx::query_as(
+        "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at
+         FROM devices d JOIN sessions s ON s.device_id = d.id WHERE s.id = $1",
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        row.0.is_none() && row.1.is_none() && row.2.is_none() && row.3.is_none() && row.4.is_none()
+    );
+    assert_eq!(row.5, 2);
+    assert!(row.6.is_some() && row.7.is_some());
+    assert_eq!(
+        auth.session_active(SessionId(session)).await,
+        Err(AuthServiceError::Unauthorized)
+    );
+    assert!(auth.refresh(&refresh_token).await.is_err());
+    assert!(matches!(
+        auth.register_push_address(caller, Some(("fcm", "token", "after-verify")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+}
+
+#[tokio::test]
+async fn password_reset_failure_rolls_back_push_state_and_can_retry() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
+    let session = auth
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+    };
+    auth.register_push_address(caller, Some(("fcm", "token", "rollback-reset")))
+        .await
+        .unwrap();
+    auth.request_password_reset("alice@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_reset_code();
+
+    let snapshot = || async {
+        sqlx::query_as::<_, PushDeviceSessionRow>(
+            "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                    d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at
+             FROM devices d JOIN sessions s ON s.device_id = d.id WHERE s.id = $1",
+        )
+        .bind(session.session_id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot().await;
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_reset_session() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'injected reset failure'; END $$;
+         CREATE TRIGGER fail_reset_session BEFORE UPDATE ON sessions
+         FOR EACH ROW EXECUTE FUNCTION fail_reset_session()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        auth.confirm_password_reset("alice@example.com", &code, password("new valid password"))
+            .await
+            .is_err()
+    );
+    assert_eq!(snapshot().await, before);
+    assert!(
+        auth.authenticate_bearer(&session.access_token)
+            .await
+            .is_ok()
+    );
+
+    sqlx::raw_sql(
+        "DROP TRIGGER fail_reset_session ON sessions; DROP FUNCTION fail_reset_session()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    auth.confirm_password_reset("alice@example.com", &code, password("new valid password"))
+        .await
+        .unwrap();
+    let after = snapshot().await;
+    assert!(
+        after.0.is_none()
+            && after.1.is_none()
+            && after.2.is_none()
+            && after.3.is_none()
+            && after.4.is_none()
+            && after.6.is_some()
+            && after.7.is_some()
+    );
+    assert_eq!(after.5, before.5 + 1);
+    assert_eq!(
+        auth.authenticate_bearer(&session.access_token).await,
+        Err(AuthServiceError::Unauthorized)
+    );
+    assert!(auth.refresh(&session.refresh_token).await.is_err());
+    assert!(matches!(
+        auth.register_push_address(caller, Some(("fcm", "token", "after-reset")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+}
+
+#[tokio::test]
+async fn email_verification_failure_rolls_back_push_state_and_can_retry() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("pending3"),
+        email("pending3@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let code = sender.last_verify_code();
+    let user: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'pending3@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let device = uuid::Uuid::now_v7();
+    let session = uuid::Uuid::now_v7();
+    let (refresh_token, refresh_hash) =
+        relay_server::modules::auth::OpaqueToken::generate().unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, now() + interval '1 day')",
+    )
+    .bind(session)
+    .bind(device)
+    .bind(uuid::Uuid::now_v7())
+    .bind(refresh_hash.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let caller = relay_server::modules::auth::AuthenticatedCaller {
+        user_id: UserId(user),
+        device_id: DeviceId(device),
+        session_id: SessionId(session),
+    };
+    auth.register_push_address(caller, Some(("fcm", "token", "rollback-verify")))
+        .await
+        .unwrap();
+
+    let snapshot = || async {
+        sqlx::query_as::<_, PushVerifyRow>(
+            "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                    d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at,
+                    u.email_verified_at
+             FROM devices d
+             JOIN sessions s ON s.device_id = d.id
+             JOIN users u ON u.id = d.user_id
+             WHERE s.id = $1",
+        )
+        .bind(session)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot().await;
+    assert!(before.8.is_none());
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_verify_session() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'injected verify failure'; END $$;
+         CREATE TRIGGER fail_verify_session BEFORE UPDATE ON sessions
+         FOR EACH ROW EXECUTE FUNCTION fail_verify_session()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        auth.verify_email("pending3@example.com", &code, "chosen password", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(snapshot().await, before);
+    assert!(auth.session_active(SessionId(session)).await.is_ok());
+
+    sqlx::raw_sql(
+        "DROP TRIGGER fail_verify_session ON sessions; DROP FUNCTION fail_verify_session()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    auth.verify_email("pending3@example.com", &code, "chosen password", None)
+        .await
+        .unwrap();
+    let after = snapshot().await;
+    assert!(
+        after.0.is_none()
+            && after.1.is_none()
+            && after.2.is_none()
+            && after.3.is_none()
+            && after.4.is_none()
+            && after.6.is_some()
+            && after.7.is_some()
+            && after.8.is_some()
+    );
+    assert_eq!(after.5, before.5 + 1);
+    assert_eq!(
+        auth.session_active(SessionId(session)).await,
+        Err(AuthServiceError::Unauthorized)
+    );
+    assert!(auth.refresh(&refresh_token).await.is_err());
+    assert!(matches!(
+        auth.register_push_address(caller, Some(("fcm", "token", "after-verify")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
 }

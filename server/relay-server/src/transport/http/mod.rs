@@ -13,7 +13,7 @@ mod user_routes;
 use crate::modules::auth::AuthPorts;
 use axum::{
     Router,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use relay_protocol::http::paths;
 use state::AppState;
@@ -154,6 +154,11 @@ pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
             ),
         )
         .route(paths::DEVICES, get(device_routes::list::<P>))
+        .route(
+            paths::CURRENT_PUSH_ADDRESS,
+            put(device_routes::push_address::<P>)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
         .route(
             &format!("{}{{id}}", paths::DEVICE_PREFIX),
             delete(device_routes::revoke::<P>),
@@ -689,6 +694,40 @@ mod tests {
         .await
         .unwrap()
         .0;
+        // Invalid registration bodies are rejected by the real router before storage.
+        {
+            use axum::body::Body;
+            async fn send<S>(
+                mut app: S,
+                request: axum::extract::Request,
+            ) -> axum::response::Response
+            where
+                S: axum::ServiceExt<axum::extract::Request, Response = axum::response::Response>,
+                S::Error: std::fmt::Debug,
+            {
+                app.call(request).await.unwrap()
+            }
+            let app = router(s.clone());
+            for body in [
+                r#"{"provider":"fcm","type":"token","address":"x","device_id":"other"}"#.to_owned(),
+                r#"{"provider":"fcm","type":null,"address":"x"}"#.to_owned(),
+                format!(
+                    r#"{{"provider":"fcm","type":"token","address":"{}"}}"#,
+                    "x".repeat(8192)
+                ),
+            ] {
+                let response = send(
+                    app.clone(),
+                    Request::put("/v1/devices/current/push-address")
+                        .header("authorization", format!("Bearer {}", login.access_token))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+        }
         let mut parts = Request::builder().body(()).unwrap().into_parts().0;
         assert!(matches!(
             AuthenticatedCaller::from_request_parts(&mut parts, &s).await,

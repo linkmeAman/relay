@@ -234,6 +234,15 @@ impl UserRepository<TxFake> for Fake {
     }
 }
 impl DeviceRepository<TxFake> for Fake {
+    async fn register_push_address(
+        &self,
+        _: crate::modules::auth::AuthenticatedCaller,
+        _: Option<(&str, &str, &str)>,
+        _: time::OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        Err(DevicesError::Storage(crate::modules::uow::StorageError))
+    }
+
     async fn count_active(&self, tx: &mut TxFake, user: UserId) -> Result<usize, DevicesError> {
         Ok(tx.0.devices.iter().filter(|(u, _)| *u == user).count())
     }

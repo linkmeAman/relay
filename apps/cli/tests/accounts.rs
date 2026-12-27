@@ -227,7 +227,9 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
     cli.ok(&["login", "alice"], Some(&format!("{PASSWORD}\n")));
     let me = cli.ok(&["me"], None);
     assert!(me.contains("alice") && me.contains(USER));
-    assert_eq!(cli.state()["session"], login("2099-12-08T00:00:00Z"));
+    let mut expected_session = login("2099-12-08T00:00:00Z");
+    expected_session["push_enabled"] = json!(false);
+    assert_eq!(cli.state()["session"], expected_session);
     let whoami = cli.ok(&["whoami"], None);
     for id in [USER, DEVICE, SESSION] {
         assert!(whoami.contains(id));

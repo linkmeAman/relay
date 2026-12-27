@@ -34,6 +34,7 @@ pub(super) fn test_state(server_url: String) -> State {
                 .parse::<SessionId>()
                 .unwrap(),
             access_expires_at: "2099-12-08T00:00:00Z".into(),
+            push_enabled: false,
         }),
         event_cursor: None,
     }

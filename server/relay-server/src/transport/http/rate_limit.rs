@@ -97,6 +97,7 @@ pub type LoginPermit = LoginGuard<(Handle, PeerIp)>;
 pub struct HttpRateLimits {
     login: LoginLimiter<(Handle, PeerIp)>,
     registration: WindowLimiter<PeerIp>,
+    push_registration: WindowLimiter<relay_domain::DeviceId>,
     ws_connect: WindowLimiter<PeerIp>,
     contact_stops: WindowLimiter<relay_domain::UserId>,
     deletion: WindowLimiter<relay_domain::UserId>,
@@ -138,6 +139,11 @@ impl HttpRateLimits {
         Self {
             login: LoginLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
             registration: WindowLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
+            push_registration: WindowLimiter::new(
+                Window::new(10, Duration::from_secs(3600)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
             ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now.clone()),
             deletion: WindowLimiter::new(
                 Window::new(5, Duration::from_secs(900)),
@@ -233,6 +239,10 @@ impl HttpRateLimits {
     /// Counts one registration request from `peer` (`SEC-019`).
     pub fn check_registration(&self, peer: PeerIp) -> Result<(), ApiError> {
         self.registration.check(peer).map_err(limited)
+    }
+
+    pub fn check_push_registration(&self, device: relay_domain::DeviceId) -> Result<(), ApiError> {
+        self.push_registration.check(device).map_err(limited)
     }
 
     /// Counts an account deletion attempt.
@@ -342,6 +352,20 @@ pub(super) mod tests {
             atomic::{AtomicU64, Ordering},
         },
     };
+
+    #[test]
+    fn push_registration_has_a_per_device_rolling_hour() {
+        let (limits, clock) = manual_limits();
+        let device = relay_domain::DeviceId(uuid::Uuid::now_v7());
+        let other = relay_domain::DeviceId(uuid::Uuid::now_v7());
+        for _ in 0..10 {
+            assert!(limits.check_push_registration(device).is_ok());
+        }
+        assert!(limits.check_push_registration(device).is_err());
+        assert!(limits.check_push_registration(other).is_ok());
+        clock.store(3600, Ordering::SeqCst);
+        assert!(limits.check_push_registration(device).is_ok());
+    }
 
     #[test]
     fn chat_report_hour_refusals_do_not_count_against_day() {

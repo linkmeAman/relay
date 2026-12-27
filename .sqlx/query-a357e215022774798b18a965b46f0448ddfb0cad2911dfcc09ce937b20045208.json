@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH expired AS (\n                 SELECT id, push_generation, push_registered_at FROM devices\n                 WHERE push_token IS NOT NULL AND push_registered_at < $1\n                 ORDER BY push_registered_at, id LIMIT 1000\n               ),\n               locked AS MATERIALIZED (\n                 SELECT id FROM devices\n                 WHERE id IN (SELECT id FROM expired)\n                 ORDER BY id\n                 FOR NO KEY UPDATE\n               )\n               UPDATE devices d SET push_generation = d.push_generation + 1,\n                   push_token = NULL, push_provider = NULL, push_address_type = NULL,\n                   push_registered_at = NULL, push_address_digest = NULL\n               FROM expired e, locked l\n               WHERE d.id = l.id AND d.id = e.id AND d.push_generation = e.push_generation\n                 AND d.push_registered_at = e.push_registered_at AND d.push_registered_at < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a357e215022774798b18a965b46f0448ddfb0cad2911dfcc09ce937b20045208"
+}

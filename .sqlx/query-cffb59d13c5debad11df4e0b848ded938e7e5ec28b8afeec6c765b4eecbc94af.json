@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id FROM sessions s JOIN devices d ON d.id = s.device_id\n               JOIN users u ON u.id = d.user_id\n               WHERE s.id = $1 AND d.id = $2 AND u.id = $3\n                 AND u.deleted_at IS NULL AND d.revoked_at IS NULL\n                 AND s.revoked_at IS NULL AND s.expires_at > $4\n                 AND NOT EXISTS (SELECT 1 FROM sessions f WHERE f.family_id = s.family_id AND f.revoked_at IS NOT NULL)\n               FOR UPDATE OF s",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cffb59d13c5debad11df4e0b848ded938e7e5ec28b8afeec6c765b4eecbc94af"
+}

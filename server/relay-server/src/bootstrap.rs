@@ -315,6 +315,13 @@ pub async fn run() -> anyhow::Result<()> {
         relay_domain::SystemClock,
     );
     background_tasks.spawn(code_pruner.run(background_token.clone()));
+    background_tasks.spawn(
+        postgres::devices::PgDeviceRepository::new(pool.clone()).run_push_retention(
+            relay_domain::SystemClock,
+            Arc::clone(&metrics),
+            background_token.clone(),
+        ),
+    );
     // Taste data can remain after the matching switch is turned off.
     let taste_pruner = crate::modules::taste::TastePruner::new(
         crate::modules::taste::TasteRemoval::new(

@@ -1,0 +1,5 @@
+{
+  "provider": "fcm",
+  "type": "token",
+  "address": "example-push-address"
+}

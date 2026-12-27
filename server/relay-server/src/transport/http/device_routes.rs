@@ -1,4 +1,4 @@
-use super::{error::ApiError, state::AppState};
+use super::{error::ApiError, extract::ApiJson, state::AppState};
 use crate::modules::{
     auth::{AuthPorts, AuthenticatedCaller},
     devices::DevicesError,
@@ -9,8 +9,32 @@ use axum::{
     http::StatusCode,
 };
 use relay_domain::DeviceId;
-use relay_protocol::http::{DeviceListResponse, DeviceSummary};
+use relay_protocol::http::{DeviceListResponse, DeviceSummary, PushAddressRequest};
 use time::format_description::well_known::Rfc3339;
+
+pub async fn push_address<P: AuthPorts>(
+    State(s): State<AppState<P>>,
+    caller: AuthenticatedCaller,
+    ApiJson(body): ApiJson<PushAddressRequest>,
+) -> Result<StatusCode, ApiError> {
+    let address = match (&body.provider, &body.address_type, &body.address) {
+        (Some(provider), Some(kind), Some(address)) => {
+            s.rate_limits.check_push_registration(caller.device_id)?;
+            Some((provider.as_str(), kind.as_str(), address.as_str()))
+        }
+        (None, None, None) => None,
+        _ => return Err(ApiError::InvalidRequest),
+    };
+    s.auth
+        .register_push_address(caller, address)
+        .await
+        .map_err(|error| match error {
+            DevicesError::Inactive => ApiError::Unauthorized,
+            DevicesError::PushCollision => ApiError::Stale,
+            _ => ApiError::Internal,
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
 
 pub async fn list<P: AuthPorts>(
     State(s): State<AppState<P>>,

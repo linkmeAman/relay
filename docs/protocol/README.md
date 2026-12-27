@@ -8,6 +8,10 @@ Changing or removing an existing fixture is a compatibility event: the PR
 must carry the `compat` label and document its impact on deployed clients
 (PRO-005).
 
+## Push registration contract (ADR-041)
+
+`PUT /v1/devices/current/push-address` takes `provider`, `type`, and `address` from the authenticated device. The supported values are `fcm` and `token`; the address is 1–4096 UTF-8 bytes. Three explicit nulls clear it. Missing fields, unknown fields and mixed nulls are invalid. The body limit is 8 KiB and success is `204` with no body. The sign-in response includes `push_enabled`; its absence means `false` for compatibility with older servers.
+
 ## Memes availability (ADR-065, ADR-069)
 
 `GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. When the switch is on and the caller has an open membership (including when `available` is `false` for an unlisted or delisted account), the response also includes `"membership_id": "<uuid>"`; otherwise `membership_id` is omitted. While that membership has an open introduction, the response also includes `"introduction_id": "<uuid>"`, so that somebody who was taken off the list can still report it; it says nothing else about the introduction. A storage failure on status returns an error (`500 internal`), not an absent ID. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. `DELETE /v1/matching/membership/{id}` and `POST /v1/matching/introductions/{id}/report` are taste-data routes: they require the global switch to be on (`RELAY_MATCHING`), not list membership. `POST /v1/matching/membership` is not a taste-data route even when `adult` is `false`.

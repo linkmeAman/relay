@@ -96,6 +96,46 @@ fn caller(login: &relay_server::modules::auth::LoginResult) -> AuthenticatedCall
     }
 }
 
+type PushDeviceRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<time::OffsetDateTime>,
+    Option<Vec<u8>>,
+    i64,
+);
+
+#[tokio::test]
+async fn deletion_clears_push_registration_and_prevents_reregistration() {
+    let (_container, pool, auth, login) = setup().await;
+    let current = caller(&login);
+    auth.register_push_address(current, Some(("fcm", "token", "delete-test")))
+        .await
+        .unwrap();
+    let confirmed = auth
+        .confirm_deletion(current, password("correct-password"))
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    auth.delete_account_in(&mut tx, confirmed).await.unwrap();
+    tx.commit().await.unwrap();
+    let row: PushDeviceRow = sqlx::query_as(
+        "SELECT push_token, push_provider, push_address_type, push_registered_at,
+                push_address_digest, push_generation
+         FROM devices WHERE id = $1",
+    )
+    .bind(login.device_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (None, None, None, None, None, 2));
+    assert!(matches!(
+        auth.register_push_address(current, Some(("fcm", "token", "delete-test")))
+            .await,
+        Err(relay_server::modules::devices::DevicesError::Inactive)
+    ));
+}
+
 #[tokio::test]
 async fn deletion_revokes_credentials_and_clears_identity() {
     let (_container, pool, auth, login) = setup().await;

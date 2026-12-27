@@ -22,11 +22,9 @@ async fn lock_exclusive(
     key: i64,
     operation: &'static str,
 ) -> Result<(), StorageError> {
-    sqlx::query_scalar!("SELECT pg_advisory_xact_lock($1::bigint)", key)
-        .fetch_one(&mut **tx)
+    super::advisory_xact_lock(tx, key)
         .await
-        .map_err(storage_error(operation))?;
-    Ok(())
+        .map_err(storage_error(operation))
 }
 
 impl EligibilityBarrier<PgTx> for PgConversationRepository {

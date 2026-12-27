@@ -12,6 +12,10 @@
 #[path = "common/database.rs"]
 mod database;
 
+#[allow(dead_code)]
+#[path = "common/races.rs"]
+mod races;
+
 use std::{net::SocketAddr, sync::Arc};
 
 use futures_util::{SinkExt, StreamExt};
@@ -432,6 +436,230 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
         shutdown,
         container,
     }
+}
+
+#[tokio::test]
+async fn registration_waiting_for_device_revocation_cannot_restore_address() {
+    let h = harness(RegistryKicker::new).await;
+    let target = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.target.device_id,
+        session_id: h.target.session_id,
+    };
+    let store = postgres::devices::PgDeviceRepository::new(h.pool.clone());
+    let now = OffsetDateTime::now_utc();
+    store
+        .register_push_address(target, Some(("fcm", "token", "before-revocation")), now)
+        .await
+        .unwrap();
+    races::pause_after(&h.pool, "UPDATE", "devices", "NEW.revoked_at IS NOT NULL").await;
+    let blocker = races::hold_advisory(&h.pool).await;
+    let auth = Arc::clone(&h.auth);
+    let owner = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.caller.device_id,
+        session_id: h.caller.session_id,
+    };
+    let revoke = tokio::spawn(async move { auth.revoke_device(owner, target.device_id).await });
+    races::wait_for_wait_event_count(&h.pool, "advisory", 1).await;
+    let pending = tokio::spawn(async move {
+        store
+            .register_push_address(target, Some(("fcm", "token", "after-revocation")), now)
+            .await
+    });
+    races::wait_for_wait_event_count(&h.pool, "transactionid", 1).await;
+    blocker.commit().await.unwrap();
+    revoke.await.unwrap().unwrap();
+    assert!(matches!(
+        pending.await.unwrap(),
+        Err(postgres::devices::PushRegistrationError::Inactive)
+    ));
+    let row: (Option<String>, i64) =
+        sqlx::query_as("SELECT push_token, push_generation FROM devices WHERE id = $1")
+            .bind(target.device_id.0)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (None, 2));
+}
+
+#[tokio::test]
+async fn revoked_device_cannot_restore_a_push_registration() {
+    let h = harness(RegistryKicker::new).await;
+    let later = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let push_path = "/v1/devices/current/push-address";
+    let body = r#"{"provider":"fcm","type":"token","address":"revocation-test"}"#;
+    let first_auth = Some(h.target.access_token.as_str());
+    assert_eq!(
+        http_request(h.addr, "PUT", push_path, first_auth, Some(body))
+            .await
+            .0,
+        204
+    );
+    let first_path = format!("/v1/devices/{}", h.target.device_id);
+    assert_eq!(
+        http_request(
+            h.addr,
+            "DELETE",
+            &first_path,
+            Some(&h.caller.access_token),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        http_request(h.addr, "PUT", push_path, first_auth, Some(body))
+            .await
+            .0,
+        401
+    );
+    let later_path = format!("/v1/devices/{}", later.device_id);
+    assert_eq!(
+        http_request(
+            h.addr,
+            "DELETE",
+            &later_path,
+            Some(&h.caller.access_token),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        http_request(
+            h.addr,
+            "PUT",
+            push_path,
+            Some(&later.access_token),
+            Some(body)
+        )
+        .await
+        .0,
+        401
+    );
+    let tokens: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT push_token FROM devices WHERE id = ANY($1)")
+            .bind(&[h.target.device_id.0, later.device_id.0][..])
+            .fetch_all(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(tokens.len(), 2);
+    assert!(tokens.iter().all(Option::is_none));
+}
+
+#[tokio::test]
+async fn push_takeovers_count_toward_each_devices_hourly_limit() {
+    let h = harness(RegistryKicker::new).await;
+    let path = "/v1/devices/current/push-address";
+    let body = r#"{"provider":"fcm","type":"token","address":"shared-address"}"#;
+    for _ in 0..10 {
+        for token in [&h.target.access_token, &h.caller.access_token] {
+            assert_eq!(
+                http_request(h.addr, "PUT", path, Some(token), Some(body))
+                    .await
+                    .0,
+                204
+            );
+        }
+    }
+    assert_eq!(
+        http_request(
+            h.addr,
+            "PUT",
+            path,
+            Some(&h.target.access_token),
+            Some(body)
+        )
+        .await
+        .0,
+        429
+    );
+    let clear = r#"{"provider":null,"type":null,"address":null}"#;
+    assert_eq!(
+        http_request(
+            h.addr,
+            "PUT",
+            path,
+            Some(&h.caller.access_token),
+            Some(clear)
+        )
+        .await
+        .0,
+        204
+    );
+}
+
+#[tokio::test]
+async fn push_registration_http_validation_limit_and_clear() {
+    let h = harness(RegistryKicker::new).await;
+    let path = "/v1/devices/current/push-address";
+    let auth = Some(h.caller.access_token.as_str());
+    let clear = r#"{"provider":null,"type":null,"address":null}"#;
+    let mut clear_8192 = clear.to_owned();
+    clear_8192.push_str(&" ".repeat(8192 - clear_8192.len()));
+    assert_eq!(clear_8192.len(), 8192);
+    let clear_8193 = format!("{clear_8192} ");
+    assert_eq!(clear_8193.len(), 8193);
+    for body in [
+        r#"{"provider":"fcm","type":"token","address":""}"#.to_owned(),
+        r#"{"provider":"fcm","type":"token","address":"ab\u0000cd"}"#.to_owned(),
+        format!(
+            r#"{{"provider":"fcm","type":"token","address":"{}"}}"#,
+            "x".repeat(4097)
+        ),
+        r#"{"provider":"fcm","type":"other","address":"x"}"#.to_owned(),
+        r#"{"provider":"other","type":"token","address":"x"}"#.to_owned(),
+        r#"{"provider":null,"type":null}"#.to_owned(),
+        r#"{"provider":"fcm","type":"token","address":"x","device_id":"x"}"#.to_owned(),
+        clear_8193,
+    ] {
+        assert_eq!(
+            http_request(h.addr, "PUT", path, auth, Some(&body)).await.0,
+            400
+        );
+    }
+    let (status, response) = http_request(h.addr, "PUT", path, auth, Some(&clear_8192)).await;
+    assert_eq!(status, 204);
+    assert!(response.is_empty());
+    for index in 0..10 {
+        let address = if index == 1 {
+            "x".repeat(4096)
+        } else {
+            "x".to_owned()
+        };
+        let body = format!(r#"{{"provider":"fcm","type":"token","address":"{address}"}}"#);
+        let (status, response) = http_request(h.addr, "PUT", path, auth, Some(&body)).await;
+        assert_eq!(status, 204);
+        assert!(response.is_empty());
+    }
+    let valid = r#"{"provider":"fcm","type":"token","address":"x"}"#;
+    assert_eq!(
+        http_request(h.addr, "PUT", path, auth, Some(valid)).await.0,
+        429
+    );
+    assert_eq!(
+        http_request(h.addr, "PUT", path, auth, Some(clear)).await.0,
+        204
+    );
+    let stored: Option<String> = sqlx::query_scalar("SELECT push_token FROM devices WHERE id = $1")
+        .bind(h.caller.device_id.0)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert!(stored.is_none());
+    assert_eq!(
+        http_request(h.addr, "POST", "/v1/auth/logout", auth, None)
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        http_request(h.addr, "PUT", path, auth, Some(valid)).await.0,
+        401
+    );
 }
 
 #[tokio::test]
@@ -965,5 +1193,213 @@ async fn m3_chained_replacement_revocation_closes_every_displaced_socket() {
     assert_revoked_in_db(&h, &s2).await;
     assert_revoked_in_db(&h, &s3).await;
 
+    h.shutdown.cancel();
+}
+
+type PushDeviceSessionRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<OffsetDateTime>,
+    i64,
+    Option<OffsetDateTime>,
+    Option<OffsetDateTime>,
+);
+
+#[tokio::test]
+async fn registration_holding_device_lock_finishes_before_device_revocation() {
+    let h = harness(RegistryKicker::new).await;
+    let target = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.target.device_id,
+        session_id: h.target.session_id,
+    };
+    let owner = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.caller.device_id,
+        session_id: h.caller.session_id,
+    };
+    let store = postgres::devices::PgDeviceRepository::new(h.pool.clone());
+    let now = OffsetDateTime::now_utc();
+    let mut session_lock = h.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(target.session_id.0)
+        .fetch_one(&mut *session_lock)
+        .await
+        .unwrap();
+    let register = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .register_push_address(target, Some(("fcm", "token", "before-revocation")), now)
+                .await
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            if sqlx::query("SELECT id FROM devices WHERE id = $1 FOR UPDATE NOWAIT")
+                .bind(target.device_id.0)
+                .fetch_one(&h.pool)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    races::wait_for_wait_event_count(&h.pool, "transactionid", 1).await;
+    let revoke = tokio::spawn({
+        let auth = Arc::clone(&h.auth);
+        async move { auth.revoke_device(owner, target.device_id).await }
+    });
+    races::wait_for_wait_event_count(&h.pool, "transactionid", 2).await;
+    session_lock.commit().await.unwrap();
+    register.await.unwrap().unwrap();
+    revoke.await.unwrap().unwrap();
+
+    let row: PushDeviceSessionRow = sqlx::query_as(
+        "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at
+         FROM devices d JOIN sessions s ON s.device_id = d.id WHERE s.id = $1",
+    )
+    .bind(target.session_id.0)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        row.0.is_none() && row.1.is_none() && row.2.is_none() && row.3.is_none() && row.4.is_none()
+    );
+    assert_eq!(row.5, 2);
+    assert!(row.6.is_some() && row.7.is_some());
+
+    assert_eq!(
+        http_request(
+            h.addr,
+            "PUT",
+            "/v1/devices/current/push-address",
+            Some(&h.target.access_token),
+            Some(r#"{"provider":"fcm","type":"token","address":"after-revocation"}"#),
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        http_request(h.addr, "GET", "/v1/me", Some(&h.target.access_token), None)
+            .await
+            .0,
+        401
+    );
+    let refresh_body = json!({ "refresh_token": h.target.refresh_token }).to_string();
+    assert_eq!(
+        http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/refresh",
+            None,
+            Some(&refresh_body)
+        )
+        .await
+        .0,
+        401
+    );
+    assert!(matches!(
+        store
+            .register_push_address(target, Some(("fcm", "token", "after-revocation")), now)
+            .await,
+        Err(postgres::devices::PushRegistrationError::Inactive)
+    ));
+    h.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn device_revocation_rolls_back_push_state_and_can_retry() {
+    let h = harness(RegistryKicker::new).await;
+    let target = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.target.device_id,
+        session_id: h.target.session_id,
+    };
+    let owner = AuthenticatedCaller {
+        user_id: h.alice,
+        device_id: h.caller.device_id,
+        session_id: h.caller.session_id,
+    };
+    let store = postgres::devices::PgDeviceRepository::new(h.pool.clone());
+    store
+        .register_push_address(
+            target,
+            Some(("fcm", "token", "rollback-revoke")),
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    let snapshot = || async {
+        sqlx::query_as::<_, PushDeviceSessionRow>(
+            "SELECT d.push_provider, d.push_address_type, d.push_token, d.push_address_digest,
+                    d.push_registered_at, d.push_generation, d.revoked_at, s.revoked_at
+             FROM devices d JOIN sessions s ON s.device_id = d.id WHERE s.id = $1",
+        )
+        .bind(target.session_id.0)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_revoke_session() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'injected failure'; END $$;
+         CREATE TRIGGER fail_revoke_session BEFORE UPDATE ON sessions
+         FOR EACH ROW EXECUTE FUNCTION fail_revoke_session()",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    assert!(h.auth.revoke_device(owner, target.device_id).await.is_err());
+    assert_eq!(snapshot().await, before);
+    assert!(
+        h.auth
+            .authenticate_bearer(&h.target.access_token)
+            .await
+            .is_ok()
+    );
+    sqlx::raw_sql(
+        "DROP TRIGGER fail_revoke_session ON sessions; DROP FUNCTION fail_revoke_session()",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    h.auth.revoke_device(owner, target.device_id).await.unwrap();
+    let after = snapshot().await;
+    assert!(
+        after.0.is_none()
+            && after.1.is_none()
+            && after.2.is_none()
+            && after.3.is_none()
+            && after.4.is_none()
+            && after.6.is_some()
+            && after.7.is_some()
+    );
+    assert_eq!(after.5, before.5 + 1);
+    assert!(
+        h.auth
+            .authenticate_bearer(&h.target.access_token)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        store
+            .register_push_address(
+                target,
+                Some(("fcm", "token", "rollback-revoke")),
+                OffsetDateTime::now_utc(),
+            )
+            .await,
+        Err(postgres::devices::PushRegistrationError::Inactive)
+    ));
     h.shutdown.cancel();
 }

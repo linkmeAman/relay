@@ -33,6 +33,14 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
 /// Transaction type passed through module ports (ARC-024).
 pub type PgTx = sqlx::Transaction<'static, sqlx::Postgres>;
 
+/// Waits for the exclusive transaction advisory lock `key`, held until commit or rollback.
+pub(super) async fn advisory_xact_lock(tx: &mut PgTx, key: i64) -> Result<(), sqlx::Error> {
+    sqlx::query_scalar!("SELECT pg_advisory_xact_lock($1::bigint)", key)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// PostgreSQL implementation of the shared unit-of-work port.
 #[derive(Clone)]
 pub struct PgUnitOfWork {

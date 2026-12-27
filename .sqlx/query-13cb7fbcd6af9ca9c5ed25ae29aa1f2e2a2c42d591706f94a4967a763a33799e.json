@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET push_generation = push_generation + 1, push_token = NULL, push_provider = NULL, push_address_type = NULL, push_registered_at = NULL, push_address_digest = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "13cb7fbcd6af9ca9c5ed25ae29aa1f2e2a2c42d591706f94a4967a763a33799e"
+}

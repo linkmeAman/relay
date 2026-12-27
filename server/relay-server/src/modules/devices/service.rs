@@ -99,6 +99,18 @@ where
             .collect())
     }
 
+    /// Registers or clears the authenticated device's push address in its own transaction.
+    pub async fn register_push_address(
+        &self,
+        caller: crate::modules::auth::AuthenticatedCaller,
+        address: Option<(&str, &str, &str)>,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        self.devices
+            .register_push_address(caller, address, at)
+            .await
+    }
+
     /// Revokes `device_id` owned by `user_id` and its sessions atomically in one transaction.
     /// Returns `DevicesError::NotFound` for unknown, foreign, or already-revoked devices.
     /// Live WebSocket kick is the caller's responsibility after this returns `Ok(())`.
@@ -257,6 +269,15 @@ mod tests {
         insert_calls: Arc<AtomicUsize>,
     }
     impl DeviceRepository<FakeTx> for FakeDeviceRepo {
+        async fn register_push_address(
+            &self,
+            _: crate::modules::auth::AuthenticatedCaller,
+            _: Option<(&str, &str, &str)>,
+            _: time::OffsetDateTime,
+        ) -> Result<(), DevicesError> {
+            Err(DevicesError::Storage(crate::modules::uow::StorageError))
+        }
+
         async fn count_active(
             &self,
             _tx: &mut FakeTx,

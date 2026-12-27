@@ -35,6 +35,8 @@ pub mod paths {
     pub const ACCOUNT_DELETION: &str = "/v1/me/deletion";
     /// Active devices of the bearer.
     pub const DEVICES: &str = "/v1/devices";
+    /// Push address of the authenticated device.
+    pub const CURRENT_PUSH_ADDRESS: &str = "/v1/devices/current/push-address";
     /// Device prefix; revoking is `DELETE {prefix}{id}`.
     pub const DEVICE_PREFIX: &str = "/v1/devices/";
     /// Verified handle lookup; emails are never returned.
@@ -179,6 +181,9 @@ pub struct LoginResponse {
     pub session_id: SessionId,
     /// Expiry of the access token, as RFC 3339.
     pub access_expires_at: String,
+    /// Whether this server can send alerts; absent on older servers.
+    #[serde(default)]
+    pub push_enabled: bool,
 }
 
 impl fmt::Debug for LoginResponse {
@@ -190,7 +195,102 @@ impl fmt::Debug for LoginResponse {
             .field("device_id", &self.device_id)
             .field("session_id", &self.session_id)
             .field("access_expires_at", &self.access_expires_at)
+            .field("push_enabled", &self.push_enabled)
             .finish()
+    }
+}
+
+/// Current-device push address. Three explicit nulls clear it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct PushAddressRequest {
+    /// Push provider, or null when clearing the registration.
+    pub provider: Option<String>,
+    /// Provider address type, or null when clearing the registration.
+    #[serde(rename = "type")]
+    pub address_type: Option<String>,
+    /// Opaque provider address, or null when clearing the registration.
+    pub address: Option<String>,
+}
+
+impl fmt::Debug for PushAddressRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushAddressRequest")
+            .field("provider", &self.provider)
+            .field("address_type", &self.address_type)
+            .field("address", &REDACTED)
+            .finish()
+    }
+}
+
+impl<'de> Deserialize<'de> for PushAddressRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PushAddressRequest;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a push address request object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                const FIELDS: &[&str] = &["provider", "type", "address"];
+                let mut provider: Option<Option<String>> = None;
+                let mut address_type: Option<Option<String>> = None;
+                let mut address: Option<Option<String>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "provider" => {
+                            if provider.is_some() {
+                                return Err(serde::de::Error::duplicate_field("provider"));
+                            }
+                            provider = Some(map.next_value()?);
+                        }
+                        "type" => {
+                            if address_type.is_some() {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            address_type = Some(map.next_value()?);
+                        }
+                        "address" => {
+                            if address.is_some() {
+                                return Err(serde::de::Error::duplicate_field("address"));
+                            }
+                            address = Some(map.next_value()?);
+                        }
+                        other => return Err(serde::de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                let provider =
+                    provider.ok_or_else(|| serde::de::Error::missing_field("provider"))?;
+                let address_type =
+                    address_type.ok_or_else(|| serde::de::Error::missing_field("type"))?;
+                let address = address.ok_or_else(|| serde::de::Error::missing_field("address"))?;
+
+                match (&provider, &address_type, &address) {
+                    (None, None, None) => {}
+                    (Some(provider), Some(kind), Some(address))
+                        if provider == "fcm"
+                            && kind == "token"
+                            && (1..=4096).contains(&address.len())
+                            && !address.contains('\0') => {}
+                    _ => return Err(serde::de::Error::custom("invalid push address")),
+                }
+
+                Ok(PushAddressRequest {
+                    provider,
+                    address_type,
+                    address,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
     }
 }
 
@@ -723,6 +823,12 @@ mod tests {
 
     #[test]
     fn golden_http_fixtures_round_trip() {
+        round_trip::<PushAddressRequest>(include_str!(
+            "../../../docs/protocol/fixtures/http/push_address_request.json"
+        ));
+        round_trip::<PushAddressRequest>(include_str!(
+            "../../../docs/protocol/fixtures/http/push_address_clear.json"
+        ));
         round_trip::<RegisterRequest>(include_str!(
             "../../../docs/protocol/fixtures/http/register_request.json"
         ));
@@ -783,6 +889,39 @@ mod tests {
         round_trip::<ErrorBody>(include_str!(
             "../../../docs/protocol/fixtures/http/error_body.json"
         ));
+    }
+
+    #[test]
+    fn push_address_contract_and_old_login() {
+        let parse = |value| serde_json::from_value::<PushAddressRequest>(value);
+        assert!(parse(json!({"provider": null, "type": null, "address": null})).is_ok());
+        assert!(parse(json!({"provider": null, "type": null})).is_err());
+        assert!(parse(json!({"provider": "fcm", "type": null, "address": null})).is_err());
+        assert!(
+            parse(json!({"provider": "fcm", "type": "token", "address": "x", "device_id": "x"}))
+                .is_err()
+        );
+        assert!(parse(json!({"provider": "fcm", "type": "fid", "address": "x"})).is_err());
+        assert!(parse(json!({"provider": "fcm", "type": "token", "address": "ab\0cd"})).is_err());
+        for len in [0, 1, 4096, 4097] {
+            let result =
+                parse(json!({"provider": "fcm", "type": "token", "address": "x".repeat(len)}));
+            assert_eq!(result.is_ok(), (1..=4096).contains(&len));
+        }
+        let request =
+            parse(json!({"provider": "fcm", "type": "token", "address": "secret-address"}))
+                .unwrap();
+        assert!(!format!("{request:?}").contains("secret-address"));
+        let mut login: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/login_response.json"
+        ))
+        .unwrap();
+        login.as_object_mut().unwrap().remove("push_enabled");
+        assert!(
+            !serde_json::from_value::<LoginResponse>(login)
+                .unwrap()
+                .push_enabled
+        );
     }
 
     #[test]

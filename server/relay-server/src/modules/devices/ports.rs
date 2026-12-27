@@ -32,6 +32,14 @@ pub struct DeviceRow {
 
 /// Persistence port for the `devices` table (ARC-022, SOL-020).
 pub trait DeviceRepository<Tx: Send>: Send + Sync {
+    /// Changes the authenticated device's registration in its own transaction.
+    fn register_push_address(
+        &self,
+        caller: crate::modules::auth::AuthenticatedCaller,
+        address: Option<(&str, &str, &str)>,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+
     /// Counts active (non-revoked) devices belonging to `user_id` inside `tx`.
     fn count_active(
         &self,

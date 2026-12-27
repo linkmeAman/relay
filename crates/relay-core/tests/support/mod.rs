@@ -35,6 +35,7 @@ pub fn login_response() -> LoginResponse {
         access_token: "access-secret".into(),
         refresh_token: session.refresh_token,
         access_expires_at: "2099-01-01T00:00:00Z".into(),
+        push_enabled: false,
     }
 }
 
