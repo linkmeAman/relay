@@ -745,28 +745,45 @@ class _TimelineRow extends ConsumerWidget {
       TimelineUnreadDivider() => RelayUnreadDivider(
         label: l10n.conversationNewMessages,
       ),
-      TimelineBubble(:final item, :final position) => switch (item.sequence) {
-        final seq? => _ConfirmedSequenceObserver(
-          sequence: seq,
-          onRegister: onRegisterConfirmed,
-          onUnregister: onUnregisterConfirmed,
-          child: _Bubble(
+      TimelineBubble(:final item, :final position) => Padding(
+        // Around the observer, because this gap changes when the next message
+        // joins the group: the reading place is the bubble without it.
+        padding: EdgeInsets.only(
+          left: RelaySpacing.lg,
+          right: RelaySpacing.lg,
+          bottom: RelayMessageBubble.spacingAfter(_relayPosition(position)),
+        ),
+        child: switch (item.sequence) {
+          final seq? => _ConfirmedSequenceObserver(
+            sequence: seq,
+            onRegister: onRegisterConfirmed,
+            onUnregister: onUnregisterConfirmed,
+            child: _Bubble(
+              conversationId: conversationId,
+              item: item,
+              position: position,
+              openedAt: openedAt,
+            ),
+          ),
+          null => _Bubble(
             conversationId: conversationId,
             item: item,
             position: position,
             openedAt: openedAt,
           ),
-        ),
-        null => _Bubble(
-          conversationId: conversationId,
-          item: item,
-          position: position,
-          openedAt: openedAt,
-        ),
-      },
+        },
+      ),
     };
   }
 }
+
+RelayBubblePosition _relayPosition(BubblePosition position) =>
+    switch (position) {
+      BubblePosition.single => RelayBubblePosition.single,
+      BubblePosition.first => RelayBubblePosition.first,
+      BubblePosition.middle => RelayBubblePosition.middle,
+      BubblePosition.last => RelayBubblePosition.last,
+    };
 
 class _ConfirmedSequenceObserver extends StatefulWidget {
   const _ConfirmedSequenceObserver({
@@ -830,67 +847,54 @@ class _Bubble extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context);
-    final relayPosition = switch (position) {
-      BubblePosition.single => RelayBubblePosition.single,
-      BubblePosition.first => RelayBubblePosition.first,
-      BubblePosition.middle => RelayBubblePosition.middle,
-      BubblePosition.last => RelayBubblePosition.last,
-    };
     final failed = item.state == MessageState.failed;
     final peer = ref.watch(
       chatPeerProvider(conversationId).select((peer) => peer.value),
     );
-    return Padding(
-      padding: EdgeInsets.only(
-        left: RelaySpacing.lg,
-        right: RelaySpacing.lg,
-        bottom: RelayMessageBubble.spacingAfter(relayPosition),
-      ),
-      child: RelayEnter(
-        key: ValueKey(item.clientMessageId),
-        animate:
-            item.senderIsMe &&
-            item.state == MessageState.pending &&
-            !item.sentAt.isBefore(openedAt),
-        child: RelayMessageBubble(
-          text: item.text,
-          time: relayClockLabel(
-            item.sentAt,
-            locale: locale,
-            use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-          ),
-          outgoing: item.senderIsMe,
-          parked: item.parked,
-          position: relayPosition,
-          status: switch (item.state) {
-            MessageState.pending => RelayMessageStatus.pending,
-            MessageState.sent => RelayMessageStatus.sent,
-            MessageState.delivered => RelayMessageStatus.delivered,
-            MessageState.read => RelayMessageStatus.read,
-            MessageState.failed => RelayMessageStatus.failed,
-          },
-          statusLabel: switch (item.state) {
-            MessageState.pending => l10n.messageStatusPending,
-            MessageState.sent => l10n.messageStatusSent,
-            MessageState.delivered => l10n.messageStatusDelivered,
-            MessageState.read => l10n.messageStatusRead,
-            MessageState.failed => l10n.messageStatusFailed,
-          },
-          retryLabel: l10n.messageFailedOptions,
-          removedLabel: l10n.uiMessageRemoved,
-          senderLabel: item.senderIsMe
-              ? l10n.messageSenderYou
-              : (peer == null
-                    ? null
-                    : peerName(l10n, peer.handle, deleted: peer.deleted)),
-          onRetry: failed ? () => _showOptions(context, ref) : null,
-          onLongPress: item.parked
-              ? null
-              : () {
-                  RelayHaptics.selection();
-                  _showOptions(context, ref);
-                },
+    return RelayEnter(
+      key: ValueKey(item.clientMessageId),
+      animate:
+          item.senderIsMe &&
+          item.state == MessageState.pending &&
+          !item.sentAt.isBefore(openedAt),
+      child: RelayMessageBubble(
+        text: item.text,
+        time: relayClockLabel(
+          item.sentAt,
+          locale: locale,
+          use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
         ),
+        outgoing: item.senderIsMe,
+        parked: item.parked,
+        position: _relayPosition(position),
+        status: switch (item.state) {
+          MessageState.pending => RelayMessageStatus.pending,
+          MessageState.sent => RelayMessageStatus.sent,
+          MessageState.delivered => RelayMessageStatus.delivered,
+          MessageState.read => RelayMessageStatus.read,
+          MessageState.failed => RelayMessageStatus.failed,
+        },
+        statusLabel: switch (item.state) {
+          MessageState.pending => l10n.messageStatusPending,
+          MessageState.sent => l10n.messageStatusSent,
+          MessageState.delivered => l10n.messageStatusDelivered,
+          MessageState.read => l10n.messageStatusRead,
+          MessageState.failed => l10n.messageStatusFailed,
+        },
+        retryLabel: l10n.messageFailedOptions,
+        removedLabel: l10n.uiMessageRemoved,
+        senderLabel: item.senderIsMe
+            ? l10n.messageSenderYou
+            : (peer == null
+                  ? null
+                  : peerName(l10n, peer.handle, deleted: peer.deleted)),
+        onRetry: failed ? () => _showOptions(context, ref) : null,
+        onLongPress: item.parked
+            ? null
+            : () {
+                RelayHaptics.selection();
+                _showOptions(context, ref);
+              },
       ),
     );
   }
