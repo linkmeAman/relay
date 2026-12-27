@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -64,12 +66,17 @@ Future<void> leaveTaste(
   if (context.mounted) context.goNamed(TasteRoutes.hubName);
 }
 
-/// Opens the ordinary chat with this ID.
-void openMatchedChat(BuildContext context, String conversationId) =>
-    context.pushNamed(
+/// Opens the ordinary chat with this ID over the chat list, where it is from
+/// now on: Back leads there and not to an introduction that is over.
+void openMatchedChat(BuildContext context, String conversationId) {
+  final router = GoRouter.of(context)..goNamed(AppRoutes.chatsName);
+  unawaited(
+    router.pushNamed(
       AppRoutes.conversationName,
       pathParameters: {AppRoutes.conversationIdParam: conversationId},
-    );
+    ),
+  );
+}
 
 /// Asks for a reason and has [send] report it. A failure shows even when the
 /// page that asked has closed: nobody should believe that the person is
