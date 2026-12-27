@@ -133,6 +133,7 @@ void main() {
           blockedByMe: blockedByMe,
           endedByMe: endedByMe,
           canBlock: canBlock,
+          canReport: false,
         );
         expect(
           (await chats.conversation('c-1'))!.contactState,

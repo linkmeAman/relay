@@ -215,6 +215,7 @@ fn overlapping_fetches_keep_new_marks_and_absent_state() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: false,
+        can_report: false,
     };
     chat.contact_state = Some(state);
     store.apply_contact_summary(&chat, 1).unwrap();
@@ -285,6 +286,7 @@ fn overlapping_fetches_keep_new_marks_and_absent_state() {
         blocked_by_me: false,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     });
     store
         .reset_snapshot(
@@ -317,11 +319,13 @@ fn out_of_order_answers_for_marks_1_and_2_keep_newer_state_and_stay_clear() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let state2 = ContactState {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
 
     // Answer for mark 2 arrives first.
@@ -372,16 +376,19 @@ fn reset_during_running_fetch_keeps_chat_due_after_late_old_answer() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let snap_state = ContactState {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let new_state = ContactState {
         blocked_by_me: true,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     };
 
     let mut initial = row(1);
@@ -446,6 +453,7 @@ fn stale_summary_changing_stop_raises_mark_once_without_looping() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: false,
+        can_report: false,
     };
     let can_block_only = ContactState {
         can_block: true,
@@ -561,6 +569,7 @@ fn apply_contact_summary_ignores_chat_removed_by_reset_and_reports_changes() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     });
     assert_eq!(
         store.apply_contact_summary(&answer, 1).unwrap(),
@@ -627,6 +636,7 @@ fn apply_contact_summary_reports_list_changes_and_unchanged_committed_row() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let mut summary = row(1);
     summary.contact_state = Some(open);
@@ -767,6 +777,7 @@ fn contact_only_change_is_reported_by_upsert_repair_and_batch_once() {
         blocked_by_me: false,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let state2 = ContactState {
         blocked_by_me: true,
@@ -853,6 +864,7 @@ fn finish_contact_fetch_completes_only_its_mark_and_keeps_state() {
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     let mut chat = row(1);
     chat.contact_state = Some(state);
@@ -928,6 +940,7 @@ fn apply_contact_summary_without_contact_state_completes_mark_and_keeps_state() 
         blocked_by_me: false,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     };
     let mut chat = row(1);
     chat.contact_state = Some(state);
@@ -1008,4 +1021,62 @@ fn database_rejects_partial_or_invalid_contact_states() {
             "{values}"
         );
     }
+}
+
+#[test]
+fn reported_block_supersedes_an_older_fetch_and_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
+    let mut chat = row(1);
+    chat.contact_state = Some(ContactState {
+        blocked_by_me: false,
+        ended_by_me: false,
+        can_block: true,
+        can_report: true,
+    });
+    store.upsert_conversation(&chat).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
+        .unwrap();
+    let mark = store.due_contact_summaries(None, 10).unwrap()[0].1;
+    store.confirm_report_block(id(1)).unwrap();
+    store.apply_contact_summary(&chat, mark).unwrap();
+    let contact = store.conversations().unwrap()[0].contact_state.unwrap();
+    assert!(contact.blocked_by_me);
+    assert!(contact.can_report);
+    let next = store.due_contact_summaries(None, 10).unwrap()[0].1;
+    assert!(next > mark);
+    store.apply_contact_summary(&chat, next).unwrap();
+    assert!(
+        !store.conversations().unwrap()[0]
+            .contact_state
+            .unwrap()
+            .blocked_by_me
+    );
+}
+
+#[test]
+fn snapshot_without_contact_state_preserves_reporting_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
+    let mut chat = row(1);
+    let state = ContactState {
+        blocked_by_me: false,
+        ended_by_me: false,
+        can_block: true,
+        can_report: true,
+    };
+    chat.contact_state = Some(state);
+    store.upsert_conversation(&chat).unwrap();
+    chat.contact_state = None;
+    store
+        .reset_snapshot(
+            &Snapshot {
+                conversations: vec![chat],
+                messages: vec![],
+            },
+            EventSeq(1),
+        )
+        .unwrap();
+    assert_eq!(store.conversations().unwrap()[0].contact_state, Some(state));
 }

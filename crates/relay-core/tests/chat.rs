@@ -1005,7 +1005,8 @@ async fn open_and_list_keep_and_announce_contact_state() {
         Some(relay_storage::ContactState {
             blocked_by_me: false,
             ended_by_me: true,
-            can_block: true
+            can_block: true,
+            can_report: false,
         })
     );
     let mut changed = state.clone();
@@ -1041,7 +1042,8 @@ async fn open_and_list_keep_and_announce_contact_state() {
         Some(relay_storage::ContactState {
             blocked_by_me: false,
             ended_by_me: true,
-            can_block: false
+            can_block: false,
+            can_report: false,
         })
     );
 }

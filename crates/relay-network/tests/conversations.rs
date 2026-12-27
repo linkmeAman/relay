@@ -551,3 +551,138 @@ async fn contact_errors_are_catalogued_and_redacted() {
     }
     thread.join().unwrap();
 }
+
+#[tokio::test]
+async fn report_posts_the_reason_and_redacts_errors() {
+    use relay_protocol::taste::ReportReason;
+    let path = format!("/v1/conversations/{CONV_ID}/report");
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            &path,
+            json!({"reason":"threat"}),
+            Some("secret-access"),
+            200,
+            r#"{"blocked":true}"#,
+        ),
+        exchange(
+            "POST",
+            &path,
+            json!({"reason":"threat"}),
+            Some("secret-access"),
+            404,
+            "not found",
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    let id = CONV_ID.parse().unwrap();
+    assert!(
+        api.report_chat("secret-access", id, ReportReason::Threat)
+            .await
+            .unwrap()
+            .blocked
+    );
+    let error = api
+        .report_chat("secret-access", id, ReportReason::Threat)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Api(ref e) if e.code == HttpErrorCode::NotFound));
+    let text = format!("{error:?} {error}");
+    assert!(!text.contains(CONV_ID));
+    assert!(!text.contains("threat"));
+    assert!(!text.contains("secret-access"));
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn report_handles_rate_limit_and_invalid_responses() {
+    use relay_protocol::taste::ReportReason;
+    let path = format!("/v1/conversations/{CONV_ID}/report");
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            &path,
+            json!({"reason":"spam"}),
+            Some("secret-access"),
+            429,
+            "slow down",
+        ),
+        exchange(
+            "POST",
+            &path,
+            json!({"reason":"spam"}),
+            Some("secret-access"),
+            503,
+            "unavailable",
+        ),
+        exchange(
+            "POST",
+            &path,
+            json!({"reason":"spam"}),
+            Some("secret-access"),
+            200,
+            "broken",
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    let id = CONV_ID.parse().unwrap();
+    assert!(
+        matches!(api.report_chat("secret-access", id, ReportReason::Spam).await, Err(Error::Api(e)) if e.code == HttpErrorCode::RateLimited)
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            api.report_chat("secret-access", id, ReportReason::Spam)
+                .await,
+            Err(Error::Decode)
+        ));
+    }
+    thread.join().unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn report_logs_do_not_include_the_chat_reason_or_token() {
+    use relay_protocol::taste::ReportReason;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let captured = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || Capture(captured.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let path = format!("/v1/conversations/{CONV_ID}/report");
+    let (url, thread) = server(vec![exchange(
+        "POST",
+        &path,
+        json!({"reason":"harassment"}),
+        Some("secret-access"),
+        200,
+        r#"{"blocked":true}"#,
+    )]);
+    let api = ApiClient::new(url).unwrap();
+    api.report_chat(
+        "secret-access",
+        CONV_ID.parse().unwrap(),
+        ReportReason::Harassment,
+    )
+    .await
+    .unwrap();
+    thread.join().unwrap();
+    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    assert!(!logs.contains(CONV_ID));
+    assert!(!logs.contains("harassment"));
+    assert!(!logs.contains("secret-access"));
+}

@@ -246,7 +246,7 @@ fn with_added_conversation_columns(rows: &[String]) -> Vec<String> {
     rows.iter()
         .map(|row| match row.strip_prefix("conversations ") {
             Some(_) => format!(
-                "{}, Null, Null, Null, Null, Integer(1), Integer(0)]",
+                "{}, Null, Null, Null, Null, Integer(1), Integer(0), Integer(0)]",
                 row.strip_suffix(']').unwrap()
             ),
             None => row.clone(),
@@ -596,7 +596,50 @@ fn migration_0007_and_downgrade() {
     assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
     drop(store);
     assert_eq!(version(&path), SCHEMA_VERSION);
-    assert_eq!(core_rows(&path), before);
+    assert_eq!(core_rows(&path), with_can_report(&before));
+}
+
+fn with_can_report(rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            if row.starts_with("conversations ") {
+                format!("{}, Integer(0)]", row.strip_suffix(']').unwrap())
+            } else {
+                row.clone()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn v8_upgrade_defaults_reporting_to_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let sql = [
+        include_str!("fixtures/v5.sql"),
+        include_str!("../migrations/0006_contact_state.sql"),
+        include_str!("../migrations/0007_deleted_authors.sql"),
+        include_str!("../migrations/0008_taste.sql"),
+    ]
+    .concat();
+    fixture(&path, &sql, 8);
+    raw(&path)
+        .execute(
+            "UPDATE conversations SET blocked_by_me = 0, ended_by_me = 0, can_block = 1",
+            [],
+        )
+        .unwrap();
+    let before = core_rows(&path);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert!(
+        store.conversations().unwrap().iter().all(|c| !c
+            .contact_state
+            .as_ref()
+            .unwrap()
+            .can_report)
+    );
+    drop(store);
+    assert_eq!(core_rows(&path), with_can_report(&before));
 }
 
 #[test]

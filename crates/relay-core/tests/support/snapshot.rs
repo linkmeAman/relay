@@ -1133,7 +1133,8 @@ async fn reset_keeps_contact_state_pending_sends_and_draft() {
             Some(relay_storage::ContactState {
                 blocked_by_me: true,
                 ended_by_me: false,
-                can_block: true
+                can_block: true,
+                can_report: false,
             })
         );
         assert_eq!(store.list_in_creation_order().unwrap(), h.pending);

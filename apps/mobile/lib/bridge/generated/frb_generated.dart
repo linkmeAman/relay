@@ -73,7 +73,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => -2001818300;
+                  int get rustContentHash => 1188232514;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -142,6 +142,8 @@ Future<List<PendingMessage>> crateApiChatChatPending({required String conversati
 Future<void> crateApiChatChatReconnect();
 
 Future<void> crateApiChatChatRefreshConversations();
+
+Future<ChatReportResult> crateApiChatChatReport({required String conversationId , required ChatReportReason reason });
 
 Future<void> crateApiChatChatRetry({required String conversationId , required String clientMessageId });
 
@@ -953,12 +955,38 @@ sse_encode_u_32(limit, serializer);
         );
         
 
+@override Future<ChatReportResult> crateApiChatChatReport({required String conversationId , required ChatReportReason reason })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
+sse_encode_chat_report_reason(reason, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_chat_report_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiChatChatReportConstMeta,
+            argValues: [conversationId, reason],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiChatChatReportConstMeta => const TaskConstMeta(
+            debugName: "chat_report",
+            argNames: ["conversationId", "reason"],
+        );
+        
+
 @override Future<void> crateApiChatChatRetry({required String conversationId , required String clientMessageId })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
 sse_encode_String(clientMessageId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31, port: port_);
             
             },
             codec: 
@@ -984,7 +1012,7 @@ sse_encode_String(clientMessageId, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
 sse_encode_String(body, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32, port: port_);
             
             },
             codec: 
@@ -1011,7 +1039,7 @@ sse_encode_String(body, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(userId, serializer);
 sse_encode_opt_String(conversationId, serializer);
 sse_encode_bool(blocked, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33, port: port_);
             
             },
             codec: 
@@ -1038,7 +1066,7 @@ sse_encode_bool(blocked, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_chat_sync_state_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34, port: port_);
             
             },
             codec: 
@@ -1065,7 +1093,7 @@ sse_encode_bool(blocked, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35, port: port_);
             
             },
             codec: 
@@ -1093,7 +1121,7 @@ sse_encode_bool(blocked, serializer);
 sse_encode_u_64(ticket, serializer);
 sse_encode_String(text, serializer);
 sse_encode_bool(leaving, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36, port: port_);
             
             },
             codec: 
@@ -1121,7 +1149,7 @@ sse_encode_bool(leaving, serializer);
 sse_encode_u_64(ticket, serializer);
 sse_encode_String(sendId, serializer);
 sse_encode_String(text, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37, port: port_);
             
             },
             codec: 
@@ -1146,7 +1174,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
             
             },
             codec: 
@@ -1171,7 +1199,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
             
             },
             codec: 
@@ -1196,7 +1224,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
             
             },
             codec: 
@@ -1221,7 +1249,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
             
             },
             codec: 
@@ -1246,7 +1274,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_engine_config(config, serializer);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
             
             },
             codec: 
@@ -1273,7 +1301,7 @@ sse_encode_String(text, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43, port: port_);
             
             },
             codec: 
@@ -1300,7 +1328,7 @@ sse_encode_String(text, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44, port: port_);
             
             },
             codec: 
@@ -1326,7 +1354,7 @@ sse_encode_String(text, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_box_autoadd_taste_answer_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45, port: port_);
             
             },
             codec: 
@@ -1351,7 +1379,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46, port: port_);
             
             },
             codec: 
@@ -1376,7 +1404,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47, port: port_);
             
             },
             codec: 
@@ -1401,7 +1429,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48, port: port_);
             
             },
             codec: 
@@ -1426,7 +1454,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49, port: port_);
             
             },
             codec: 
@@ -1455,7 +1483,7 @@ sse_encode_bool(adult, serializer);
 sse_encode_String(consentVersion, serializer);
 sse_encode_bool(introductions, serializer);
 sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50, port: port_);
             
             },
             codec: 
@@ -1480,7 +1508,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51, port: port_);
             
             },
             codec: 
@@ -1505,7 +1533,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(hash, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52, port: port_);
             
             },
             codec: 
@@ -1531,7 +1559,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
 sse_encode_String(reply, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53, port: port_);
             
             },
             codec: 
@@ -1557,7 +1585,7 @@ sse_encode_String(reply, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
 sse_encode_String(reason, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54, port: port_);
             
             },
             codec: 
@@ -1584,7 +1612,7 @@ sse_encode_String(reason, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_bool(introductions, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55, port: port_);
             
             },
             codec: 
@@ -1611,7 +1639,7 @@ sse_encode_bool(introductions, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_bool(paused, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56, port: port_);
             
             },
             codec: 
@@ -1638,7 +1666,7 @@ sse_encode_bool(paused, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_bool_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57, port: port_);
             
             },
             codec: 
@@ -1667,7 +1695,7 @@ sse_encode_bool(paused, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_box_autoadd_taste_profile_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58, port: port_);
             
             },
             codec: 
@@ -1783,10 +1811,11 @@ conversationId: dco_decode_opt_String(arr[1]),); }
 
 @protected ChatContactState dco_decode_chat_contact_state(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+                if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
                 return ChatContactState(blockedByMe: dco_decode_bool(arr[0]),
 endedByMe: dco_decode_bool(arr[1]),
-canBlock: dco_decode_bool(arr[2]),); }
+canBlock: dco_decode_bool(arr[2]),
+canReport: dco_decode_bool(arr[3]),); }
 
 @protected ChatMessage dco_decode_chat_message(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1806,6 +1835,18 @@ final arr = raw as List<dynamic>;
                 return ChatOpenOutcome(recovered: dco_decode_bool(arr[0]),
 pendingRestored: dco_decode_u_64(arr[1]),
 pendingLost: dco_decode_u_64(arr[2]),); }
+
+@protected ChatReportReason dco_decode_chat_report_reason(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return ChatReportReason.values[raw as int]; }
+
+@protected ChatReportResult dco_decode_chat_report_result(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+                return ChatReportResult(status: dco_decode_chat_report_status(arr[0]),
+blocked: dco_decode_bool(arr[1]),); }
+
+@protected ChatReportStatus dco_decode_chat_report_status(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return ChatReportStatus.values[raw as int]; }
 
 @protected ChatSummary dco_decode_chat_summary(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -2150,7 +2191,8 @@ return ChatChangeEvent(kind: var_kind, conversationId: var_conversationId); }
 var var_blockedByMe = sse_decode_bool(deserializer);
 var var_endedByMe = sse_decode_bool(deserializer);
 var var_canBlock = sse_decode_bool(deserializer);
-return ChatContactState(blockedByMe: var_blockedByMe, endedByMe: var_endedByMe, canBlock: var_canBlock); }
+var var_canReport = sse_decode_bool(deserializer);
+return ChatContactState(blockedByMe: var_blockedByMe, endedByMe: var_endedByMe, canBlock: var_canBlock, canReport: var_canReport); }
 
 @protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_id = sse_decode_String(deserializer);
@@ -2168,6 +2210,19 @@ var var_recovered = sse_decode_bool(deserializer);
 var var_pendingRestored = sse_decode_u_64(deserializer);
 var var_pendingLost = sse_decode_u_64(deserializer);
 return ChatOpenOutcome(recovered: var_recovered, pendingRestored: var_pendingRestored, pendingLost: var_pendingLost); }
+
+@protected ChatReportReason sse_decode_chat_report_reason(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return ChatReportReason.values[inner]; }
+
+@protected ChatReportResult sse_decode_chat_report_result(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_status = sse_decode_chat_report_status(deserializer);
+var var_blocked = sse_decode_bool(deserializer);
+return ChatReportResult(status: var_status, blocked: var_blocked); }
+
+@protected ChatReportStatus sse_decode_chat_report_status(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return ChatReportStatus.values[inner]; }
 
 @protected ChatSummary sse_decode_chat_summary(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_id = sse_decode_String(deserializer);
@@ -2607,6 +2662,7 @@ sse_encode_opt_String(self.conversationId, serializer);
 sse_encode_bool(self.blockedByMe, serializer);
 sse_encode_bool(self.endedByMe, serializer);
 sse_encode_bool(self.canBlock, serializer);
+sse_encode_bool(self.canReport, serializer);
  }
 
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2625,6 +2681,17 @@ sse_encode_bool(self.recovered, serializer);
 sse_encode_u_64(self.pendingRestored, serializer);
 sse_encode_u_64(self.pendingLost, serializer);
  }
+
+@protected void sse_encode_chat_report_reason(ChatReportReason self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
+
+@protected void sse_encode_chat_report_result(ChatReportResult self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_chat_report_status(self.status, serializer);
+sse_encode_bool(self.blocked, serializer);
+ }
+
+@protected void sse_encode_chat_report_status(ChatReportStatus self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
 
 @protected void sse_encode_chat_summary(ChatSummary self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.id, serializer);

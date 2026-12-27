@@ -638,6 +638,7 @@ fn blocked_hides_draft_until_unblocked_and_keeps_failed_state_and_debug_redacted
         blocked_by_me: true,
         ended_by_me: false,
         can_block: true,
+        can_report: false,
     };
     chat.contact_state = Some(blocked);
     store.upsert_conversation(&chat).unwrap();
@@ -700,6 +701,7 @@ fn ended_by_me_alone_still_shows_unsent_text() {
         blocked_by_me: false,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     });
     store.upsert_conversation(&chat).unwrap();
     assert_eq!(draft_line(&store).as_deref(), Some("unsent draft"));
@@ -707,6 +709,7 @@ fn ended_by_me_alone_still_shows_unsent_text() {
         blocked_by_me: true,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     });
     store.upsert_conversation(&chat).unwrap();
     assert_eq!(draft_line(&store), None);
@@ -714,6 +717,7 @@ fn ended_by_me_alone_still_shows_unsent_text() {
         blocked_by_me: false,
         ended_by_me: true,
         can_block: false,
+        can_report: false,
     });
     store.upsert_conversation(&chat).unwrap();
     assert_eq!(draft_line(&store).as_deref(), Some("unsent draft"));
