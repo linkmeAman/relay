@@ -43,6 +43,10 @@ Future<void> main() async {
     }
   }
 
+  // RelayRoot builds the only ProviderScope once startup succeeds; the gate and
+  // the error screen use no providers. Never add a second scope here to satisfy
+  // the lint: it hides the services from the session (see RelayRoot).
+  // ignore: riverpod_lint/missing_provider_scope
   runApp(
     RelayRoot(
       look: look,

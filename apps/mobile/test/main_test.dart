@@ -12,6 +12,7 @@ import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/ui/theme/look_controller.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/features/auth/application/auth_providers.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/main.dart';
@@ -168,7 +169,9 @@ void main() {
     );
     expect(container.read(lookControllerProvider).look, RelayLook.pop);
     expect(container.read(appUpdaterProvider), same(updater));
-    expect(container.read(mailAppLauncherProvider), same(mail));
+    // Through a dependent provider, as the pages use it.
+    expect(await container.read(openMailAppProvider)(), isTrue);
+    expect(mail.opened, 1);
 
     container.read(lookControllerProvider.notifier).select(RelayLook.fresh);
     await tester.pumpAndSettle();
@@ -176,6 +179,14 @@ void main() {
   });
 }
 
-class _MailApp extends UnavailableMailAppLauncher {}
+class _MailApp extends UnavailableMailAppLauncher {
+  int opened = 0;
+
+  @override
+  Future<bool> open() async {
+    opened += 1;
+    return true;
+  }
+}
 
 class _Updater extends UnavailableAppUpdater {}
