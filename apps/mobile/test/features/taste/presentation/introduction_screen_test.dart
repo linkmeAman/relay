@@ -8,14 +8,20 @@ import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_choice.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/equal_buttons.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/taste_app.dart';
 
 const _network = RelayFailure(RelayErrorCode.network);
 
 void main() {
-  setUpAll(initializeDateFormatting);
+  setUpAll(() async {
+    // The letters of the test font are much wider than those of the app.
+    await loadGoldenFonts();
+    await initializeDateFormatting();
+  });
 
   late FakeTasteRepository area;
   late TasteApp app;
@@ -64,11 +70,14 @@ void main() {
     await tester.pumpAndSettle();
     area.failures.clear();
     await tapText(tester, 'Retry');
-    expect(find.text('Mango'), findsOneWidget);
+    // The title of the page, and the block about the person.
+    expect(find.text('Mango'), findsNWidgets(2));
     expect(find.byType(CardTile), findsNWidgets(3));
     expect(find.textContaining('Open until January 4, 2027'), findsOneWidget);
     expect(
-      find.text('They only find out if you both say yes.'),
+      find.text(
+        'If you both say yes, a chat opens. They only find out if you both say yes.',
+      ),
       findsOneWidget,
     );
   });
@@ -78,7 +87,8 @@ void main() {
   ) async {
     await open(tester);
     await tapText(tester, 'Interested');
-    expect(find.textContaining('Saved: interested'), findsOneWidget);
+    expect(find.text('You said yes'), findsOneWidget);
+    expect(find.text('If Mango says yes too, a chat opens.'), findsOneWidget);
     expect(app.opened, isEmpty);
     await tapText(tester, 'Not now');
     expect(find.textContaining('Saved: not now'), findsOneWidget);
@@ -141,7 +151,17 @@ void main() {
     await open(tester, prepare: (area) => area.failures['reply'] = _network);
     await tapText(tester, 'Interested');
     expect(find.textContaining('Cannot reach the server'), findsOneWidget);
+    expect(find.text('You said yes'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Not now');
+    expect(find.textContaining('Cannot reach the server'), findsOneWidget);
     expect(find.textContaining('Saved'), findsNothing);
+    expect(area.called('reply'), hasLength(2));
+    expect(
+      find.textContaining('If you both say yes, a chat opens.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('closed meanwhile: said, and read again', (tester) async {
@@ -306,12 +326,85 @@ void main() {
     await tapText(tester, 'Interested');
     expect(
       tester.getSemantics(find.widgetWithText(RelayButton, 'Interested')),
-      isSemantics(
-        isSelected: true,
-        isButton: true,
-        label: 'Interested\nIf they say yes too, a chat opens.',
-      ),
+      isSemantics(isSelected: true, isButton: true, label: 'Interested'),
     );
     semantics.dispose();
+  });
+
+  for (final (size, textScale, beside) in [
+    (const Size(360, 640), 1.0, true),
+    (const Size(360, 640), 2.0, false),
+    (const Size(320, 568), 1.3, false),
+  ]) {
+    testWidgets('an answer moves and resizes neither button, '
+        '${size.width.round()}, text $textScale', (tester) async {
+      usePhone(tester, size);
+      area = FakeTasteRepository(tasteMember());
+      app = TasteApp(area);
+      await app.pump(
+        tester,
+        name: TasteRoutes.introductionName,
+        textScale: textScale,
+      );
+      Finder button(String label) => find.widgetWithText(RelayButton, label);
+      List<Rect> places() => [
+        for (final label in ['Not now', 'Interested'])
+          tester.getRect(button(label)),
+      ];
+      List<RelayButtonVariant> looks() => [
+        for (final label in ['Not now', 'Interested'])
+          tester.widget<RelayButton>(button(label)).variant,
+      ];
+      final before = places();
+      final [no, yes] = before;
+      expect(no.size, yes.size);
+      expect(no.height, greaterThanOrEqualTo(48));
+      if (beside) {
+        expect(no.right, lessThan(yes.left));
+        expect(no.top, yes.top);
+      } else {
+        expect(yes.bottom, lessThan(no.top));
+      }
+      expect(looks(), everyElement(RelayButtonVariant.outlined));
+      for (final (answer, expected) in [
+        (
+          'Interested',
+          [RelayButtonVariant.outlined, RelayButtonVariant.primary],
+        ),
+        ('Not now', [RelayButtonVariant.primary, RelayButtonVariant.outlined]),
+      ]) {
+        await tapText(tester, answer);
+        expect(places(), before, reason: 'after $answer');
+        expect(looks(), expected);
+        expect(
+          find.descendant(
+            of: button(answer),
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('right to left: "Not now" stays on the left', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: EqualButtons(
+              no: (label: 'No', chosen: false, onPressed: () {}),
+              yes: (label: 'Yes', chosen: true, onPressed: () {}),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester.getCenter(find.text('No')).dx,
+      lessThan(tester.getCenter(find.text('Yes')).dx),
+    );
   });
 }

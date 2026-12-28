@@ -99,6 +99,57 @@ void main() {
     expect(await result, isA<TasteDone>());
   });
 
+  test('a page that looks by itself: failures change nothing and are told, a '
+      'refusal has the access read once', () async {
+    bool wanted() => true;
+    area.failures['introduction'] = _network;
+    expect(await controller().look(wanted: wanted), isFalse);
+    expect(shown().introduction.nickname, 'Mango');
+    expect(area.called('access'), hasLength(1));
+
+    area
+      ..failures['introduction'] = _closed
+      ..calls.clear();
+    expect(await controller().look(wanted: wanted), isFalse);
+    await pumpEventQueue();
+    expect(area.calls, ['introduction', 'access', 'introduction']);
+    expect(shown().introduction.nickname, 'Mango');
+
+    area
+      ..failures.clear()
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    expect(await controller().look(wanted: () => false), isTrue);
+    expect(shown().introduction.nickname, 'Mango', reason: 'not wanted now');
+    expect(await controller().look(wanted: wanted), isTrue);
+    expect(screen.read(), isA<IntroductionNone>());
+  });
+
+  test('a page that joins a read after the access: a refusal has the access '
+      'read once', () async {
+    bool wanted() => true;
+    for (final (joins, calls) in [
+      (true, ['introduction', 'access', 'introduction']),
+      (false, ['introduction']),
+    ]) {
+      final gate = area.gates['introduction'] = Completer<void>();
+      area
+        ..failures['introduction'] = _closed
+        ..calls.clear();
+      controller().refresh();
+      final look = joins ? controller().look(wanted: wanted) : null;
+      await pumpEventQueue();
+      expect(area.calls, ['introduction'], reason: 'one read for both');
+      gate.complete();
+      if (look != null) expect(await look, isFalse);
+      await pumpEventQueue();
+      expect(area.calls, calls, reason: 'joins: $joins');
+      expect(shown().introduction.nickname, 'Mango');
+    }
+  });
+
   test('an area that answers no introduction is not asked for ever', () async {
     screen.close();
     await pumpEventQueue();

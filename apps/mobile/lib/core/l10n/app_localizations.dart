@@ -2346,18 +2346,6 @@ abstract class AppLocalizations {
   /// **'Not now'**
   String get tasteNotNow;
 
-  /// Under an introduction; never hints at what the other person did (ADR-065).
-  ///
-  /// In en, this message translates to:
-  /// **'They only find out if you both say yes.'**
-  String get tasteOnlyIfBoth;
-
-  /// The own answer to an introduction.
-  ///
-  /// In en, this message translates to:
-  /// **'Saved: interested. You can change it until this closes.'**
-  String get tasteInterestedDone;
-
   /// The own answer to an introduction.
   ///
   /// In en, this message translates to:
@@ -2655,38 +2643,8 @@ abstract class AppLocalizations {
   /// No description provided for @tasteNextWaitBody.
   ///
   /// In en, this message translates to:
-  /// **'When we find somebody who laughs at the same things, you see them here. It can take a while, and we can\'t promise it.'**
+  /// **'You don\'t have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can\'t promise it.'**
   String get tasteNextWaitBody;
-
-  /// No description provided for @tasteNextMeetTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Meet somebody'**
-  String get tasteNextMeetTitle;
-
-  /// No description provided for @tasteNextMeetBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Look at what you both like, then say whether you are interested.'**
-  String get tasteNextMeetBody;
-
-  /// No description provided for @tasteNextSee.
-  ///
-  /// In en, this message translates to:
-  /// **'See the introduction'**
-  String get tasteNextSee;
-
-  /// No description provided for @tasteNextYesTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'You said: interested'**
-  String get tasteNextYesTitle;
-
-  /// No description provided for @tasteNextYesBody.
-  ///
-  /// In en, this message translates to:
-  /// **'If they say yes too, a chat opens. You only hear about it if you both say yes.'**
-  String get tasteNextYesBody;
 
   /// No description provided for @tasteNextNoTitle.
   ///
@@ -2802,12 +2760,6 @@ abstract class AppLocalizations {
   /// **'Your counts. Only you see them.'**
   String get tasteYoursHelp;
 
-  /// Under the row that opens the introduction.
-  ///
-  /// In en, this message translates to:
-  /// **'When we find somebody, you see them here.'**
-  String get tasteIntroductionHelp;
-
   /// Under the progress bar, which has the numbers beside it.
   ///
   /// In en, this message translates to:
@@ -2825,18 +2777,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'When we find somebody, you see them in Memes.'**
   String get tasteLastCardNext;
-
-  /// Under the button "Interested".
-  ///
-  /// In en, this message translates to:
-  /// **'If they say yes too, a chat opens.'**
-  String get tasteInterestedMeans;
-
-  /// Under the button "Not now".
-  ///
-  /// In en, this message translates to:
-  /// **'You can change it until this closes.'**
-  String get tasteNotNowMeans;
 
   /// The chosen reason, in the confirmation of a report.
   ///
@@ -2891,6 +2831,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show it larger'**
   String get tasteEnlarge;
+
+  /// Small mark on the block about somebody who was just found.
+  ///
+  /// In en, this message translates to:
+  /// **'New'**
+  String get tasteFoundNew;
+
+  /// Memes: somebody was found and waits for an answer.
+  ///
+  /// In en, this message translates to:
+  /// **'We found somebody'**
+  String get tasteFoundTitle;
+
+  /// Above up to three small memes that both people like.
+  ///
+  /// In en, this message translates to:
+  /// **'You both like these:'**
+  String get tasteFoundBoth;
+
+  /// Button that opens the introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Meet {nickname}'**
+  String tasteMeet(String nickname);
+
+  /// Leads to the cards for somebody with enough answers.
+  ///
+  /// In en, this message translates to:
+  /// **'Sort more memes'**
+  String get tasteSortMore;
+
+  /// Title of the card with the way to more memes.
+  ///
+  /// In en, this message translates to:
+  /// **'While you wait'**
+  String get tasteWhileYouWait;
+
+  /// First page of Memes after the own yes. It must not hint at the other answer.
+  ///
+  /// In en, this message translates to:
+  /// **'You said yes to {nickname}'**
+  String tasteSaidYes(String nickname);
+
+  /// Below tasteSaidYes.
+  ///
+  /// In en, this message translates to:
+  /// **'If {nickname} says yes too, a chat opens here. They only find out if you both say yes.'**
+  String tasteSaidYesBody(String nickname);
+
+  /// Button that opens an introduction that was answered.
+  ///
+  /// In en, this message translates to:
+  /// **'See {nickname} again'**
+  String tasteSeeAgain(String nickname);
+
+  /// A match.
+  ///
+  /// In en, this message translates to:
+  /// **'You and {nickname} both said yes'**
+  String tasteBothYes(String nickname);
+
+  /// Below tasteBothYes.
+  ///
+  /// In en, this message translates to:
+  /// **'Say hello. In the chat you see each other\'s username.'**
+  String get tasteBothYesBody;
+
+  /// Button of the banner above the cards that tells about somebody.
+  ///
+  /// In en, this message translates to:
+  /// **'See'**
+  String get tasteSee;
+
+  /// Introduction before the answer.
+  ///
+  /// In en, this message translates to:
+  /// **'If you both say yes, a chat opens. They only find out if you both say yes.'**
+  String get tasteIntroBefore;
+
+  /// Introduction after the own yes. It must not hint at the other answer.
+  ///
+  /// In en, this message translates to:
+  /// **'You said yes'**
+  String get tasteIntroYesTitle;
+
+  /// Below tasteIntroYesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'If {nickname} says yes too, a chat opens.'**
+  String tasteIntroYesBody(String nickname);
+
+  /// Under the two answers of an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'You can change your answer until it closes.'**
+  String get tasteIntroChange;
 
   /// Title of the device appearance choice page.
   ///

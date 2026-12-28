@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_settings_row.dart';
 import 'package:relay/features/taste/application/taste_access_controller.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
@@ -12,6 +14,7 @@ import '../../../support/taste_app.dart';
 
 const _network = RelayFailure(RelayErrorCode.network);
 const _leave = 'Leave and delete my Memes data';
+const _both = 'You and Mango both said yes';
 
 void main() {
   testWidgets('loading, an error with Retry, then the way in', (tester) async {
@@ -135,7 +138,7 @@ void main() {
     final area = FakeTasteRepository(tasteMember(), cards: 21)..answerCards(20);
     final app = TasteApp(area);
     await app.pump(tester);
-    expect(find.text('You both said yes'), findsNothing);
+    expect(find.text('You and Mango both said yes'), findsNothing);
     area.introductionState = (
       introduction: tasteIntroduction(
         reply: IntroductionReply.interested,
@@ -145,7 +148,7 @@ void main() {
     );
     await tester.fling(find.byType(ListView), const Offset(0, 400), 1000);
     await tester.pumpAndSettle();
-    expect(find.text('You both said yes'), findsOneWidget);
+    expect(find.text('You and Mango both said yes'), findsOneWidget);
     await tapText(tester, 'Open the chat');
     expect(app.opened, ['c-9']);
   });
@@ -158,7 +161,7 @@ void main() {
       introduction: null,
       reason: NoIntroduction.waiting,
     );
-    await tapText(tester, 'Introduction');
+    await tapText(tester, 'Meet Mango');
     expect(app.location, '/memes/introduction');
     expect(find.text('Nobody right now'), findsOneWidget);
   });
@@ -260,14 +263,14 @@ void main() {
       (false, false, 0, null, false, 'Introductions are off'),
       (false, true, 19, null, false, 'First, sort some memes'),
       (false, true, 20, null, false, 'We are looking for somebody'),
-      (false, true, 20, null, false, 'Meet somebody'),
+      (false, true, 20, null, false, 'We found somebody'),
       (
         false,
         true,
         20,
         IntroductionReply.interested,
         false,
-        'You said: interested',
+        'You said yes to Mango',
       ),
       (false, true, 20, IntroductionReply.notNow, false, 'You said: not now'),
       (
@@ -276,7 +279,7 @@ void main() {
         20,
         IntroductionReply.interested,
         true,
-        'You both said yes',
+        'You and Mango both said yes',
       ),
     ]) {
       await tester.pumpWidget(const SizedBox());
@@ -311,34 +314,34 @@ void main() {
           'Swipe on cards',
         ),
         'We are looking for somebody' => (
-          "When we find somebody who laughs at the same things, you see them here. It can take a while, and we can't promise it.",
-          'Swipe on cards',
+          "You don't have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can't promise it.",
+          'Sort more memes',
         ),
-        'Meet somebody' => (
-          'Look at what you both like, then say whether you are interested.',
-          'See the introduction',
-        ),
-        'You said: interested' => (
-          'If they say yes too, a chat opens. You only hear about it if you both say yes.',
-          'See the introduction',
+        'We found somebody' => ('You both like these:', 'Meet Mango'),
+        'You said yes to Mango' => (
+          'If Mango says yes too, a chat opens here. They only find out if you both say yes.',
+          'See Mango again',
         ),
         'You said: not now' => (
           'You can change your answer until this introduction closes.',
-          'See the introduction',
+          'See Mango again',
         ),
-        _ => ('You and Mango both said yes.', 'Open the chat'),
+        _ => (
+          "Say hello. In the chat you see each other's username.",
+          'Open the chat',
+        ),
       };
-      if (!matched) expect(find.text(body), findsOneWidget);
+      expect(find.text(body), findsOneWidget);
       expect(find.text(button), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
   });
   testWidgets('what somebody already has stays within reach', (tester) async {
     for (final (paused, enabled, count, matched, titles) in [
-      (true, true, 20, true, ['You are paused', 'You both said yes']),
-      (false, false, 20, true, ['Introductions are off', 'You both said yes']),
-      (false, true, 19, true, ['You both said yes']),
-      (false, true, 19, false, ['Meet somebody']),
+      (true, true, 20, true, ['You are paused', _both]),
+      (false, false, 20, true, ['Introductions are off', _both]),
+      (false, true, 19, true, [_both]),
+      (false, true, 19, false, ['We found somebody']),
     ]) {
       await tester.pumpWidget(const SizedBox());
       final area =
@@ -359,8 +362,8 @@ void main() {
         expect(find.text(title), findsOneWidget);
       }
       expect(find.text('First, sort some memes'), findsNothing);
-      await tester.scrollUntilVisible(find.text('Swipe on cards'), 100);
-      expect(find.text('Swipe on cards'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Sort more memes'), 100);
+      expect(find.text('Sort more memes'), findsOneWidget);
       if (matched) {
         await tester.scrollUntilVisible(find.text('Open the chat'), -100);
         await tapText(tester, 'Open the chat');
@@ -372,13 +375,19 @@ void main() {
   testWidgets('says that somebody can turn up only while we look', (
     tester,
   ) async {
-    const says = 'When we find somebody, you see them here.';
-    for (final (member, introduction, expected) in [
-      (tasteMember(), null, true),
-      (tasteMember(), tasteIntroduction(), false),
-      (tasteMember(), tasteIntroduction(conversationId: 'c-9'), false),
-      (tasteMember(paused: true), null, false),
-      (tasteMember(introductions: false), null, false),
+    final yes = tasteIntroduction(reply: IntroductionReply.interested);
+    final match = tasteIntroduction(conversationId: 'c-9');
+    // The last one: whether a row leads to an introduction that the block at
+    // the top does not show.
+    for (final (member, introduction, expected, row) in [
+      (tasteMember(), null, true, false),
+      (tasteMember(), tasteIntroduction(), false, false),
+      (tasteMember(), yes, false, false),
+      (tasteMember(), match, false, false),
+      (tasteMember(paused: true), null, false, false),
+      (tasteMember(introductions: false), null, false, false),
+      (tasteMember(paused: true), tasteIntroduction(), false, true),
+      (tasteMember(introductions: false), yes, false, true),
     ]) {
       await tester.pumpWidget(const SizedBox());
       final area = FakeTasteRepository(member, cards: 25)
@@ -387,13 +396,127 @@ void main() {
           introduction: introduction,
           reason: introduction == null ? NoIntroduction.waiting : null,
         );
-      await TasteApp(area).pump(tester);
+      final app = TasteApp(area);
+      await app.pump(tester);
+      expect(
+        find.textContaining('When we find somebody'),
+        expected ? findsOneWidget : findsNothing,
+      );
+      // Somebody new stands alone, above the way to more memes.
+      final alone =
+          member.membership.introductions &&
+          !member.membership.paused &&
+          introduction?.reply == null &&
+          introduction != null &&
+          introduction.conversationId == null;
       await tester.scrollUntilVisible(
-        find.text('Your counts. Only you see them.'),
+        find.text(
+          alone ? 'Sort more memes' : 'Your counts. Only you see them.',
+        ),
         200,
       );
-      expect(find.text('Introduction'), findsOneWidget);
-      expect(find.text(says), expected ? findsOneWidget : findsNothing);
+      expect(find.text('Introduction'), row ? findsOneWidget : findsNothing);
+      if (row) {
+        await tapText(tester, 'Introduction');
+        expect(app.location, '/memes/introduction');
+        expect(find.byTooltip('Report this person'), findsOneWidget);
+      }
+    }
+  });
+
+  Future<TasteApp> show(
+    WidgetTester tester, {
+    TasteIntroduction? introduction,
+    int cards = 40,
+    int answered = 23,
+  }) async {
+    final app = TasteApp(
+      FakeTasteRepository(tasteMember(), cards: cards)
+        ..answerCards(answered)
+        ..introductionState = (
+          introduction: introduction,
+          reason: introduction == null ? NoIntroduction.waiting : null,
+        ),
+    );
+    await app.pump(tester);
+    return app;
+  }
+
+  List<RelayButtonVariant> buttons(WidgetTester tester) => [
+    for (final button in tester.widgetList<RelayButton>(
+      find.byType(RelayButton),
+    ))
+      button.variant,
+  ];
+
+  testWidgets('somebody found: who, what both like, one main button and a '
+      'quiet row', (tester) async {
+    final app = await show(tester, introduction: tasteIntroduction());
+    for (final text in [
+      'New',
+      'We found somebody',
+      'MA',
+      'Mango',
+      'You both like these:',
+      'Sort more memes',
+      '17 cards left',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    expect(find.byType(CardTile), findsNWidgets(3));
+    expect(buttons(tester), [RelayButtonVariant.primary]);
+    expect(find.byType(RelaySettingsRow), findsOneWidget);
+    await tapText(tester, 'Sort more memes');
+    expect(app.location, '/memes/cards');
+    app.router.pop();
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Meet Mango');
+    expect(app.location, '/memes/introduction');
+  });
+
+  testWidgets('waiting: nothing has to be done, so no main button', (
+    tester,
+  ) async {
+    final app = await show(tester);
+    for (final text in [
+      'We are looking for somebody',
+      'While you wait',
+      '17 cards left',
+      'More answers make it easier to find somebody.',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    expect(buttons(tester), [RelayButtonVariant.outlined]);
+    await tapText(tester, 'Sort more memes');
+    expect(app.location, '/memes/cards');
+  });
+
+  testWidgets('with nothing left to sort, the way leads to the counts', (
+    tester,
+  ) async {
+    for (final introduction in [null, tasteIntroduction()]) {
+      await tester.pumpWidget(const SizedBox());
+      final app = await show(tester, introduction: introduction, cards: 23);
+      expect(find.text('Sort more memes'), findsNothing);
+      expect(find.textContaining('More answers'), findsNothing);
+      await tapText(tester, 'See your taste');
+      expect(app.location, '/memes/yours');
+    }
+  });
+
+  testWidgets('after an answer nothing presses, and it can be seen again', (
+    tester,
+  ) async {
+    for (final reply in IntroductionReply.values) {
+      await tester.pumpWidget(const SizedBox());
+      final app = await show(
+        tester,
+        introduction: tasteIntroduction(reply: reply),
+      );
+      expect(find.text('New'), findsNothing);
+      expect(buttons(tester), [RelayButtonVariant.outlined]);
+      await tapText(tester, 'See Mango again');
+      expect(app.location, '/memes/introduction');
     }
   });
 }

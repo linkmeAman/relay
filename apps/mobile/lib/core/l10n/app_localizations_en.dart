@@ -1358,13 +1358,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteNotNow => 'Not now';
 
   @override
-  String get tasteOnlyIfBoth => 'They only find out if you both say yes.';
-
-  @override
-  String get tasteInterestedDone =>
-      'Saved: interested. You can change it until this closes.';
-
-  @override
   String get tasteNotNowDone =>
       'Saved: not now. You can change it until this closes.';
 
@@ -1536,24 +1529,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteNextWaitBody =>
-      'When we find somebody who laughs at the same things, you see them here. It can take a while, and we can\'t promise it.';
-
-  @override
-  String get tasteNextMeetTitle => 'Meet somebody';
-
-  @override
-  String get tasteNextMeetBody =>
-      'Look at what you both like, then say whether you are interested.';
-
-  @override
-  String get tasteNextSee => 'See the introduction';
-
-  @override
-  String get tasteNextYesTitle => 'You said: interested';
-
-  @override
-  String get tasteNextYesBody =>
-      'If they say yes too, a chat opens. You only hear about it if you both say yes.';
+      'You don\'t have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can\'t promise it.';
 
   @override
   String get tasteNextNoTitle => 'You said: not now';
@@ -1622,10 +1598,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteYoursHelp => 'Your counts. Only you see them.';
 
   @override
-  String get tasteIntroductionHelp =>
-      'When we find somebody, you see them here.';
-
-  @override
   String get tasteProgressHint => 'Answers until we can look for somebody';
 
   @override
@@ -1635,12 +1607,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get tasteLastCardNext =>
       'When we find somebody, you see them in Memes.';
-
-  @override
-  String get tasteInterestedMeans => 'If they say yes too, a chat opens.';
-
-  @override
-  String get tasteNotNowMeans => 'You can change it until this closes.';
 
   @override
   String tasteReportReason(String reason) {
@@ -1676,6 +1642,68 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteEnlarge => 'Show it larger';
+
+  @override
+  String get tasteFoundNew => 'New';
+
+  @override
+  String get tasteFoundTitle => 'We found somebody';
+
+  @override
+  String get tasteFoundBoth => 'You both like these:';
+
+  @override
+  String tasteMeet(String nickname) {
+    return 'Meet $nickname';
+  }
+
+  @override
+  String get tasteSortMore => 'Sort more memes';
+
+  @override
+  String get tasteWhileYouWait => 'While you wait';
+
+  @override
+  String tasteSaidYes(String nickname) {
+    return 'You said yes to $nickname';
+  }
+
+  @override
+  String tasteSaidYesBody(String nickname) {
+    return 'If $nickname says yes too, a chat opens here. They only find out if you both say yes.';
+  }
+
+  @override
+  String tasteSeeAgain(String nickname) {
+    return 'See $nickname again';
+  }
+
+  @override
+  String tasteBothYes(String nickname) {
+    return 'You and $nickname both said yes';
+  }
+
+  @override
+  String get tasteBothYesBody =>
+      'Say hello. In the chat you see each other\'s username.';
+
+  @override
+  String get tasteSee => 'See';
+
+  @override
+  String get tasteIntroBefore =>
+      'If you both say yes, a chat opens. They only find out if you both say yes.';
+
+  @override
+  String get tasteIntroYesTitle => 'You said yes';
+
+  @override
+  String tasteIntroYesBody(String nickname) {
+    return 'If $nickname says yes too, a chat opens.';
+  }
+
+  @override
+  String get tasteIntroChange => 'You can change your answer until it closes.';
 
   @override
   String get lookTitle => 'Look';
