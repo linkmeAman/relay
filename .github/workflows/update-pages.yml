@@ -21,7 +21,7 @@ jobs:
       publish: ${{ steps.pages.outputs.publish }}
     steps:
       # The newest main, so that running an old run again never brings back an old offer.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
@@ -57,7 +57,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/site/updates"
           cp updates/android.json "$RUNNER_TEMP/site/updates/"
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.pages.outputs.publish == 'true'
         with:
           path: ${{ runner.temp }}/site
@@ -73,5 +73,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}updates/android.json
     steps:
-      - uses: actions/deploy-pages@v5
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
