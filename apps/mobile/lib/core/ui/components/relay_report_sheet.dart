@@ -57,19 +57,19 @@ class _Reasons<T extends Object> extends StatefulWidget {
 }
 
 class _ReasonsState<T extends Object> extends State<_Reasons<T>> {
-  final GlobalKey _next = GlobalKey();
+  final GlobalKey _actions = GlobalKey();
   T? _reason;
 
   void _choose(T reason) {
     setState(() => _reason = reason);
-    // On a small phone the way on is below the edge.
+    // On a small phone the way on and Cancel are below the edge.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final next = _next.currentContext;
-      if (next == null || !next.mounted) return;
+      final actions = _actions.currentContext;
+      if (actions == null || !actions.mounted) return;
       Scrollable.ensureVisible(
-        next,
+        actions,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        duration: RelayMotion.of(next, RelayMotion.short),
+        duration: RelayMotion.of(actions, RelayMotion.short),
       );
     });
   }
@@ -98,21 +98,27 @@ class _ReasonsState<T extends Object> extends State<_Reasons<T>> {
           const SizedBox(height: RelaySpacing.sm),
         ],
         const SizedBox(height: RelaySpacing.sm),
-        RelayButton(
-          key: _next,
-          label: widget.nextLabel,
-          size: RelayButtonSize.large,
-          expand: true,
-          onPressed: reason == null
-              ? null
-              : () => Navigator.of(context).pop(reason),
-        ),
-        const SizedBox(height: RelaySpacing.xs),
-        RelayButton(
-          label: widget.cancelLabel,
-          variant: RelayButtonVariant.text,
-          expand: true,
-          onPressed: () => Navigator.of(context).pop(),
+        Column(
+          key: _actions,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RelayButton(
+              label: widget.nextLabel,
+              size: RelayButtonSize.large,
+              expand: true,
+              onPressed: reason == null
+                  ? null
+                  : () => Navigator.of(context).pop(reason),
+            ),
+            const SizedBox(height: RelaySpacing.xs),
+            RelayButton(
+              label: widget.cancelLabel,
+              variant: RelayButtonVariant.text,
+              expand: true,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
         ),
       ],
     );

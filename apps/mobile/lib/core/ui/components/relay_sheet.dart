@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_spacing.dart';
@@ -42,14 +44,17 @@ class RelaySheetBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final insets = MediaQuery.viewInsetsOf(context);
     final bottom = MediaQuery.viewPaddingOf(context).bottom;
+    // The scrolling area ends above the system bar or the keyboard, so that
+    // nothing scrolled into view stays behind them.
+    final clearance = math.max(insets.bottom, bottom);
     return Padding(
-      padding: EdgeInsets.only(bottom: insets.bottom),
+      padding: EdgeInsets.only(bottom: clearance),
       child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
+        padding: const EdgeInsets.fromLTRB(
           RelaySpacing.xl,
           0,
           RelaySpacing.xl,
-          RelaySpacing.xl + (insets.bottom > 0 ? 0 : bottom),
+          RelaySpacing.xl,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

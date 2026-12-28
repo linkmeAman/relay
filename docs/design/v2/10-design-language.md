@@ -53,7 +53,7 @@ Sources: the Inter release zip from `github.com/rsms/inter/releases` (static TTF
 - **Max content width:** auth 440, lists and conversation 640. Center the content on wide screens and tablets.
 - **Touch targets:** at least 48×48 dp everywhere (UID-008). Primary buttons are **56 dp** tall and full width on auth screens.
 - **Bottom action zone:** primary buttons sit at the bottom with `lg` (16) above the bottom inset and lift above the keyboard (`MediaQuery.viewInsetsOf`). Never jam them against the screen edge.
-- **Edge-to-edge:** Flutter 3.50 targets SDK 36, so the app draws behind the system bars. Every screen respects `SafeArea` or `MediaQuery.paddingOf`.
+- **Edge-to-edge:** Flutter 3.50 targets SDK 36, so the app draws behind the system bars. Every screen respects `SafeArea` or `MediaQuery.paddingOf`. Android 15 and later put a tint of the window colour behind the three buttons unless contrast enforcement is off, so the app switches it off and the page colour shows (`AppTheme.overlayFor`, `RelaySplash`).
 
 ## 5. Shape (`relay_radius.dart`)
 

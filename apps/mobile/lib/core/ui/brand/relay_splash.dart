@@ -67,6 +67,8 @@ class _RelaySplashState extends State<RelaySplash> {
       value: overlay.copyWith(
         statusBarColor: background,
         systemNavigationBarColor: background,
+        systemStatusBarContrastEnforced: false,
+        systemNavigationBarContrastEnforced: false,
       ),
       child: ColoredBox(
         color: background,
