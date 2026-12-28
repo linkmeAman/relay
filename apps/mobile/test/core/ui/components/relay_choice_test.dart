@@ -131,9 +131,19 @@ void main() {
     await show(0);
     var viewport = tester.getRect(find.byType(SingleChildScrollView));
     expect(viewport.bottom, 800 - 20);
+    expect(
+      viewport.bottom - tester.getRect(find.text('Content')).bottom,
+      24,
+      reason: 'room below the last line',
+    );
     await show(200);
     viewport = tester.getRect(find.byType(SingleChildScrollView));
     expect(viewport.bottom, 800 - 200);
+    expect(
+      viewport.bottom - tester.getRect(find.text('Content')).bottom,
+      24,
+      reason: 'room below the last line',
+    );
     expect(tester.takeException(), isNull);
   });
 }
