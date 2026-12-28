@@ -63,9 +63,20 @@ Future<void> leaveTaste(
 }
 
 /// Opens the ordinary chat with this ID over the chat list, where it is from
-/// now on: Back leads there and not to an introduction that is over.
-void openMatchedChat(BuildContext context, String conversationId) {
-  final router = GoRouter.of(context)..goNamed(AppRoutes.chatsName);
+/// now on: Back leads there and not to an introduction that is over. Memes goes
+/// back to its first page, which says when the next person is found.
+void openMatchedChat(BuildContext context, String conversationId) =>
+    unawaited(_openMatchedChat(GoRouter.of(context), conversationId));
+
+Future<void> _openMatchedChat(GoRouter router, String conversationId) async {
+  if (router.canPop()) {
+    while (router.canPop()) {
+      router.pop();
+    }
+    // The bar keeps the page of each place as it was last built.
+    await WidgetsBinding.instance.endOfFrame;
+  }
+  router.goNamed(AppRoutes.chatsName);
   unawaited(
     router.pushNamed(
       AppRoutes.conversationName,
