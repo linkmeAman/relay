@@ -39,7 +39,10 @@ void main() {
         theme.appBarTheme.systemOverlayStyle?.statusBarIconBrightness,
         icons,
       );
+      expect(overlay.systemNavigationBarColor, theme.colorScheme.surface);
       expect(overlay.systemNavigationBarIconBrightness, icons);
+      expect(overlay.systemNavigationBarContrastEnforced, isFalse);
+      expect(overlay.systemStatusBarContrastEnforced, isFalse);
       await tester.pumpWidget(
         MaterialApp(
           theme: theme,
@@ -100,6 +103,8 @@ void main() {
           .value;
       expect(style.statusBarColor, colors.brandSplash);
       expect(style.systemNavigationBarColor, colors.brandSplash);
+      expect(style.systemStatusBarContrastEnforced, isFalse);
+      expect(style.systemNavigationBarContrastEnforced, isFalse);
       expect(style.statusBarIconBrightness, Brightness.light);
       expect(style.systemNavigationBarIconBrightness, Brightness.light);
       expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -148,6 +153,8 @@ void main() {
             : Brightness.light;
         expect(style.statusBarColor, Colors.transparent);
         expect(style.systemNavigationBarColor, scheme.surface);
+        expect(style.systemStatusBarContrastEnforced, isFalse);
+        expect(style.systemNavigationBarContrastEnforced, isFalse);
         expect(style.statusBarIconBrightness, icons);
         expect(style.systemNavigationBarIconBrightness, icons);
       });

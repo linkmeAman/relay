@@ -72,6 +72,72 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a chosen reason keeps Continue and Cancel above the nav bar', (
+    tester,
+  ) async {
+    const bottomInset = 48.0;
+    usePhone(tester, size: const Size(360, 640));
+    tester.view.padding = const FakeViewPadding(bottom: bottomInset);
+    tester.view.viewPadding = const FakeViewPadding(bottom: bottomInset);
+    final answers = <String?>[];
+    await tester.pumpWidget(
+      appHarness(
+        Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => answers.add(
+                await RelayReportSheet.show<String>(
+                  context,
+                  title: 'Why do you report this person?',
+                  intro: 'Choose a reason. Nothing is sent yet.',
+                  reasons: const [
+                    RelayReportReason('spam', 'Spam or advertising'),
+                    RelayReportReason('insults', 'Insults or harassment'),
+                    RelayReportReason('underage', 'Seems to be under 18'),
+                    RelayReportReason('sexual', 'Sexual content'),
+                    RelayReportReason('threats', 'Threats'),
+                    RelayReportReason('other', 'Something else'),
+                  ],
+                  nextLabel: 'Continue',
+                  cancelLabel: 'Cancel',
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+        textScaler: doubleText,
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    final viewport = tester.getRect(find.byType(SingleChildScrollView));
+    expect(viewport.bottom, lessThanOrEqualTo(640 - bottomInset));
+    final scrollable = find.byType(Scrollable).first;
+    expect(
+      tester.state<ScrollableState>(scrollable).position.maxScrollExtent,
+      greaterThan(0),
+      reason: 'the reasons are taller than the room',
+    );
+    await tester.scrollUntilVisible(
+      find.text('Threats'),
+      100,
+      scrollable: scrollable,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Threats').hitTestable());
+    await tester.pumpAndSettle();
+    final next = find.widgetWithText(RelayButton, 'Continue');
+    final cancel = find.widgetWithText(RelayButton, 'Cancel');
+    expect(next.hitTestable(), findsOneWidget);
+    expect(cancel.hitTestable(), findsOneWidget);
+    expect(tester.getRect(next).bottom, lessThanOrEqualTo(viewport.bottom));
+    expect(tester.getRect(cancel).bottom, lessThanOrEqualTo(viewport.bottom));
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(answers, [null]);
+  });
+
   testWidgets('Cancel and a tap beside the sheet give back nothing', (
     tester,
   ) async {

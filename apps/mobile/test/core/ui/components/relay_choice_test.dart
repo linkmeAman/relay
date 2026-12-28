@@ -113,9 +113,10 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('sheet adds safe bottom space and moves above the keyboard', (
+  testWidgets('sheet keeps its end above the bottom inset and keyboard', (
     tester,
   ) async {
+    usePhone(tester, size: const Size(360, 800));
     Future<void> show(double keyboard) => tester.pumpWidget(
       appHarness(
         MediaQuery(
@@ -128,15 +129,11 @@ void main() {
       ),
     );
     await show(0);
-    var scroll = tester.widget<SingleChildScrollView>(
-      find.byType(SingleChildScrollView),
-    );
-    expect((scroll.padding! as EdgeInsets).bottom, 44);
+    var viewport = tester.getRect(find.byType(SingleChildScrollView));
+    expect(viewport.bottom, 800 - 20);
     await show(200);
-    scroll = tester.widget<SingleChildScrollView>(
-      find.byType(SingleChildScrollView),
-    );
-    expect((scroll.padding! as EdgeInsets).bottom, 24);
+    viewport = tester.getRect(find.byType(SingleChildScrollView));
+    expect(viewport.bottom, 800 - 200);
     expect(tester.takeException(), isNull);
   });
 }

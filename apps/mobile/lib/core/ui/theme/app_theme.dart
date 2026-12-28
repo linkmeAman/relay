@@ -27,6 +27,9 @@ abstract final class AppTheme {
       systemNavigationBarIconBrightness: dark
           ? Brightness.light
           : Brightness.dark,
+      // Let the page colour show behind the bars instead of an Android scrim.
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
     );
   }
 
