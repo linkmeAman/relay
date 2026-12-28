@@ -112,6 +112,21 @@ jobs:
         if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Retry interrupted downloads; keep the tag in sync with tests/common/database.rs.
+      - name: Pull PostgreSQL image
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if docker pull postgres:17-alpine; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::Failed to pull postgres:17-alpine after 5 attempts"
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
       - name: Run server integration test shard ${{ matrix.shard }}/2
         if: hashFiles('Cargo.toml') != ''
         env:
