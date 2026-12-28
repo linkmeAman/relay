@@ -13,6 +13,7 @@ class TasteHero extends StatelessWidget {
     required this.title,
     required this.body,
     this.person = false,
+    this.spoken = false,
   });
 
   final IconData icon;
@@ -21,6 +22,9 @@ class TasteHero extends StatelessWidget {
 
   /// Whether it is about somebody: such a block has the colour for people.
   final bool person;
+
+  /// Whether a screen reader says the title by itself.
+  final bool spoken;
 
   @override
   Widget build(BuildContext context) {
@@ -41,8 +45,7 @@ class TasteHero extends StatelessWidget {
               Expanded(
                 child: Semantics(
                   header: true,
-                  // It can change by itself while the page is open.
-                  liveRegion: true,
+                  liveRegion: spoken,
                   child: Text(
                     title,
                     style: (large ? text.titleLarge : text.headlineSmall)

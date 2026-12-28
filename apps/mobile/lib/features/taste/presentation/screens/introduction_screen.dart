@@ -23,6 +23,7 @@ import '../widgets/hub_found.dart';
 import '../widgets/introduction_watch.dart';
 import '../widgets/person_hero.dart';
 import '../widgets/report_sheet.dart';
+import '../widgets/says_once.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
 import '../widgets/taste_journey.dart';
@@ -171,7 +172,11 @@ class _Open extends ConsumerWidget {
             _Shared(introduction.shared),
           ],
           const SizedBox(height: RelaySpacing.md),
-          _WhatHappens(introduction),
+          SaysOnce(
+            news: (introduction.id, introduction.reply),
+            read: introduction,
+            builder: (_, spoken) => _WhatHappens(introduction, spoken: spoken),
+          ),
           if (large) ...[
             const SizedBox(height: RelaySpacing.md),
             change,
@@ -226,9 +231,12 @@ class _Shared extends StatelessWidget {
 /// What an answer leads to: before it, and after the one that was given. It
 /// knows only the own answer (ADR-065).
 class _WhatHappens extends StatelessWidget {
-  const _WhatHappens(this.introduction);
+  const _WhatHappens(this.introduction, {required this.spoken});
 
   final TasteIntroduction introduction;
+
+  /// Whether a screen reader says it by itself.
+  final bool spoken;
 
   @override
   Widget build(BuildContext context) {
@@ -249,7 +257,7 @@ class _WhatHappens extends StatelessWidget {
     };
     return Semantics(
       container: true,
-      liveRegion: true,
+      liveRegion: spoken,
       child: RelaySection(
         children: [
           Padding(

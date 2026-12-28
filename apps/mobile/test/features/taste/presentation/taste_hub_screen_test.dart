@@ -381,6 +381,7 @@ void main() {
     // the top does not show.
     for (final (member, introduction, expected, row) in [
       (tasteMember(), null, true, false),
+      (tasteMember(), tasteIntroduction(), false, false),
       (tasteMember(), yes, false, false),
       (tasteMember(), match, false, false),
       (tasteMember(paused: true), null, false, false),
@@ -401,8 +402,17 @@ void main() {
         find.textContaining('When we find somebody'),
         expected ? findsOneWidget : findsNothing,
       );
+      // Somebody new stands alone, above the way to more memes.
+      final alone =
+          member.membership.introductions &&
+          !member.membership.paused &&
+          introduction?.reply == null &&
+          introduction != null &&
+          introduction.conversationId == null;
       await tester.scrollUntilVisible(
-        find.text('Your counts. Only you see them.'),
+        find.text(
+          alone ? 'Sort more memes' : 'Your counts. Only you see them.',
+        ),
         200,
       );
       expect(find.text('Introduction'), row ? findsOneWidget : findsNothing);

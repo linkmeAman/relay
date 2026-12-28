@@ -127,6 +127,29 @@ void main() {
     expect(screen.read(), isA<IntroductionNone>());
   });
 
+  test('a page that joins a read after the access: a refusal has the access '
+      'read once', () async {
+    bool wanted() => true;
+    for (final (joins, calls) in [
+      (true, ['introduction', 'access', 'introduction']),
+      (false, ['introduction']),
+    ]) {
+      final gate = area.gates['introduction'] = Completer<void>();
+      area
+        ..failures['introduction'] = _closed
+        ..calls.clear();
+      controller().refresh();
+      final look = joins ? controller().look(wanted: wanted) : null;
+      await pumpEventQueue();
+      expect(area.calls, ['introduction'], reason: 'one read for both');
+      gate.complete();
+      if (look != null) expect(await look, isFalse);
+      await pumpEventQueue();
+      expect(area.calls, calls, reason: 'joins: $joins');
+      expect(shown().introduction.nickname, 'Mango');
+    }
+  });
+
   test('an area that answers no introduction is not asked for ever', () async {
     screen.close();
     await pumpEventQueue();

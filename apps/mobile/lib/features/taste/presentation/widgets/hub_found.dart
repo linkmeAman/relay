@@ -16,9 +16,12 @@ import 'taste_picture.dart';
 /// Somebody was found and waits for an answer: who it is, what both like, and
 /// the way to them. It has the colour for people, unlike the block that waits.
 class HubFound extends ConsumerWidget {
-  const HubFound(this.introduction, {super.key});
+  const HubFound(this.introduction, {super.key, required this.spoken});
 
   final TasteIntroduction introduction;
+
+  /// Whether a screen reader says the title by itself.
+  final bool spoken;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -67,8 +70,7 @@ class HubFound extends ConsumerWidget {
           const SizedBox(height: RelaySpacing.sm),
           Semantics(
             header: true,
-            // It turns up by itself while the page is open.
-            liveRegion: true,
+            liveRegion: spoken,
             child: Text(
               l10n.tasteFoundTitle,
               style: (large ? text.titleLarge : text.headlineSmall)?.copyWith(

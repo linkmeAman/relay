@@ -4,8 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/taste/application/taste_access_controller.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/hub_found.dart';
 import 'package:relay/features/taste/presentation/widgets/introduction_watch.dart';
 
 import '../../../../support/taste_app.dart';
@@ -227,4 +229,207 @@ void main() {
     expect(find.text('Report sent'), findsOneWidget);
     expect(reads(), 1);
   });
+
+  /// Somebody is shown, and the next answer, which is on its way, says that
+  /// the introduction has ended.
+  Future<Completer<void>> endsSoon(WidgetTester tester, String name) async {
+    await open(tester);
+    area.introductionState = (introduction: tasteIntroduction(), reason: null);
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    app.router.goNamed(name);
+    await tester.pumpAndSettle();
+    area
+      ..calls.clear()
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    final gate = area.gates['introduction'] = Completer<void>();
+    await tester.pump(_every);
+    expect(reads(), 1);
+    return gate;
+  }
+
+  for (final (answer, reply, says) in [
+    ('Interested', 'reply i-1 interested', 'You said yes'),
+    ('Not now', 'reply i-1 notNow', 'Saved: not now.'),
+  ]) {
+    testWidgets('an answer during a press on "$answer" waits, and the tap '
+        'counts', (tester) async {
+      final gate = await endsSoon(tester, TasteRoutes.introductionName);
+      final finger = await tester.startGesture(
+        tester.getCenter(find.text(answer)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      gate.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text(answer), findsOneWidget, reason: 'under the finger');
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(area.called('reply'), [reply]);
+      expect(find.textContaining(says), findsOneWidget);
+    });
+  }
+
+  testWidgets('an answer during a press on "Meet" waits, and the tap opens '
+      'the introduction', (tester) async {
+    final gate = await endsSoon(tester, TasteRoutes.hubName);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.text('Meet Mango')),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    gate.complete();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Meet Mango'), findsOneWidget);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(app.location, '/memes/introduction');
+    // It has ended, and its page says so.
+    expect(find.text('Nobody right now'), findsOneWidget);
+  });
+
+  testWidgets('what waited for a finger shows right after it', (tester) async {
+    final gate = await endsSoon(tester, TasteRoutes.introductionName);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.text('You both like')),
+    );
+    gate.complete();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Interested'), findsOneWidget);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Nobody right now'), findsOneWidget);
+  });
+
+  testWidgets('a tap that opens the reasons for a report keeps its person', (
+    tester,
+  ) async {
+    final gate = await endsSoon(tester, TasteRoutes.introductionName);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byTooltip('Report this person')),
+    );
+    gate.complete();
+    await tester.pump();
+    await finger.up();
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Threats');
+    await tapText(tester, 'Continue');
+    await tapText(tester, 'Report and block');
+    expect(area.called('report'), ['report i-1 threat']);
+  });
+
+  testWidgets('nothing changes while the page slides in', (tester) async {
+    await endsSoon(tester, TasteRoutes.hubName);
+    await tester.tap(find.text('Meet Mango'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    area.gates['introduction']!.complete();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Interested'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Nobody right now'), findsOneWidget);
+  });
+
+  testWidgets('back in front, no second read while the first is under way', (
+    tester,
+  ) async {
+    await open(tester);
+    final gate = area.gates['introduction'] = Completer<void>();
+    await tester.pump(_every);
+    expect(reads(), 1);
+    state(tester, [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]);
+    await tester.pump(const Duration(minutes: 1));
+    state(tester, [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]);
+    // What the bar does when the app comes back.
+    await app.container.read(tasteAccessProvider.notifier).refresh();
+    await tester.pump(_every * 4);
+    expect(reads(), 1);
+    area.introductionState = (introduction: tasteIntroduction(), reason: null);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('We found somebody'), findsOneWidget);
+    await tester.pump(_every - const Duration(seconds: 1));
+    expect(reads(), 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(reads(), 2, reason: 'one timer goes on');
+  });
+
+  testWidgets('a screen reader says once that somebody was found', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester);
+    final title = find.text('We found somebody');
+    final live = isSemantics(label: 'We found somebody', isLiveRegion: true);
+    area.introductionState = (introduction: tasteIntroduction(), reason: null);
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(title), live);
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(_every);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(title), isNot(live), reason: 'read $i');
+    }
+    await tapText(tester, 'Meet Mango');
+    app.router.pop();
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(title), isNot(live), reason: 'come back');
+    // The match is news again.
+    area.introductionState = (
+      introduction: tasteIntroduction(conversationId: 'c-9'),
+      reason: null,
+    );
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSemantics(find.text('You and Mango both said yes')),
+      isSemantics(isLiveRegion: true),
+    );
+    semantics.dispose();
+  });
+
+  for (final straight in [true, false]) {
+    testWidgets('found while the cards are on top, opened '
+        '${straight ? 'by a link' : 'from the first page'}: not said a second '
+        'time on the first page', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await open(
+        tester,
+        name: straight ? TasteRoutes.deckName : TasteRoutes.hubName,
+      );
+      if (!straight) {
+        unawaited(app.router.pushNamed(TasteRoutes.deckName));
+        await tester.pumpAndSettle();
+      }
+      area.introductionState = (
+        introduction: tasteIntroduction(),
+        reason: null,
+      );
+      await tester.pump(_every);
+      await tester.pumpAndSettle();
+      final title = find.text('We found somebody');
+      final live = isSemantics(isLiveRegion: true);
+      expect(tester.getSemantics(title), live, reason: 'said there');
+      app.router.pop();
+      // Not in any frame of the way back either.
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (find.text('Meet Mango').evaluate().isEmpty) continue;
+        final hub = find.descendant(of: find.byType(HubFound), matching: title);
+        expect(tester.getSemantics(hub), isNot(live), reason: 'frame $i');
+      }
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(title), isNot(live));
+      semantics.dispose();
+    });
+  }
 }

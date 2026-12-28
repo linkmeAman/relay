@@ -59,6 +59,19 @@ class IntroductionController extends Notifier<IntroductionView> {
   /// Counts requests and restarts: a late answer changes nothing.
   int _request = 0;
 
+  /// The quiet read under way. It counts for everybody who asks meanwhile.
+  ({int request, Future<bool> result})? _quiet;
+
+  /// Whether its answer is still wanted; null when it always is.
+  bool Function()? _wanted;
+
+  /// Whether its refusal has the access read again; null when it does not.
+  bool Function()? _asksAccess;
+
+  /// Who asks that the page stays as it is, and what quiet answers wait for.
+  final Set<Object> _holding = {};
+  Completer<void>? _held;
+
   /// What decides whether there can be an introduction; null for somebody who
   /// is not a member.
   static (String, bool, bool)? _choices(TasteAccessState state) =>
@@ -95,7 +108,27 @@ class IntroductionController extends Notifier<IntroductionView> {
     if (state case IntroductionLoading() || IntroductionOpen(busy: true)) {
       return;
     }
-    unawaited(_load(quiet: true));
+    unawaited(_loadQuietly());
+  }
+
+  /// No quiet answer changes the page until [by] calls [release], such as
+  /// while a finger is on it: a tap does what the person saw.
+  void hold(Object by) {
+    _holding.add(by);
+    _held ??= Completer<void>();
+  }
+
+  void release(Object by) {
+    _holding.remove(by);
+    if (_holding.isNotEmpty) return;
+    _held?.complete();
+    _held = null;
+  }
+
+  Future<void> _stillness() async {
+    while (_held != null) {
+      await _held!.future;
+    }
   }
 
   /// Reads again for a page that asks by itself every now and then. What is
@@ -106,15 +139,34 @@ class IntroductionController extends Notifier<IntroductionView> {
     if (state case IntroductionLoading() || IntroductionOpen(busy: true)) {
       return true;
     }
-    return _load(quiet: true, wanted: wanted);
+    return _loadQuietly(wanted: wanted);
+  }
+
+  Future<bool> _loadQuietly({bool Function()? wanted}) {
+    if (_quiet case (:final request, :final result) when request == _request) {
+      if (_wanted != null) _wanted = wanted;
+      _asksAccess = wanted ?? _asksAccess;
+      return result;
+    }
+    _wanted = _asksAccess = wanted;
+    final result = _load(quiet: true);
+    final read = _quiet = (request: _request, result: result);
+    unawaited(
+      result.whenComplete(() {
+        if (_quiet == read) _quiet = null;
+      }),
+    );
+    return result;
   }
 
   /// Returns false when the read failed.
-  Future<bool> _load({bool quiet = false, bool Function()? wanted}) async {
+  Future<bool> _load({bool quiet = false}) async {
     final request = ++_request;
-    bool dropped() => request != _request || !(wanted?.call() ?? true);
+    bool dropped() =>
+        request != _request || (quiet && !(_wanted?.call() ?? true));
     try {
       final answer = await ref.read(tasteRepositoryProvider).introduction();
+      if (quiet) await _stillness();
       if (dropped()) return true;
       _known(answer.introduction?.id);
       state = switch (answer) {
@@ -133,11 +185,13 @@ class IntroductionController extends Notifier<IntroductionView> {
       };
       return true;
     } on Object catch (error) {
+      if (quiet) await _stillness();
       if (dropped()) return false;
       final failure = tasteFailure(error);
       if (!quiet) state = IntroductionFailed(failure);
-      // A quiet read that followed the access asks for it no second time.
-      if ((!quiet || wanted != null) && tasteIsOutdated(failure)) {
+      // A quiet read that only followed the access asks for it no second time.
+      final asks = !quiet || (_asksAccess?.call() ?? false);
+      if (asks && tasteIsOutdated(failure)) {
         unawaited(ref.read(tasteAccessProvider.notifier).refresh());
       }
       return false;

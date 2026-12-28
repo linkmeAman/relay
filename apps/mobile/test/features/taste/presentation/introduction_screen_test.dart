@@ -152,6 +152,16 @@ void main() {
     await tapText(tester, 'Interested');
     expect(find.textContaining('Cannot reach the server'), findsOneWidget);
     expect(find.text('You said yes'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Not now');
+    expect(find.textContaining('Cannot reach the server'), findsOneWidget);
+    expect(find.textContaining('Saved'), findsNothing);
+    expect(area.called('reply'), hasLength(2));
+    expect(
+      find.textContaining('If you both say yes, a chat opens.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('closed meanwhile: said, and read again', (tester) async {

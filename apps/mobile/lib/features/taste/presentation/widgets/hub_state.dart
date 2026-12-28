@@ -12,6 +12,7 @@ import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
 import 'cards_button.dart';
 import 'hub_found.dart';
+import 'says_once.dart';
 import 'taste_actions.dart';
 import 'taste_gate.dart';
 import 'taste_hero.dart';
@@ -48,8 +49,29 @@ class HubState extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final view = ref.watch(introductionProvider);
+    return SaysOnce(
+      news: switch (view) {
+        IntroductionMatched(:final conversationId) => conversationId,
+        IntroductionOpen(:final introduction)
+            when introduction.reply == null && !isStopped(member.membership) =>
+          introduction.id,
+        _ => null,
+      },
+      read: view,
+      // This page starts with loading, unless another one has the answer.
+      knownAtFirst: true,
+      builder: (context, spoken) => _build(context, ref, view, spoken),
+    );
+  }
+
+  Widget _build(
+    BuildContext context,
+    WidgetRef ref,
+    IntroductionView introduction,
+    bool spoken,
+  ) {
     final l10n = AppLocalizations.of(context);
-    final introduction = ref.watch(introductionProvider);
     final stopped = _stopped(context, l10n);
     // The way to a chat stays, whatever is switched off afterwards.
     if (introduction case IntroductionMatched(
@@ -62,6 +84,7 @@ class HubState extends ConsumerWidget {
           title: l10n.tasteBothYes(nickname),
           body: l10n.tasteBothYesBody,
           person: true,
+          spoken: spoken,
         ),
         _button(
           l10n.tasteOpenChat,
@@ -81,7 +104,7 @@ class HubState extends ConsumerWidget {
       final nickname = introduction.nickname;
       return _Blocks(step: 3, [
         switch (introduction.reply) {
-          null => HubFound(introduction),
+          null => HubFound(introduction, spoken: spoken),
           IntroductionReply.interested => TasteHero(
             icon: Icons.check_circle_rounded,
             title: l10n.tasteSaidYes(nickname),

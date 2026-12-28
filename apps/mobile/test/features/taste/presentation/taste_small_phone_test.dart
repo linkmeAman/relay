@@ -74,6 +74,36 @@ void main() {
     }
   });
 
+  testWidgets('first page, waiting: the way to more memes comes clear of the '
+      'bar', (tester) async {
+    for (final (size, textScale) in [
+      (const Size(320, 568), 1.3),
+      (const Size(360, 640), 1.0),
+      (const Size(360, 640), 2.0),
+    ]) {
+      final app = await show(
+        tester,
+        Size(size.width, size.height - _statusBar - _areas),
+        name: TasteRoutes.hubName,
+        textScale: textScale,
+        answered: 23,
+      );
+      expect(find.text('We are looking for somebody'), findsOneWidget);
+      final button = find.widgetWithText(RelayButton, 'Sort more memes');
+      await tester.scrollUntilVisible(button, 100);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      final page = tester.getRect(find.byType(ListView));
+      final rect = tester.getRect(button);
+      expect(rect.top, greaterThanOrEqualTo(page.top));
+      expect(rect.bottom, lessThanOrEqualTo(page.bottom));
+      await tester.tap(button.hitTestable());
+      await tester.pumpAndSettle();
+      expect(app.location, '/memes/cards');
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('first page, somebody found: all of the block is in sight', (
     tester,
   ) async {

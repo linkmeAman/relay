@@ -5,7 +5,7 @@ This specification belongs to ADR-066 and ADR-067; the ADRs win.
 These starting values may change by a reviewed pull request.
 
 - Limit each image to 300 KB and the encrypted cache to 40 MB; bound download time.
-- While the first page, the cards or the introduction of a member is in sight and the app is in front, the introduction is read again every 15 seconds. After failures in a row the wait doubles, up to 2 minutes. Nothing is read under another place of the bar, a chat, a sheet or a dialog, or while a reply or a report runs. A failure changes nothing on the page; a refusal has the access read again.
+- While the first page, the cards or the introduction of a member is in sight and the app is in front, the introduction is read again every 15 seconds. After failures in a row the wait doubles, up to 2 minutes. Nothing is read under another place of the bar, a chat, a sheet or a dialog, or while a reply or a report runs. A failure changes nothing on the page; a refusal has the access read again. An answer waits while a finger is on the page or the page slides. A screen reader says once that somebody was found.
 - Put the bar at the bottom edge at full width when text is above 130%, the window is lower than 640 dp, or it is narrower than 340 dp.
 
 ## Pages
