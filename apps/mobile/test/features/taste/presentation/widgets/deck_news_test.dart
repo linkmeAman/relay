@@ -3,7 +3,9 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
 import 'package:relay/features/taste/presentation/widgets/introduction_watch.dart';
+import 'package:relay/features/taste/presentation/widgets/swipe_deck.dart';
 
 import '../../../../support/taste_app.dart';
 
@@ -138,4 +140,96 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets(
+    'news arriving during a drag waits until gesture and animation end',
+    (tester) async {
+      await open(tester);
+      final button = find.widgetWithText(AnswerButton, 'I like it');
+      final beforeButton = tester.getRect(button);
+
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeDeck)),
+      );
+      await drag.moveBy(const Offset(250, 0));
+      await tester.pump();
+
+      area.introductionState = (
+        introduction: tasteIntroduction(),
+        reason: null,
+      );
+      await tester.pump(IntroductionWatch.every);
+      await tester.pump();
+      expect(find.text('We found somebody'), findsNothing);
+      expect(tester.getRect(button), beforeButton);
+
+      await drag.up();
+      await tester.pump();
+      expect(area.kept, hasLength(24), reason: 'the answer counts');
+      expect(
+        find.text('We found somebody'),
+        findsNothing,
+        reason: 'waits while the card flies',
+      );
+
+      await tester.pumpAndSettle();
+      expect(find.text('We found somebody'), findsOneWidget);
+
+      // Cancelled drag: waits until the card has returned to rest.
+      area.introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+      final cancel = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeDeck)),
+      );
+      await cancel.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await tester.pump(IntroductionWatch.every);
+      await tester.pump();
+      expect(find.text('We found somebody'), findsOneWidget);
+      await cancel.up();
+      await tester.pump();
+      expect(find.text('We found somebody'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('We found somebody'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'news arriving during a pressed answer button waits until finger is up '
+    'and card flies',
+    (tester) async {
+      await open(tester);
+      final card = find.byKey(const ValueKey('top-card'));
+      final button = find.widgetWithText(AnswerButton, 'I like it');
+      final beforeCard = tester.getRect(card);
+      final beforeButton = tester.getRect(button);
+
+      final press = await tester.startGesture(beforeButton.center);
+      await tester.pump();
+
+      area.introductionState = (
+        introduction: tasteIntroduction(),
+        reason: null,
+      );
+      await tester.pump(IntroductionWatch.every);
+      await tester.pump();
+      expect(find.text('We found somebody'), findsNothing);
+      expect(tester.getRect(card), beforeCard);
+      expect(tester.getRect(button), beforeButton);
+
+      await press.up();
+      await tester.pump();
+      expect(area.kept, hasLength(24), reason: 'the answer counts');
+      expect(
+        find.text('We found somebody'),
+        findsNothing,
+        reason: 'waits while the card flies',
+      );
+
+      await tester.pumpAndSettle();
+      expect(find.text('We found somebody'), findsOneWidget);
+    },
+  );
 }

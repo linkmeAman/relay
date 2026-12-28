@@ -8,10 +8,13 @@ import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import 'text_room.dart';
 
+enum _ButtonLayout { inline, iconAbove, stacked }
+
 /// The answers to a card. "Not for me" stays on the left and "I like it" on
 /// the right in every language when side by side, like the swipe, and both
-/// always have the same size (ADR-066). They stack when their words do not fit
-/// beside each other.
+/// always have the same size (ADR-066). With large text the icon stands above
+/// the words inside each button as long as each single word fits; they stack
+/// only when a word does not fit.
 class AnswerButtons extends StatelessWidget {
   const AnswerButtons({super.key, required this.onPass, required this.onLike});
 
@@ -29,32 +32,57 @@ class AnswerButtons extends StatelessWidget {
   static TextStyle? _style(BuildContext context) =>
       Theme.of(context).textTheme.titleMedium;
 
-  static bool _stacks(BuildContext context, double width) {
+  static _ButtonLayout _layoutFor(BuildContext context, double width) {
     final l10n = AppLocalizations.of(context);
-    final half = (math.min(width, _maxWidth) - RelaySpacing.sm) / 2 - _sides;
     final style = _style(context);
-    return !textFits(context, l10n.tasteNotForMe, style, half, lines: 1) ||
-        !textFits(context, l10n.tasteLike, style, half, lines: 1);
+    final rowWidth = math.min(width, _maxWidth);
+    final half = (rowWidth - RelaySpacing.sm) / 2;
+    final inlineText = math.max(0.0, half - _sides);
+    if (textFits(context, l10n.tasteNotForMe, style, inlineText, lines: 1) &&
+        textFits(context, l10n.tasteLike, style, inlineText, lines: 1)) {
+      return _ButtonLayout.inline;
+    }
+    final aboveText = math.max(0.0, half - _horizontalPadding * 2);
+    if (textFits(context, l10n.tasteNotForMe, style, aboveText, lines: 2) &&
+        textFits(context, l10n.tasteLike, style, aboveText, lines: 2)) {
+      return _ButtonLayout.iconAbove;
+    }
+    return _ButtonLayout.stacked;
   }
 
-  static double _buttonHeight(BuildContext context, double buttonWidth) {
+  static double _buttonHeight(
+    BuildContext context,
+    double rowWidth,
+    _ButtonLayout layout,
+  ) {
     final l10n = AppLocalizations.of(context);
     final style = _style(context);
-    final textWidth = math.max(0.0, buttonWidth - _sides);
+    final buttonWidth = layout == _ButtonLayout.stacked
+        ? rowWidth
+        : (rowWidth - RelaySpacing.sm) / 2;
+    final textWidth = math.max(
+      0.0,
+      buttonWidth -
+          (layout == _ButtonLayout.iconAbove ? _horizontalPadding * 2 : _sides),
+    );
     final label = math.max(
       textHeight(context, l10n.tasteNotForMe, style, textWidth),
       textHeight(context, l10n.tasteLike, style, textWidth),
     );
-    return math.max(RelaySize.buttonLarge, _verticalPadding * 2 + label);
+    final inner = layout == _ButtonLayout.iconAbove
+        ? RelaySize.iconDense + RelaySpacing.xs + label
+        : label;
+    return math.max(RelaySize.buttonLarge, _verticalPadding * 2 + inner);
   }
 
   /// The height that the two answers take at [width].
   static double heightAt(BuildContext context, double width) {
     final rowWidth = math.min(width, _maxWidth);
-    if (_stacks(context, width)) {
-      return _buttonHeight(context, rowWidth) * 2 + RelaySpacing.sm;
-    }
-    return _buttonHeight(context, (rowWidth - RelaySpacing.sm) / 2);
+    final layout = _layoutFor(context, rowWidth);
+    final button = _buttonHeight(context, rowWidth, layout);
+    return layout == _ButtonLayout.stacked
+        ? button * 2 + RelaySpacing.sm
+        : button;
   }
 
   @override
@@ -68,12 +96,12 @@ class AnswerButtons extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: _maxWidth),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final stacks = _stacks(context, constraints.maxWidth);
+            final layout = _layoutFor(context, constraints.maxWidth);
+            final iconAbove = layout == _ButtonLayout.iconAbove;
             final minHeight = _buttonHeight(
               context,
-              stacks
-                  ? constraints.maxWidth
-                  : (constraints.maxWidth - RelaySpacing.sm) / 2,
+              constraints.maxWidth,
+              layout,
             );
             final pass = AnswerButton(
               label: l10n.tasteNotForMe,
@@ -82,6 +110,7 @@ class AnswerButtons extends StatelessWidget {
               on: scheme.onSurface,
               line: scheme.outline,
               minHeight: minHeight,
+              iconAbove: iconAbove,
               onPressed: onPass,
             );
             final like = AnswerButton(
@@ -90,9 +119,10 @@ class AnswerButtons extends StatelessWidget {
               fill: liked.fill,
               on: liked.on,
               minHeight: minHeight,
+              iconAbove: iconAbove,
               onPressed: onLike,
             );
-            if (stacks) {
+            if (layout == _ButtonLayout.stacked) {
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -133,6 +163,7 @@ class AnswerButton extends StatefulWidget {
     required this.onPressed,
     this.line,
     this.minHeight = RelaySize.buttonLarge,
+    this.iconAbove = false,
   });
 
   final String label;
@@ -141,6 +172,7 @@ class AnswerButton extends StatefulWidget {
   final Color on;
   final Color? line;
   final double minHeight;
+  final bool iconAbove;
   final VoidCallback? onPressed;
 
   @override
@@ -188,25 +220,43 @@ class _AnswerButtonState extends State<AnswerButton> {
                       vertical: AnswerButtons._verticalPadding,
                     ),
                     child: Center(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            widget.icon,
-                            color: widget.on,
-                            size: RelaySize.iconDense,
-                          ),
-                          const SizedBox(width: RelaySpacing.sm),
-                          Flexible(
-                            child: Text(
-                              widget.label,
-                              textAlign: TextAlign.center,
-                              style: style,
+                      child: widget.iconAbove
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  widget.icon,
+                                  color: widget.on,
+                                  size: RelaySize.iconDense,
+                                ),
+                                const SizedBox(height: RelaySpacing.xs),
+                                Text(
+                                  widget.label,
+                                  textAlign: TextAlign.center,
+                                  style: style,
+                                ),
+                              ],
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  widget.icon,
+                                  color: widget.on,
+                                  size: RelaySize.iconDense,
+                                ),
+                                const SizedBox(width: RelaySpacing.sm),
+                                Flexible(
+                                  child: Text(
+                                    widget.label,
+                                    textAlign: TextAlign.center,
+                                    style: style,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
                     ),
                   ),
                 ),

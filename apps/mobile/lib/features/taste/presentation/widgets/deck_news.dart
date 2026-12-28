@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,10 +13,17 @@ import 'introduction_watch.dart';
 /// Says above the cards that somebody was found, or that both said yes, when
 /// that happens while they are open. What was known before is no news.
 class DeckNews extends ConsumerStatefulWidget {
-  const DeckNews(this.topBanner, {super.key});
+  const DeckNews(this.topBanner, {super.key, this.quiet = false, this.hold});
 
   /// The banner that every page of the app has there.
   final Widget? topBanner;
+
+  /// True while the after-20 page is open and shows the news itself.
+  final bool quiet;
+
+  /// True while a finger is on the page or a card flies, so the banner waits
+  /// to appear or go until both have ended.
+  final ValueListenable<bool>? hold;
 
   @override
   ConsumerState<DeckNews> createState() => _DeckNewsState();
@@ -25,47 +33,32 @@ class _DeckNewsState extends ConsumerState<DeckNews> {
   /// What the person knows; null until the first answer is there.
   ({String? news})? _known;
 
-  /// What the banner says. It changes only while the cards are at rest: the
-  /// page gets another height with it, which must not happen while the
-  /// introduction slides over the cards or away from them.
+  /// What the banner says.
   String? _message;
 
-  /// The introduction sliding over this page.
-  Animation<double>? _over;
-
-  /// Whether the introduction was opened and has not slid away completely.
-  bool _covered = false;
-
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final over = ModalRoute.of(context)?.secondaryAnimation;
-    if (over != _over) {
-      _over?.removeStatusListener(_slid);
-      _over = over?..addStatusListener(_slid);
-    }
-    if (!(ModalRoute.isCurrentOf(context) ?? true)) {
-      _covered = true;
-    } else if (_covered) {
-      _slid(_over?.status ?? AnimationStatus.dismissed);
-    }
+  void initState() {
+    super.initState();
+    widget.hold?.addListener(_onHold);
   }
 
-  void _slid(AnimationStatus status) {
-    if (status != AnimationStatus.dismissed) return;
-    // Not in the frame in which this page comes back.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_covered) return;
-      if (ModalRoute.isCurrentOf(context) ?? true) {
-        setState(() => _covered = false);
-      }
-    });
+  @override
+  void didUpdateWidget(DeckNews oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hold != widget.hold) {
+      oldWidget.hold?.removeListener(_onHold);
+      widget.hold?.addListener(_onHold);
+    }
   }
 
   @override
   void dispose() {
-    _over?.removeStatusListener(_slid);
+    widget.hold?.removeListener(_onHold);
     super.dispose();
+  }
+
+  void _onHold() {
+    if (mounted && !(widget.hold?.value ?? false)) setState(() {});
   }
 
   static String? _newsIn(IntroductionView view) => switch (view) {
@@ -80,10 +73,14 @@ class _DeckNewsState extends ConsumerState<DeckNews> {
     final l10n = AppLocalizations.of(context);
     final view = ref.watch(introductionProvider);
     final news = _newsIn(view);
-    if (_covered) {
+    final covered = !(ModalRoute.isCurrentOf(context) ?? true);
+    final held = widget.hold?.value ?? false;
+    if (covered || widget.quiet) {
       // Over the cards only the introduction opens, which tells it itself.
+      // On the after-20 page, that page shows the news itself.
       _known = (news: news);
-    } else if (view is! IntroductionLoading) {
+      _message = null;
+    } else if (!held && view is! IntroductionLoading) {
       _known ??= (news: news);
       _message = news == null || news == _known?.news
           ? null

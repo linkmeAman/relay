@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
+import 'package:relay/features/taste/presentation/widgets/deck_notes.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_chip.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
@@ -306,6 +307,7 @@ void main() {
       await tapText(tester, 'I like it');
       // An overflow would be an exception.
       expect(tester.takeException(), isNull);
+      await tester.pump(DeckAfterTwenty.wait);
       if (introductions) {
         expect(find.text('Done. Now we look for somebody'), findsOneWidget);
         expect(find.text('What happens next'), findsOneWidget);
@@ -334,10 +336,17 @@ void main() {
         brightness: brightness,
       );
       await tapText(tester, 'I like it');
+      await tester.pump(DeckAfterTwenty.wait);
       await tapText(tester, 'Sort more memes');
       expect(find.text('So me', skipOffstage: false), findsOneWidget);
       final top = find.byKey(const ValueKey('top-card'));
-      expect(tester.getSize(top).height, greaterThan(size == _low ? 100 : 150));
+      // On small/low phones at 200% text the card gives way so both answers stay visible.
+      expect(
+        tester.getSize(top).height,
+        greaterThan(
+          size == _low || (textScale == 2.0 && size.height <= 640) ? 100 : 150,
+        ),
+      );
       await tapText(tester, 'Not for me');
       expect(second.kept, hasLength(21));
       expect(tester.takeException(), isNull);
@@ -351,21 +360,47 @@ void main() {
         usePhone(tester, size);
         await TasteApp(FakeTasteRepository(tasteMember()))
             .pump(tester, name: TasteRoutes.deckName, textScale: textScale);
-        final [yes, no] = [
+        final [yesFinder, noFinder] = [
           for (final answer in ['I like it', 'Not for me'])
-            tester.getRect(find.widgetWithText(AnswerButton, answer)),
+            find.widgetWithText(AnswerButton, answer),
         ];
+        final yes = tester.getRect(yesFinder);
+        final no = tester.getRect(noFinder);
         expect(yes.size, no.size, reason: '$size textScale=$textScale');
         expect(yes.height, greaterThanOrEqualTo(56));
-        if (textScale == 1.0 && size.width >= 360) {
+        if (size.width >= 360) {
           expect(no.right, lessThanOrEqualTo(yes.left));
           expect(yes.top, no.top);
-        }
-        if (textScale == 2.0) {
-          expect(yes.bottom, lessThanOrEqualTo(no.top));
+          expect(yes.bottom, lessThanOrEqualTo(size.height));
+          expect(no.bottom, lessThanOrEqualTo(size.height));
+          if (textScale == 2.0) {
+            final icon = tester.getRect(
+              find.descendant(of: yesFinder, matching: find.byType(Icon)),
+            );
+            final label = tester.getRect(
+              find.descendant(of: yesFinder, matching: find.text('I like it')),
+            );
+            expect(icon.bottom, lessThanOrEqualTo(label.top));
+          }
         }
       }
     }
+
+    // When words do not fit beside each other they stack, still both visible
+    // together while the picture card gives way.
+    await tester.pumpWidget(const SizedBox());
+    usePhone(tester, const Size(300, 640));
+    await TasteApp(FakeTasteRepository(tasteMember()))
+        .pump(tester, name: TasteRoutes.deckName, textScale: 2.0);
+    final yes = tester.getRect(find.widgetWithText(AnswerButton, 'I like it'));
+    final no = tester.getRect(find.widgetWithText(AnswerButton, 'Not for me'));
+    expect(yes.size, no.size);
+    expect(yes.bottom, lessThanOrEqualTo(no.top));
+    expect(no.bottom, lessThanOrEqualTo(640));
+    expect(
+      tester.getSize(find.byKey(const ValueKey('top-card'))).height,
+      greaterThan(100),
+    );
   });
 
   testWidgets('a picture shows whole', (tester) async {

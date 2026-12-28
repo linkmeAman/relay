@@ -240,6 +240,43 @@ void main() {
     expect(find.byTooltip('Skip'), findsNothing);
   });
 
+  testWidgets('after 20 answers on 360x640, both buttons show without '
+      'scrolling and second is 48 dp high', (tester) async {
+    await show(
+      tester,
+      const Size(360, 640 - _statusBar),
+      name: TasteRoutes.deckName,
+      textScale: 1,
+      answered: 19,
+    );
+    await tapText(tester, 'I like it');
+    final back = tester.getRect(
+      find.widgetWithText(RelayButton, 'Back to Memes'),
+    );
+    final more = tester.getRect(
+      find.widgetWithText(RelayButton, 'Sort more memes'),
+    );
+    expect(more.height, 48);
+    final scrollable = tester.getRect(
+      find
+          .descendant(
+            of: find.byType(DeckAfterTwenty),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first,
+    );
+    expect(back.top, greaterThanOrEqualTo(scrollable.top));
+    expect(more.bottom, lessThanOrEqualTo(scrollable.bottom));
+    expect(
+      find.widgetWithText(RelayButton, 'Back to Memes').hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(RelayButton, 'Sort more memes').hitTestable(),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('after the last card every word shows at once', (tester) async {
     for (final skipped in [false, true]) {
       final app = await show(

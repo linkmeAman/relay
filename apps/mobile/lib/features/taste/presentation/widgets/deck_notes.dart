@@ -1,15 +1,19 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../application/introduction_controller.dart';
 import 'text_room.dart';
 
 /// The place in the deck, at the end of the app bar.
@@ -41,36 +45,147 @@ class DeckPosition extends StatelessWidget {
 }
 
 /// Shown in place of the cards once after reaching the needed number of
-/// answers: explains what happens next (or that introductions are off), and
-/// offers to return to Memes or keep sorting.
-class DeckAfterTwenty extends StatelessWidget {
+/// answers: explains only what is known, guards against accidental dismissal
+/// for [wait] and until the answering finger is up, and offers to return to
+/// Memes or keep sorting.
+class DeckAfterTwenty extends StatefulWidget {
   const DeckAfterTwenty({
     super.key,
     required this.introductions,
-    required this.foundOrMatched,
+    required this.introduction,
+    required this.unsaved,
     required this.spoken,
+    required this.fingerDown,
+    required this.onRetry,
     required this.onBack,
     required this.onSettings,
     required this.onSortMore,
+    required this.onOpenIntroduction,
+    required this.onOpenChat,
   });
 
+  /// Minimum time after appearing before the buttons react.
+  static const Duration wait = Duration(milliseconds: 700);
+
   final bool introductions;
-  final bool foundOrMatched;
+  final IntroductionView introduction;
+  final bool unsaved;
   final bool spoken;
+  final ValueListenable<bool> fingerDown;
+  final VoidCallback onRetry;
   final VoidCallback onBack;
   final VoidCallback onSettings;
   final VoidCallback onSortMore;
+  final VoidCallback onOpenIntroduction;
+  final ValueChanged<String> onOpenChat;
+
+  @override
+  State<DeckAfterTwenty> createState() => _DeckAfterTwentyState();
+}
+
+class _DeckAfterTwentyState extends State<DeckAfterTwenty> {
+  Timer? _timer;
+  bool _timeUp = false;
+
+  bool get _ready => _timeUp && !widget.fingerDown.value;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.fingerDown.addListener(_onPointer);
+    _timer = Timer(DeckAfterTwenty.wait, () {
+      if (mounted) setState(() => _timeUp = true);
+    });
+  }
+
+  @override
+  void didUpdateWidget(DeckAfterTwenty oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.fingerDown != widget.fingerDown) {
+      oldWidget.fingerDown.removeListener(_onPointer);
+      widget.fingerDown.addListener(_onPointer);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    widget.fingerDown.removeListener(_onPointer);
+    super.dispose();
+  }
+
+  void _onPointer() {
+    if (mounted) setState(() {});
+  }
+
+  Widget _bodyText(BuildContext context, String text) {
+    final theme = Theme.of(context);
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      style: theme.textTheme.bodyLarge?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final colors = RelaySemanticColors.of(context);
-    final looking = introductions && !foundOrMatched;
-    final heading = looking
-        ? l10n.tasteAfter20Title
-        : l10n.tasteAfter20DoneTitle;
+    final (heading, body, primaryLabel, primaryAction) = switch ((
+      widget.unsaved,
+      widget.introduction,
+    )) {
+      (true, _) => (
+        l10n.tasteAfter20DoneTitle,
+        RelayBanner(
+          message: l10n.tasteUnsaved,
+          kind: RelayBannerKind.warning,
+          actionLabel: l10n.tasteSendAgain,
+          onAction: widget.onRetry,
+        ),
+        widget.introductions ? l10n.tasteBackToMemes : l10n.tasteNextSettings,
+        widget.introductions ? widget.onBack : widget.onSettings,
+      ),
+      (false, IntroductionMatched(:final nickname, :final conversationId)) => (
+        l10n.tasteBothYes(nickname),
+        _bodyText(context, l10n.tasteBothYesBody),
+        l10n.tasteOpenChat,
+        () => widget.onOpenChat(conversationId),
+      ),
+      (false, _) when !widget.introductions => (
+        l10n.tasteAfter20DoneTitle,
+        _bodyText(context, l10n.tasteAfter20OffBody),
+        l10n.tasteNextSettings,
+        widget.onSettings,
+      ),
+      (false, IntroductionOpen(:final introduction))
+          when introduction.reply == null =>
+        (
+          l10n.tasteFoundTitle,
+          _bodyText(context, l10n.tasteProgressFull),
+          l10n.tasteMeet(introduction.nickname),
+          widget.onOpenIntroduction,
+        ),
+      (false, IntroductionNone() || IntroductionReported()) => (
+        l10n.tasteAfter20Title,
+        const _WhatHappensNext(),
+        l10n.tasteBackToMemes,
+        widget.onBack,
+      ),
+      (
+        false,
+        IntroductionLoading() || IntroductionFailed() || IntroductionOpen(),
+      ) =>
+        (
+          l10n.tasteAfter20DoneTitle,
+          _bodyText(context, l10n.tasteProgressFull),
+          l10n.tasteBackToMemes,
+          widget.onBack,
+        ),
+    };
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         child: ConstrainedBox(
@@ -83,7 +198,7 @@ class DeckAfterTwenty extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: RelaySpacing.lg,
-                  vertical: RelaySpacing.lg,
+                  vertical: RelaySpacing.md,
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -91,15 +206,15 @@ class DeckAfterTwenty extends StatelessWidget {
                   children: [
                     const SizedBox.shrink(),
                     Padding(
-                      padding: const EdgeInsets.only(bottom: RelaySpacing.xl),
+                      padding: const EdgeInsets.only(bottom: RelaySpacing.lg),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Center(
                             child: ExcludeSemantics(
                               child: Container(
-                                width: RelaySize.buttonLarge,
-                                height: RelaySize.buttonLarge,
+                                width: RelaySize.touch,
+                                height: RelaySize.touch,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
@@ -113,52 +228,55 @@ class DeckAfterTwenty extends StatelessWidget {
                               ),
                             ),
                           ),
-                          const SizedBox(height: RelaySpacing.lg),
+                          const SizedBox(height: RelaySpacing.md),
                           Semantics(
-                            header: true,
-                            liveRegion: spoken,
-                            child: Text(
-                              heading,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.headlineMedium,
+                            container: true,
+                            liveRegion: widget.spoken && !widget.unsaved,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Semantics(
+                                  header: true,
+                                  child: Text(
+                                    heading,
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.headlineMedium,
+                                  ),
+                                ),
+                                const SizedBox(height: RelaySpacing.lg),
+                                if (!widget.unsaved) body,
+                              ],
                             ),
                           ),
-                          const SizedBox(height: RelaySpacing.xl),
-                          if (looking)
-                            const _WhatHappensNext()
-                          else
-                            Text(
-                              introductions
-                                  ? l10n.tasteProgressFull
-                                  : l10n.tasteAfter20OffBody,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
+                          if (widget.unsaved) body,
                         ],
                       ),
                     ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: RelaySpacing.sm,
-                      children: [
-                        RelayButton(
-                          label: introductions
-                              ? l10n.tasteBackToMemes
-                              : l10n.tasteNextSettings,
-                          size: RelayButtonSize.large,
-                          expand: true,
-                          onPressed: introductions ? onBack : onSettings,
-                        ),
-                        RelayButton(
-                          label: l10n.tasteSortMore,
-                          size: RelayButtonSize.large,
-                          variant: RelayButtonVariant.outlined,
-                          expand: true,
-                          onPressed: onSortMore,
-                        ),
-                      ],
+                    AbsorbPointer(
+                      absorbing: !_ready,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: RelaySpacing.sm,
+                        children: [
+                          RelayButton(
+                            label: primaryLabel,
+                            size: RelayButtonSize.large,
+                            expand: true,
+                            onPressed: () {
+                              if (_ready) primaryAction();
+                            },
+                          ),
+                          RelayButton(
+                            label: l10n.tasteSortMore,
+                            size: RelayButtonSize.regular,
+                            variant: RelayButtonVariant.outlined,
+                            expand: true,
+                            onPressed: () {
+                              if (_ready) widget.onSortMore();
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -200,13 +318,14 @@ class _WhatHappensNext extends StatelessWidget {
         l10n.tasteAfter20StepThree,
       ),
     ];
-    final line = Padding(
-      // Half of RelaySize.settingsIconTile (34) minus half of 2dp thickness = 16 (lg).
-      padding: const EdgeInsetsDirectional.only(start: RelaySpacing.lg),
-      child: VerticalDivider(
-        width: 2,
-        thickness: 2,
-        color: scheme.outlineVariant,
+    Widget line() => SizedBox(
+      width: RelaySize.settingsIconTile,
+      child: Center(
+        child: VerticalDivider(
+          width: 2,
+          thickness: 2,
+          color: scheme.outlineVariant,
+        ),
       ),
     );
     return Material(
@@ -217,7 +336,10 @@ class _WhatHappensNext extends StatelessWidget {
         side: BorderSide(color: colors.cardBorder),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(RelaySpacing.lg),
+        padding: const EdgeInsets.symmetric(
+          horizontal: RelaySpacing.lg,
+          vertical: RelaySpacing.md,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -230,7 +352,11 @@ class _WhatHappensNext extends StatelessWidget {
             ),
             const SizedBox(height: RelaySpacing.md),
             for (var i = 0; i < steps.length; i++) ...[
-              if (i > 0) SizedBox(height: RelaySpacing.lg, child: line),
+              if (i > 0)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SizedBox(height: RelaySpacing.md, child: line()),
+                ),
               Stack(
                 children: [
                   Positioned.fill(
@@ -238,12 +364,13 @@ class _WhatHappensNext extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SizedBox(
-                          height: RelaySpacing.lg,
-                          child: i > 0 ? line : null,
+                          width: RelaySize.settingsIconTile,
+                          height: RelaySize.settingsIconTile / 2,
+                          child: i > 0 ? line() : null,
                         ),
                         Expanded(
                           child: i < steps.length - 1
-                              ? line
+                              ? line()
                               : const SizedBox.shrink(),
                         ),
                       ],

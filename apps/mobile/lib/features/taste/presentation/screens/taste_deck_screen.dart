@@ -68,8 +68,7 @@ class TasteDeckScreen extends ConsumerWidget {
             deck: deck,
             deckKey: member.membership.deckKey,
             membership: member.membership,
-            introductionId: member.introductionId,
-            topBanner: DeckNews(topBanner),
+            topBanner: topBanner,
           ),
         };
       },
@@ -83,14 +82,12 @@ class _DeckPage extends ConsumerStatefulWidget {
     required this.deck,
     required this.deckKey,
     required this.membership,
-    required this.introductionId,
     required this.topBanner,
   });
 
   final TasteDeck deck;
   final TasteDeckKey deckKey;
   final TasteMembership membership;
-  final String? introductionId;
   final Widget? topBanner;
 
   @override
@@ -101,14 +98,23 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   /// How many pictures load ahead of the one on top.
   static const int _ahead = 3;
 
-  /// The height that the card keeps: on a lower page everything scrolls.
+  /// The comfortable card height before Undo and Skip move to the app bar.
   static const double _cardHeight = 160;
+
+  /// The smallest height the card keeps when squeezed, so both answer buttons
+  /// stay visible together.
+  static const double _minCardHeight =
+      RelaySize.illustrationCompact + RelaySpacing.md;
 
   /// The same for a phone on its side, where the page is a single column.
   static const double _sidewaysHeight = 480;
 
   final GlobalKey<SwipeDeckState> _cards = GlobalKey();
   final ScrollController _scroll = ScrollController();
+  final Set<int> _pointers = {};
+  final ValueNotifier<bool> _fingerDown = ValueNotifier(false);
+  final ValueNotifier<bool> _flying = ValueNotifier(false);
+  final ValueNotifier<bool> _hold = ValueNotifier(false);
 
   /// How often this visit reached the answers that an introduction needs. The
   /// after-20 page shows only once per visit and is read out once.
@@ -124,8 +130,13 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   @override
   void dispose() {
     _scroll.dispose();
+    _fingerDown.dispose();
+    _flying.dispose();
+    _hold.dispose();
     super.dispose();
   }
+
+  void _syncHold() => _hold.value = _fingerDown.value || _flying.value;
 
   bool get _shortLandscape {
     final size = MediaQuery.sizeOf(context);
@@ -146,6 +157,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         after is TasteDeck &&
         after.answered >= neededAnswers;
     if (reached) {
+      _flying.value = false;
+      _syncHold();
       setState(() {
         _reached = 1;
         _after20 = true;
@@ -232,67 +245,87 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         deck.answered >= neededAnswers &&
         HubState.canFind(widget.membership, introduction);
     final note = deck.finished && canFind ? l10n.tasteLastCardNext : null;
-    final foundOrMatched =
-        introduction is IntroductionOpen ||
-        introduction is IntroductionMatched ||
-        (introduction is IntroductionLoading && widget.introductionId != null);
     final large = isLargeText(context);
     final above = large || _shortLandscape;
     final appBarIcons =
-        (unsaved ? 1 : 0) + (!_after20 && (above || _low) ? 2 : 0);
+        (!_after20 && unsaved ? 1 : 0) + (!_after20 && (above || _low) ? 2 : 0);
     final position = l10n.tastePositionShort(deck.position, deck.cards.length);
-    return RelayScaffold(
-      title: l10n.tasteDeckOpen,
-      topBanner: widget.topBanner,
-      scroll: false,
-      width: RelayContentWidth.list,
-      actions: [
-        if (unsaved)
-          RelayIconButton(
-            icon: Icons.sync_problem_rounded,
-            tooltip: l10n.tasteSendAgain,
-            onPressed: _retry,
-          ),
-        // A low, sideways or large-text page has no room for the quiet row.
-        if (!_after20 && (above || _low)) ...[
-          RelayIconButton(
-            icon: Icons.undo_rounded,
-            tooltip: l10n.tasteUndo,
-            onPressed: deck.canUndo ? _undo : null,
-          ),
-          RelayIconButton(
-            icon: Icons.arrow_forward_rounded,
-            tooltip: l10n.tasteSkip,
-            onPressed: _skip,
-          ),
-        ],
-        if (!_after20 &&
-            _hasRoomForPosition(
-              context,
-              l10n.tasteDeckOpen,
-              position,
-              iconActions: appBarIcons,
-            ))
-          DeckPosition(position),
-      ],
-      child: _after20
-          ? DeckAfterTwenty(
-              introductions: widget.membership.introductions,
-              foundOrMatched: foundOrMatched,
-              spoken: _reached == 1,
-              onBack: () => context.goNamed(TasteRoutes.hubName),
-              onSettings: () => context.pushNamed(TasteRoutes.settingsName),
-              onSortMore: () => setState(() => _after20 = false),
-            )
-          : LayoutBuilder(
-              builder: (context, constraints) => _page(
-                context,
-                constraints,
-                unsaved: unsaved,
-                ready: ready,
-                note: note,
-              ),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (event) {
+        _pointers.add(event.pointer);
+        _fingerDown.value = true;
+        _syncHold();
+      },
+      onPointerUp: (event) {
+        _pointers.remove(event.pointer);
+        _fingerDown.value = _pointers.isNotEmpty;
+        _syncHold();
+      },
+      onPointerCancel: (event) {
+        _pointers.remove(event.pointer);
+        _fingerDown.value = _pointers.isNotEmpty;
+        _syncHold();
+      },
+      child: RelayScaffold(
+        title: l10n.tasteDeckOpen,
+        topBanner: DeckNews(widget.topBanner, quiet: _after20, hold: _hold),
+        scroll: false,
+        width: RelayContentWidth.list,
+        actions: [
+          if (!_after20 && unsaved)
+            RelayIconButton(
+              icon: Icons.sync_problem_rounded,
+              tooltip: l10n.tasteSendAgain,
+              onPressed: _retry,
             ),
+          // A low, sideways or large-text page has no room for the quiet row.
+          if (!_after20 && (above || _low)) ...[
+            RelayIconButton(
+              icon: Icons.undo_rounded,
+              tooltip: l10n.tasteUndo,
+              onPressed: deck.canUndo ? _undo : null,
+            ),
+            RelayIconButton(
+              icon: Icons.arrow_forward_rounded,
+              tooltip: l10n.tasteSkip,
+              onPressed: _skip,
+            ),
+          ],
+          if (!_after20 &&
+              _hasRoomForPosition(
+                context,
+                l10n.tasteDeckOpen,
+                position,
+                iconActions: appBarIcons,
+              ))
+            DeckPosition(position),
+        ],
+        child: _after20
+            ? DeckAfterTwenty(
+                introductions: widget.membership.introductions,
+                introduction: introduction,
+                unsaved: unsaved,
+                spoken: _reached == 1,
+                fingerDown: _fingerDown,
+                onRetry: _retry,
+                onBack: () => context.goNamed(TasteRoutes.hubName),
+                onSettings: () => context.pushNamed(TasteRoutes.settingsName),
+                onSortMore: () => setState(() => _after20 = false),
+                onOpenIntroduction: () => openIntroduction(context, ref),
+                onOpenChat: (conversationId) =>
+                    openMatchedChat(context, conversationId),
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) => _page(
+                  context,
+                  constraints,
+                  unsaved: unsaved,
+                  ready: ready,
+                  note: note,
+                ),
+              ),
+      ),
     );
   }
 
@@ -306,7 +339,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     });
   }
 
-  /// The page scrolls as a whole when it is lower than it needs.
+  /// Always uses the scroll view so the tree shape stays constant across
+  /// height changes, filling the viewport when there is room.
   Widget _page(
     BuildContext context,
     BoxConstraints room, {
@@ -321,10 +355,17 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     final end = widget.deck.finished
         ? DeckEnd(note).heightAt(context, width)
         : 0.0;
-    final height = _heightAt(context, width, end: end);
+    final minHeight = _heightAt(context, width, end: end, card: _minCardHeight);
+    final preferredHeight = _heightAt(
+      context,
+      width,
+      end: end,
+      card: _cardHeight,
+    );
     final quiet = above ? 0.0 : RelaySize.buttonRegular;
-    final low = room.maxHeight < height + quiet;
+    final low = room.maxHeight < preferredHeight + quiet;
     _follow(low);
+    final scrolls = landscape || room.maxHeight < minHeight;
     final page = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: RelayLayout.formWidth),
@@ -334,7 +375,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: _parts(
               context,
-              scrolls: landscape || room.maxHeight < height,
+              scrolls: scrolls,
               quietRow: !above && !low,
               sidewaysCard: math.max(
                 end,
@@ -348,19 +389,16 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         ),
       ),
     );
-    if (landscape) {
-      return SingleChildScrollView(
-        controller: _scroll,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: _sidewaysHeight),
-          child: page,
-        ),
-      );
-    }
-    if (room.maxHeight >= height) return page;
     return SingleChildScrollView(
       controller: _scroll,
-      child: SizedBox(height: height, child: page),
+      child: landscape
+          ? ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(_sidewaysHeight, room.maxHeight),
+              ),
+              child: page,
+            )
+          : SizedBox(height: math.max(room.maxHeight, minHeight), child: page),
     );
   }
 
@@ -377,10 +415,15 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     onFinish: () => _cards.currentState?.finish(),
   );
 
-  /// What the words of [_parts], the buttons and a card need at [width],
+  /// What the words of [_parts], the buttons and [card] need at [width],
   /// without the quiet row for Undo and Skip. [end] is what the words after the
   /// last card take.
-  double _heightAt(BuildContext context, double width, {required double end}) =>
+  double _heightAt(
+    BuildContext context,
+    double width, {
+    required double end,
+    required double card,
+  }) =>
       _progress.heightAt(context, width) +
       DeckFeedback.heightAt(context, width) +
       // The gaps between the parts.
@@ -389,8 +432,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       RelaySpacing.lg +
       RelaySpacing.sm +
       (widget.deck.finished
-          ? _waysOn.heightAt(context, width) + math.max(end, _cardHeight / 2)
-          : AnswerButtons.heightAt(context, width) + _cardHeight);
+          ? _waysOn.heightAt(context, width) + math.max(end, card / 2)
+          : AnswerButtons.heightAt(context, width) + card);
 
   List<Widget> _parts(
     BuildContext context, {
@@ -414,6 +457,10 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       scrolls: scrolls,
       autoFinish: !_after20,
       lastNote: note,
+      onBusy: (busy) {
+        _flying.value = busy;
+        _syncHold();
+      },
       read: () => switch (ref.read(tasteDeckProvider(widget.deckKey))) {
         final TasteDeck deck => deck,
         _ => widget.deck,
