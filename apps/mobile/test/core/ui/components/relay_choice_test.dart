@@ -117,17 +117,31 @@ void main() {
     tester,
   ) async {
     usePhone(tester, size: const Size(360, 800));
-    Future<void> show(double keyboard) => tester.pumpWidget(
-      appHarness(
-        MediaQuery(
-          data: MediaQueryData(
-            viewPadding: const EdgeInsets.only(bottom: 20),
-            viewInsets: EdgeInsets.only(bottom: keyboard),
+    // Longer than the screen, and scrolled to its end.
+    Future<void> show(double keyboard) async {
+      await tester.pumpWidget(
+        appHarness(
+          MediaQuery(
+            data: MediaQueryData(
+              viewPadding: const EdgeInsets.only(bottom: 20),
+              viewInsets: EdgeInsets.only(bottom: keyboard),
+            ),
+            child: const RelaySheetBody(
+              title: 'Title',
+              child: Column(
+                children: [SizedBox(height: 1000), Text('Content')],
+              ),
+            ),
           ),
-          child: const RelaySheetBody(title: 'Title', child: Text('Content')),
         ),
-      ),
-    );
+      );
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+    }
+
     await show(0);
     var viewport = tester.getRect(find.byType(SingleChildScrollView));
     expect(viewport.bottom, 800 - 20);
