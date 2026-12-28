@@ -1583,8 +1583,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteYoursHelp => 'Your counts. Only you see them.';
 
   @override
-  String get tasteProgressDone =>
-      'You have enough answers. More make it easier to find somebody.';
+  String get tasteProgressDone => 'You have enough answers. Go on if you like.';
 
   @override
   String get tasteLastCardNext =>

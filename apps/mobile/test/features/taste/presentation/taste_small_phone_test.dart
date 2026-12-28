@@ -267,6 +267,7 @@ void main() {
     );
     expect(back.top, greaterThanOrEqualTo(scrollable.top));
     expect(more.bottom, lessThanOrEqualTo(scrollable.bottom));
+    await tester.pump(DeckAfterTwenty.wait);
     expect(
       find.widgetWithText(RelayButton, 'Back to Memes').hitTestable(),
       findsOneWidget,

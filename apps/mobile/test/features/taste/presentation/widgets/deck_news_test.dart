@@ -1,9 +1,19 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/motion/relay_motion.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/features/taste/application/taste_deck.dart';
+import 'package:relay/features/taste/application/taste_pictures.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
+import 'package:relay/features/taste/presentation/widgets/deck_notes.dart';
 import 'package:relay/features/taste/presentation/widgets/introduction_watch.dart';
 import 'package:relay/features/taste/presentation/widgets/swipe_deck.dart';
 
@@ -146,12 +156,14 @@ void main() {
     (tester) async {
       await open(tester);
       final button = find.widgetWithText(AnswerButton, 'I like it');
+      final beforeDeck = tester.getRect(find.byType(SwipeDeck));
       final beforeButton = tester.getRect(button);
 
       final drag = await tester.startGesture(
         tester.getCenter(find.byType(SwipeDeck)),
       );
-      await drag.moveBy(const Offset(250, 0));
+      await drag.moveBy(const Offset(24, 0));
+      await drag.moveBy(const Offset(226, 0));
       await tester.pump();
 
       area.introductionState = (
@@ -161,6 +173,7 @@ void main() {
       await tester.pump(IntroductionWatch.every);
       await tester.pump();
       expect(find.text('We found somebody'), findsNothing);
+      expect(tester.getRect(find.byType(SwipeDeck)), beforeDeck);
       expect(tester.getRect(button), beforeButton);
 
       await drag.up();
@@ -171,6 +184,8 @@ void main() {
         findsNothing,
         reason: 'waits while the card flies',
       );
+      expect(tester.getRect(find.byType(SwipeDeck)), beforeDeck);
+      expect(tester.getRect(button), beforeButton);
 
       await tester.pumpAndSettle();
       expect(find.text('We found somebody'), findsOneWidget);
@@ -183,6 +198,7 @@ void main() {
       final cancel = await tester.startGesture(
         tester.getCenter(find.byType(SwipeDeck)),
       );
+      await cancel.moveBy(const Offset(24, 0));
       await cancel.moveBy(const Offset(40, 0));
       await tester.pump();
       await tester.pump(IntroductionWatch.every);
@@ -201,9 +217,9 @@ void main() {
     'and card flies',
     (tester) async {
       await open(tester);
-      final card = find.byKey(const ValueKey('top-card'));
+      final deck = find.byType(SwipeDeck);
       final button = find.widgetWithText(AnswerButton, 'I like it');
-      final beforeCard = tester.getRect(card);
+      final beforeDeck = tester.getRect(deck);
       final beforeButton = tester.getRect(button);
 
       final press = await tester.startGesture(beforeButton.center);
@@ -216,7 +232,7 @@ void main() {
       await tester.pump(IntroductionWatch.every);
       await tester.pump();
       expect(find.text('We found somebody'), findsNothing);
-      expect(tester.getRect(card), beforeCard);
+      expect(tester.getRect(deck), beforeDeck);
       expect(tester.getRect(button), beforeButton);
 
       await press.up();
@@ -227,9 +243,228 @@ void main() {
         findsNothing,
         reason: 'waits while the card flies',
       );
+      expect(tester.getRect(deck), beforeDeck);
+      expect(tester.getRect(button), beforeButton);
 
       await tester.pumpAndSettle();
       expect(find.text('We found somebody'), findsOneWidget);
+    },
+  );
+
+  testWidgets('news arriving during card flight waits until flight ends', (
+    tester,
+  ) async {
+    await open(tester);
+    final deck = find.byType(SwipeDeck);
+    final button = find.widgetWithText(AnswerButton, 'I like it');
+    final beforeDeck = tester.getRect(deck);
+    final beforeButton = tester.getRect(button);
+
+    final gate = Completer<void>();
+    area.gates['introduction'] = gate;
+    await tester.pump(IntroductionWatch.every);
+    await tester.tap(button);
+    await tester.pump();
+
+    area.introductionState = (introduction: tasteIntroduction(), reason: null);
+    gate.complete();
+    area.gates.remove('introduction');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(area.kept, hasLength(24), reason: 'the answer counts');
+    expect(
+      find.text('We found somebody'),
+      findsNothing,
+      reason: 'waits while the card flies',
+    );
+    expect(tester.getRect(deck), beforeDeck);
+    expect(tester.getRect(button), beforeButton);
+
+    await tester.pumpAndSettle();
+    expect(find.text('We found somebody'), findsOneWidget);
+  });
+
+  testWidgets(
+    'banner arrives after 20th answer card flew while deck was replaced '
+    'and Sort more memes was tapped',
+    (tester) async {
+      area = FakeTasteRepository(tasteMember(), cards: 25)
+        ..answerCards(19)
+        ..introductionState = (
+          introduction: null,
+          reason: NoIntroduction.waiting,
+        );
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName);
+
+      await tester.tap(find.widgetWithText(AnswerButton, 'I like it'));
+      await tester.pump();
+      expect(find.byType(DeckAfterTwenty), findsOneWidget);
+      expect(find.byType(SwipeDeck), findsNothing);
+
+      await tester.pump(DeckAfterTwenty.wait);
+      await tapText(tester, 'Sort more memes');
+      expect(find.byType(SwipeDeck), findsOneWidget);
+
+      await turnsUp(tester, tasteIntroduction());
+      expect(find.text('We found somebody'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'SwipeDeck reports not busy after removal, leaving, undo, cancelled '
+    'drag, reduced motion, and card replacement',
+    (tester) async {
+      // Leaving the page while a card flies does not throw or touch disposed state.
+      await open(tester);
+      await tester.tap(find.widgetWithText(AnswerButton, 'I like it'));
+      await tester.pump();
+      await app.goAway(tester);
+      expect(tester.takeException(), isNull);
+
+      final repo = FakeTasteRepository(tasteMember(), cards: 5);
+      final deckKey = GlobalKey<SwipeDeckState>();
+      var deck = TasteDeck(cards: repo.cards, answers: const {});
+      var busy = false;
+      var show = true;
+      var reduced = false;
+      late StateSetter setHostState;
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...tasteOverrides(repo),
+            tastePictureCheckProvider.overrideWithValue((_) async {}),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.forLook(RelayLook.fresh),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                return MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(disableAnimations: reduced),
+                  child: Scaffold(
+                    body: Consumer(
+                      builder: (context, ref, _) {
+                        for (final card in deck.cards) {
+                          ref.watch(tastePictureProvider(card.picture));
+                        }
+                        if (!show) return const SizedBox.shrink();
+                        return SwipeDeck(
+                          key: deckKey,
+                          read: () => deck,
+                          onBusy: (value) => setHostState(() => busy = value),
+                          onAnswer: (answer) {
+                            final step = TasteCardAnswer(
+                              cardId: deck.current!.id,
+                              answer: answer,
+                            );
+                            deck = deck.copyWith(
+                              answers: {...deck.answers, step.cardId: step},
+                              last: () => step,
+                            );
+                          },
+                          onUndo: () {
+                            final last = deck.last;
+                            if (last == null) return null;
+                            deck = deck.copyWith(
+                              answers: {
+                                ...deck.answers,
+                                last.cardId: TasteCardAnswer(
+                                  cardId: last.cardId,
+                                  answer: TasteAnswer.none,
+                                ),
+                              },
+                              last: () => null,
+                            );
+                            return last.answer;
+                          },
+                          onFinished: () {},
+                          onShowSkipped: () {},
+                        );
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Removed while a card flies -> reports not busy without throwing.
+      deckKey.currentState!.answer(TasteAnswer.like);
+      await tester.pump();
+      expect(busy, isTrue);
+      setHostState(() => show = false);
+      await tester.pump();
+      expect(busy, isFalse);
+      expect(tester.takeException(), isNull);
+
+      // Re-mount for remaining transitions.
+      setHostState(() {
+        deck = TasteDeck(cards: repo.cards, answers: const {});
+        show = true;
+      });
+      await tester.pumpAndSettle();
+
+      // Undo while flying -> settles and reports not busy.
+      deckKey.currentState!.answer(TasteAnswer.like);
+      await tester.pump();
+      expect(busy, isTrue);
+      deckKey.currentState!.undo();
+      await tester.pumpAndSettle();
+      expect(busy, isFalse);
+
+      // Cancelled drag -> settles and reports not busy.
+      final cancel = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeDeck)),
+      );
+      await cancel.moveBy(const Offset(24, 0));
+      await cancel.moveBy(const Offset(40, 0));
+      await tester.pump();
+      expect(busy, isTrue);
+      await cancel.up();
+      await tester.pumpAndSettle();
+      expect(busy, isFalse);
+
+      // Reduced motion -> reports not busy after fade completes.
+      setHostState(() => reduced = true);
+      await tester.pump();
+      deckKey.currentState!.answer(TasteAnswer.like);
+      await tester.pump();
+      expect(busy, isTrue);
+      await tester.pumpAndSettle();
+      expect(busy, isFalse);
+
+      // Card replaced during its flight -> still reports not busy.
+      await tester.pump(RelayMotion.medium);
+      setHostState(() => reduced = false);
+      await tester.pump();
+      deckKey.currentState!.answer(TasteAnswer.like);
+      await tester.pump();
+      expect(busy, isTrue);
+      setHostState(() {
+        deck = TasteDeck(
+          cards: const [
+            TasteCard(
+              id: 'card-replacement',
+              position: 1,
+              description: 'Replacement',
+              picture: 'hash-1',
+            ),
+          ],
+          answers: const {},
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(busy, isFalse);
+      expect(tester.takeException(), isNull);
     },
   );
 }

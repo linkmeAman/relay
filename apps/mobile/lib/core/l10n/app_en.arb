@@ -2037,7 +2037,7 @@
   "@tasteYoursHelp": {
     "description": "Under the row that opens the own counts."
   },
-  "tasteProgressDone": "You have enough answers. More make it easier to find somebody.",
+  "tasteProgressDone": "You have enough answers. Go on if you like.",
   "@tasteProgressDone": {
     "description": "Above the full progress bar."
   },

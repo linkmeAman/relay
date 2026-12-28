@@ -163,6 +163,13 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     }
     _return.dispose();
     _dx.dispose();
+    if (_reportedBusy) {
+      _reportedBusy = false;
+      final onBusy = widget.onBusy;
+      if (onBusy != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => onBusy(false));
+      }
+    }
     super.dispose();
   }
 
@@ -333,7 +340,9 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     final flicked =
         speed > SwipeRules.flickSpeed && dx.abs() > SwipeRules.flickDistance;
     final thrownBack = speed < -SwipeRules.flickSpeed;
-    if (flicked || (dx.abs() >= _threshold && !thrownBack)) {
+    if (_deck.current != null &&
+        _ready &&
+        (flicked || (dx.abs() >= _threshold && !thrownBack))) {
       _answer(dx > 0 ? TasteAnswer.like : TasteAnswer.pass, RelayMotion.short);
     } else {
       _onCancel();

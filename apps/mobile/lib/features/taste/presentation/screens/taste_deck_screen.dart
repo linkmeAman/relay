@@ -126,9 +126,11 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   /// Whether the page is lower than it needs. Only the page knows its height,
   /// so the app bar follows one frame later.
   bool _low = false;
+  bool _disposed = false;
 
   @override
   void dispose() {
+    _disposed = true;
     _scroll.dispose();
     _fingerDown.dispose();
     _flying.dispose();
@@ -136,7 +138,10 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     super.dispose();
   }
 
-  void _syncHold() => _hold.value = _fingerDown.value || _flying.value;
+  void _syncHold() {
+    if (_disposed || !mounted) return;
+    _hold.value = _fingerDown.value || _flying.value;
+  }
 
   bool get _shortLandscape {
     final size = MediaQuery.sizeOf(context);
@@ -269,7 +274,11 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       },
       child: RelayScaffold(
         title: l10n.tasteDeckOpen,
-        topBanner: DeckNews(widget.topBanner, quiet: _after20, hold: _hold),
+        topBanner: DeckNews(
+          widget.topBanner,
+          quiet: _after20 && !unsaved,
+          hold: _hold,
+        ),
         scroll: false,
         width: RelayContentWidth.list,
         actions: [
@@ -458,6 +467,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       autoFinish: !_after20,
       lastNote: note,
       onBusy: (busy) {
+        if (_disposed || !mounted) return;
         _flying.value = busy;
         _syncHold();
       },

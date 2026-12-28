@@ -2745,7 +2745,7 @@ abstract class AppLocalizations {
   /// Above the full progress bar.
   ///
   /// In en, this message translates to:
-  /// **'You have enough answers. More make it easier to find somebody.'**
+  /// **'You have enough answers. Go on if you like.'**
   String get tasteProgressDone;
 
   /// After the last card, for somebody with enough answers.

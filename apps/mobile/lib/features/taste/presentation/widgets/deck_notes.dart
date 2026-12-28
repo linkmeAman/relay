@@ -229,23 +229,24 @@ class _DeckAfterTwentyState extends State<DeckAfterTwenty> {
                             ),
                           ),
                           const SizedBox(height: RelaySpacing.md),
-                          Semantics(
-                            container: true,
-                            liveRegion: widget.spoken && !widget.unsaved,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Semantics(
-                                  header: true,
-                                  child: Text(
-                                    heading,
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.headlineMedium,
+                          MergeSemantics(
+                            child: Semantics(
+                              liveRegion: widget.spoken && !widget.unsaved,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Semantics(
+                                    header: true,
+                                    child: Text(
+                                      heading,
+                                      textAlign: TextAlign.center,
+                                      style: theme.textTheme.headlineMedium,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: RelaySpacing.lg),
-                                if (!widget.unsaved) body,
-                              ],
+                                  const SizedBox(height: RelaySpacing.lg),
+                                  if (!widget.unsaved) body,
+                                ],
+                              ),
                             ),
                           ),
                           if (widget.unsaved) body,
@@ -343,12 +344,9 @@ class _WhatHappensNext extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Semantics(
-              header: true,
-              child: Text(
-                l10n.tasteAfter20NextTitle,
-                style: theme.textTheme.titleMedium,
-              ),
+            Text(
+              l10n.tasteAfter20NextTitle,
+              style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: RelaySpacing.md),
             for (var i = 0; i < steps.length; i++) ...[
