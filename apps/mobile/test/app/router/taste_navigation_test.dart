@@ -49,6 +49,7 @@ import 'package:relay/features/taste/presentation/screens/taste_profile_screen.d
 import 'package:relay/features/taste/presentation/screens/taste_settings_screen.dart';
 import 'package:relay/features/taste/presentation/screens/your_taste_screen.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/introduction_watch.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/chat_fakes.dart';
@@ -502,7 +503,7 @@ void main() {
       final app = _App(taste: true, area: FakeTasteRepository(tasteMember()));
       await app.pump(tester);
       await _tap(tester, 'Memes');
-      expect(find.text('You both said yes'), findsNothing);
+      expect(find.text('You and Mango both said yes'), findsNothing);
       app.area.introductionState = (
         introduction: tasteIntroduction(
           reply: IntroductionReply.interested,
@@ -512,7 +513,7 @@ void main() {
       );
       await _tap(tester, 'Chats');
       await _tap(tester, 'Memes');
-      expect(find.text('You both said yes'), findsOneWidget);
+      expect(find.text('You and Mango both said yes'), findsOneWidget);
       await _tap(tester, 'Open the chat');
       expect(find.byType(ConversationScreen), findsOneWidget);
       expect(
@@ -523,6 +524,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ChatsScreen), findsOneWidget);
       expect(app.location, AppRoutes.chats);
+    });
+
+    testWidgets('Memes looks for news only while it is the place in sight', (
+      tester,
+    ) async {
+      final app = _App(taste: true, area: FakeTasteRepository(tasteMember()));
+      await app.pump(tester);
+      await _tap(tester, 'Memes');
+      int reads() => app.area.called('introduction').length;
+      var before = reads();
+      await tester.pump(IntroductionWatch.every);
+      await tester.pumpAndSettle();
+      expect(reads(), before + 1);
+
+      await _tap(tester, 'Chats');
+      before = reads();
+      await tester.pump(const Duration(minutes: 5));
+      expect(reads(), before, reason: 'another place of the bar');
+
+      await _tap(tester, 'Memes');
+      app.router.push('/conversations/c-1').ignore();
+      await tester.pumpAndSettle();
+      before = reads();
+      await tester.pump(const Duration(minutes: 5));
+      expect(reads(), before, reason: 'a chat covers it');
     });
 
     testWidgets('a leave of the old account says nothing to the new one', (
@@ -849,7 +875,13 @@ void main() {
             );
 
             // A member's page scrolls behind the bar and clear of it.
-            app.area.current = tasteMember();
+            // Nobody was found yet: then "Your taste" is the last on it.
+            app.area
+              ..current = tasteMember()
+              ..introductionState = (
+                introduction: null,
+                reason: NoIntroduction.waiting,
+              );
             await _tap(tester, 'Memes');
             await tester.drag(
               find.byType(ListView).last,

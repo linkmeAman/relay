@@ -22,6 +22,7 @@ import '../taste_routes.dart';
 import '../widgets/answer_buttons.dart';
 import '../widgets/answer_progress.dart';
 import '../widgets/deck_feedback.dart';
+import '../widgets/deck_news.dart';
 import '../widgets/deck_notes.dart';
 import '../widgets/equal_buttons.dart';
 import '../widgets/hub_state.dart';
@@ -67,7 +68,7 @@ class TasteDeckScreen extends ConsumerWidget {
             deck: deck,
             deckKey: member.membership.deckKey,
             membership: member.membership,
-            topBanner: topBanner,
+            topBanner: DeckNews(topBanner),
           ),
         };
       },

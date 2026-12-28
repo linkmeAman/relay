@@ -11,6 +11,7 @@ import '../../application/taste_deck.dart';
 import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
 import 'cards_button.dart';
+import 'hub_found.dart';
 import 'taste_actions.dart';
 import 'taste_gate.dart';
 import 'taste_hero.dart';
@@ -31,12 +32,9 @@ class HubState extends ConsumerWidget {
   final TasteDeck? deck;
   final int answered;
 
-  /// Whether the next step is something else than sorting memes.
-  static bool hasOwnStep(TasteMember member, IntroductionView introduction) =>
-      member.membership.paused ||
-      !member.membership.introductions ||
-      introduction is IntroductionMatched ||
-      introduction is IntroductionOpen;
+  /// Whether nobody is introduced now, by this person's own choice.
+  static bool isStopped(TasteMembership membership) =>
+      membership.paused || !membership.introductions;
 
   /// Whether we look for somebody now or will do so once there are enough
   /// answers. Only then a page may say that somebody can turn up.
@@ -44,20 +42,8 @@ class HubState extends ConsumerWidget {
     TasteMembership membership,
     IntroductionView introduction,
   ) =>
-      !membership.paused &&
-      membership.introductions &&
+      !isStopped(membership) &&
       (introduction is IntroductionNone ||
-          introduction is IntroductionReported);
-
-  /// Whether the next step is sorting, so that the button here leads to it.
-  static bool leadsToCards(
-    TasteMember member,
-    IntroductionView introduction,
-    int answered,
-  ) =>
-      !hasOwnStep(member, introduction) &&
-      (answered < neededAnswers ||
-          introduction is IntroductionNone ||
           introduction is IntroductionReported);
 
   @override
@@ -73,8 +59,9 @@ class HubState extends ConsumerWidget {
       return _Blocks(step: stopped == null ? 3 : null, [
         TasteHero(
           icon: Icons.chat_bubble_rounded,
-          title: l10n.tasteMatchTitle,
-          body: l10n.tasteMatchBody(nickname),
+          title: l10n.tasteBothYes(nickname),
+          body: l10n.tasteBothYesBody,
+          person: true,
         ),
         _button(
           l10n.tasteOpenChat,
@@ -91,26 +78,30 @@ class HubState extends ConsumerWidget {
       ]);
     }
     if (introduction case IntroductionOpen(:final introduction)) {
-      final (icon, title, body) = switch (introduction.reply) {
-        null => (
-          Icons.waving_hand_rounded,
-          l10n.tasteNextMeetTitle,
-          l10n.tasteNextMeetBody,
-        ),
-        IntroductionReply.interested => (
-          Icons.check_circle_rounded,
-          l10n.tasteNextYesTitle,
-          l10n.tasteNextYesBody,
-        ),
-        IntroductionReply.notNow => (
-          Icons.schedule_rounded,
-          l10n.tasteNextNoTitle,
-          l10n.tasteNextNoBody,
-        ),
-      };
+      final nickname = introduction.nickname;
       return _Blocks(step: 3, [
-        TasteHero(icon: icon, title: title, body: body),
-        _button(l10n.tasteNextSee, () => openIntroduction(context, ref)),
+        switch (introduction.reply) {
+          null => HubFound(introduction),
+          IntroductionReply.interested => TasteHero(
+            icon: Icons.check_circle_rounded,
+            title: l10n.tasteSaidYes(nickname),
+            body: l10n.tasteSaidYesBody(nickname),
+            person: true,
+          ),
+          IntroductionReply.notNow => TasteHero(
+            icon: Icons.schedule_rounded,
+            title: l10n.tasteNextNoTitle,
+            body: l10n.tasteNextNoBody,
+            person: true,
+          ),
+        },
+        // Nothing has to be done after an answer, so this is no main button.
+        if (introduction.reply != null)
+          _button(
+            l10n.tasteSeeAgain(nickname),
+            () => openIntroduction(context, ref),
+            variant: RelayButtonVariant.outlined,
+          ),
       ]);
     }
     if (answered < neededAnswers) {
@@ -130,11 +121,10 @@ class HubState extends ConsumerWidget {
       ),
       IntroductionNone() || IntroductionReported() => _Blocks(step: 2, [
         TasteHero(
-          icon: Icons.hourglass_top_rounded,
+          icon: Icons.search_rounded,
           title: l10n.tasteNextWaitTitle,
           body: l10n.tasteNextWaitBody,
         ),
-        CardsButton(deck),
       ]),
       _ => const TasteLoadingView(),
     };
@@ -160,8 +150,13 @@ class HubState extends ConsumerWidget {
         )
       : null;
 
-  Widget _button(String label, VoidCallback onPressed) => RelayButton(
+  Widget _button(
+    String label,
+    VoidCallback onPressed, {
+    RelayButtonVariant variant = RelayButtonVariant.primary,
+  }) => RelayButton(
     label: label,
+    variant: variant,
     size: RelayButtonSize.large,
     expand: true,
     onPressed: onPressed,

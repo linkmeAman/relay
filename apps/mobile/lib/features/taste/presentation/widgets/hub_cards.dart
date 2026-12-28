@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
@@ -14,10 +15,12 @@ import '../../domain/taste_models.dart';
 import 'answer_progress.dart';
 import 'cards_button.dart';
 import 'hub_state.dart';
+import 'taste_marks.dart';
 import 'taste_picture.dart';
 
-/// The next meme, how many are left, and the way to the cards unless the main
-/// button of the page leads there already.
+/// The way to the cards, as loud as the state above it allows: the next meme
+/// while sorting is the step, a card with the reason while we look, and only a
+/// row once it is about somebody.
 class HubCards extends ConsumerWidget {
   const HubCards({
     super.key,
@@ -42,12 +45,18 @@ class HubCards extends ConsumerWidget {
     final theme = Theme.of(context);
     final deck = this.deck;
     final introduction = ref.watch(introductionProvider);
-    final ownStep = HubState.hasOwnStep(member, introduction);
-    final button = !HubState.leadsToCards(member, introduction, answered);
-    final enough = answered >= neededAnswers;
-    // Nothing is left to sort: the way to the cards would end at once.
-    final sorted = deck != null && deck.finished && deck.skipped.isEmpty;
-    if (deck == null && !button) return const SizedBox.shrink();
+    final stopped = HubState.isStopped(member.membership);
+    if (introduction is IntroductionMatched ||
+        (!stopped && introduction is IntroductionOpen)) {
+      return CardsRow(deck);
+    }
+    if (!stopped && answered >= neededAnswers) {
+      return HubState.canFind(member.membership, introduction)
+          ? _WhileYouWait(deck)
+          : CardsRow(deck);
+    }
+    // While sorting is the next step, the main button leads to it already.
+    if (deck == null && !stopped) return const SizedBox.shrink();
     return RelaySection(
       children: [
         Padding(
@@ -68,18 +77,78 @@ class HubCards extends ConsumerWidget {
                   style: theme.textTheme.titleLarge,
                 ),
                 const SizedBox(height: RelaySpacing.xs),
-                if (!ownStep && !enough)
-                  AnswerProgress(answered, member.membership)
-                else if (!ownStep && !sorted)
-                  Text(
-                    l10n.tasteMoreHelps,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                if (stopped)
+                  const SizedBox(height: RelaySpacing.md)
+                else
+                  AnswerProgress(answered, member.membership),
+              ],
+              if (stopped) CardsButton(deck, variant: RelayButtonVariant.tonal),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// What can be done while we look, and why. Nothing has to be: no main button.
+class _WhileYouWait extends StatelessWidget {
+  const _WhileYouWait(this.deck);
+
+  final TasteDeck? deck;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final text = theme.textTheme;
+    return RelaySection(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(RelaySpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const TasteTile.icon(Icons.style_rounded),
+                  const SizedBox(width: RelaySpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            l10n.tasteWhileYouWait,
+                            style: text.titleLarge,
+                          ),
+                        ),
+                        if (deck case final deck?)
+                          Text(
+                            l10n.tasteCardsLeft(deck.open.length),
+                            style: text.bodyMedium?.copyWith(color: muted),
+                          ),
+                      ],
                     ),
                   ),
-                if (button) const SizedBox(height: RelaySpacing.md),
+                ],
+              ),
+              const SizedBox(height: RelaySpacing.md),
+              // Not when nothing is left to sort.
+              if (!CardsButton.leadsToCounts(deck)) ...[
+                Text(
+                  l10n.tasteMoreHelps,
+                  style: text.bodyMedium?.copyWith(color: muted),
+                ),
+                const SizedBox(height: RelaySpacing.md),
               ],
-              if (button) CardsButton(deck, quiet: ownStep),
+              CardsButton(
+                deck,
+                variant: RelayButtonVariant.outlined,
+                more: true,
+              ),
             ],
           ),
         ),

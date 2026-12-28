@@ -51,8 +51,7 @@ void main() {
   testWidgets('first page: the main button, then the steps', (tester) async {
     for (final (answered, member, introduction, button) in [
       (12, tasteMember(), null, 'Swipe on cards'),
-      (23, tasteMember(), null, 'Swipe on cards'),
-      (23, tasteMember(), tasteIntroduction(), 'See the introduction'),
+      (23, tasteMember(), tasteIntroduction(), 'Meet Mango'),
       (23, tasteMember(paused: true), null, 'Open Memes settings'),
     ]) {
       await show(
@@ -75,6 +74,93 @@ void main() {
     }
   });
 
+  testWidgets('first page, somebody found: all of the block is in sight', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      const Size(360, 640 - _statusBar),
+      name: TasteRoutes.hubName,
+      textScale: 1,
+      answered: 23,
+      introduction: tasteIntroduction(),
+    );
+    expect(find.byType(CardTile), findsNWidgets(3));
+    expect(
+      tester.getRect(find.widgetWithText(RelayButton, 'Meet Mango')).bottom,
+      lessThan(640 - _statusBar - _areas),
+    );
+  });
+
+  testWidgets('first page: every state with large text and a long nickname', (
+    tester,
+  ) async {
+    for (final introduction in [
+      null,
+      for (final reply in [null, ...IntroductionReply.values])
+        TasteIntroduction(
+          id: 'i-1',
+          nickname: 'Somebody With A Longer Name 30',
+          shared: tasteCards(3),
+          closesAt: DateTime(2027, 1, 4, 18),
+          reply: reply,
+        ),
+    ]) {
+      for (final size in [const Size(320, 568), const Size(360, 640)]) {
+        await show(
+          tester,
+          size,
+          name: TasteRoutes.hubName,
+          textScale: 2,
+          answered: 23,
+          introduction: introduction,
+        );
+        await tester.scrollUntilVisible(find.text('Sort more memes'), 100);
+        expect(tester.takeException(), isNull);
+        await show(
+          tester,
+          size,
+          name: TasteRoutes.introductionName,
+          textScale: 2,
+          answered: 23,
+          introduction: introduction,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets('introduction: what an answer leads to needs no scrolling', (
+    tester,
+  ) async {
+    // Also with the bar of three buttons that some phones have at the bottom.
+    const threeButtons = 48.0;
+    for (final (reply, says) in [
+      (null, 'If you both say yes, a chat opens.'),
+      (IntroductionReply.interested, 'If Mango says yes too'),
+      (IntroductionReply.notNow, 'Saved: not now.'),
+    ]) {
+      await show(
+        tester,
+        const Size(360, 640 - _statusBar - threeButtons),
+        name: TasteRoutes.introductionName,
+        textScale: 1,
+        introduction: tasteIntroduction(reply: reply),
+      );
+      final words = tester.getRect(find.textContaining(says));
+      final memes = tester.getRect(find.byType(CardTile).first);
+      final answers = tester.getRect(
+        find.widgetWithText(RelayButton, 'Interested'),
+      );
+      expect(words.top, greaterThan(memes.bottom));
+      expect(words.bottom, lessThan(answers.top), reason: says);
+      expect(
+        find.text('You can change your answer until it closes.').hitTestable(),
+        findsOneWidget,
+      );
+    }
+  });
+
   testWidgets('introduction: the shared memes show above the answers', (
     tester,
   ) async {
@@ -85,21 +171,11 @@ void main() {
       textScale: 1.3,
       introduction: tasteIntroduction(),
     );
-    expect(find.byType(TasteJourney), findsNothing);
     final answers = find.widgetWithText(RelayButton, 'Interested');
     expect(
       tester.getRect(find.byType(CardTile).first).bottom + _statusBar,
       lessThan(tester.getRect(answers).top),
     );
-    // The steps stay where they stand beside each other.
-    await show(
-      tester,
-      const Size(360, 640),
-      name: TasteRoutes.introductionName,
-      textScale: 1,
-      introduction: tasteIntroduction(),
-    );
-    expect(find.byType(TasteJourney), findsOneWidget);
   });
 
   testWidgets('cards: undo needs no scrolling', (tester) async {

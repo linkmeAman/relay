@@ -1812,14 +1812,6 @@
   "@tasteNotNow": {
     "description": "Answer to an introduction."
   },
-  "tasteOnlyIfBoth": "They only find out if you both say yes.",
-  "@tasteOnlyIfBoth": {
-    "description": "Under an introduction; never hints at what the other person did (ADR-065)."
-  },
-  "tasteInterestedDone": "Saved: interested. You can change it until this closes.",
-  "@tasteInterestedDone": {
-    "description": "The own answer to an introduction."
-  },
   "tasteNotNowDone": "Saved: not now. You can change it until this closes.",
   "@tasteNotNowDone": {
     "description": "The own answer to an introduction."
@@ -2008,12 +2000,7 @@
     }
   },
   "tasteNextWaitTitle": "We are looking for somebody",
-  "tasteNextWaitBody": "When we find somebody who laughs at the same things, you see them here. It can take a while, and we can't promise it.",
-  "tasteNextMeetTitle": "Meet somebody",
-  "tasteNextMeetBody": "Look at what you both like, then say whether you are interested.",
-  "tasteNextSee": "See the introduction",
-  "tasteNextYesTitle": "You said: interested",
-  "tasteNextYesBody": "If they say yes too, a chat opens. You only hear about it if you both say yes.",
+  "tasteNextWaitBody": "You don't have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can't promise it.",
   "tasteNextNoTitle": "You said: not now",
   "tasteNextNoBody": "You can change your answer until this introduction closes.",
   "tasteMilestone": "{needed} answers done. We can now look for somebody. Go on, or go back to Memes.",
@@ -2080,10 +2067,6 @@
   "@tasteYoursHelp": {
     "description": "Under the row that opens the own counts."
   },
-  "tasteIntroductionHelp": "When we find somebody, you see them here.",
-  "@tasteIntroductionHelp": {
-    "description": "Under the row that opens the introduction."
-  },
   "tasteProgressHint": "Answers until we can look for somebody",
   "@tasteProgressHint": {
     "description": "Under the progress bar, which has the numbers beside it."
@@ -2095,14 +2078,6 @@
   "tasteLastCardNext": "When we find somebody, you see them in Memes.",
   "@tasteLastCardNext": {
     "description": "After the last card, for somebody with enough answers."
-  },
-  "tasteInterestedMeans": "If they say yes too, a chat opens.",
-  "@tasteInterestedMeans": {
-    "description": "Under the button \"Interested\"."
-  },
-  "tasteNotNowMeans": "You can change it until this closes.",
-  "@tasteNotNowMeans": {
-    "description": "Under the button \"Not now\"."
   },
   "tasteReportReason": "Reason: {reason}",
   "@tasteReportReason": {
@@ -2158,6 +2133,106 @@
   "tasteEnlarge": "Show it larger",
   "@tasteEnlarge": {
     "description": "What a tap on a small picture does, for a screen reader."
+  },
+  "tasteFoundNew": "New",
+  "@tasteFoundNew": {
+    "description": "Small mark on the block about somebody who was just found."
+  },
+  "tasteFoundTitle": "We found somebody",
+  "@tasteFoundTitle": {
+    "description": "Memes: somebody was found and waits for an answer."
+  },
+  "tasteFoundBoth": "You both like these:",
+  "@tasteFoundBoth": {
+    "description": "Above up to three small memes that both people like."
+  },
+  "tasteMeet": "Meet {nickname}",
+  "@tasteMeet": {
+    "description": "Button that opens the introduction.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteSortMore": "Sort more memes",
+  "@tasteSortMore": {
+    "description": "Leads to the cards for somebody with enough answers."
+  },
+  "tasteWhileYouWait": "While you wait",
+  "@tasteWhileYouWait": {
+    "description": "Title of the card with the way to more memes."
+  },
+  "tasteSaidYes": "You said yes to {nickname}",
+  "@tasteSaidYes": {
+    "description": "First page of Memes after the own yes. It must not hint at the other answer.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteSaidYesBody": "If {nickname} says yes too, a chat opens here. They only find out if you both say yes.",
+  "@tasteSaidYesBody": {
+    "description": "Below tasteSaidYes.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteSeeAgain": "See {nickname} again",
+  "@tasteSeeAgain": {
+    "description": "Button that opens an introduction that was answered.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteBothYes": "You and {nickname} both said yes",
+  "@tasteBothYes": {
+    "description": "A match.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteBothYesBody": "Say hello. In the chat you see each other's username.",
+  "@tasteBothYesBody": {
+    "description": "Below tasteBothYes."
+  },
+  "tasteSee": "See",
+  "@tasteSee": {
+    "description": "Button of the banner above the cards that tells about somebody."
+  },
+  "tasteIntroBefore": "If you both say yes, a chat opens. They only find out if you both say yes.",
+  "@tasteIntroBefore": {
+    "description": "Introduction before the answer."
+  },
+  "tasteIntroYesTitle": "You said yes",
+  "@tasteIntroYesTitle": {
+    "description": "Introduction after the own yes. It must not hint at the other answer."
+  },
+  "tasteIntroYesBody": "If {nickname} says yes too, a chat opens.",
+  "@tasteIntroYesBody": {
+    "description": "Below tasteIntroYesTitle.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Mango"
+      }
+    }
+  },
+  "tasteIntroChange": "You can change your answer until it closes.",
+  "@tasteIntroChange": {
+    "description": "Under the two answers of an introduction."
   },
   "lookTitle": "Look",
   "@lookTitle": {

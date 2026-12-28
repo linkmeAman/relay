@@ -87,7 +87,7 @@ void main() {
     ]) {
       await show(member, name);
     }
-    // After an answer the introduction has a banner and a chosen button.
+    // After an answer the introduction has other words and a chosen button.
     await show(member, TasteRoutes.introductionName);
     await tapText(tester, 'Interested');
     await tapText(tester, 'Report this person');
@@ -174,6 +174,46 @@ void main() {
             : 'Open the chat',
       );
       expect(tester.takeException(), isNull, reason: name);
+    }
+  });
+
+  _everywhere('looking for somebody, found and answered', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    for (final introduction in [
+      null,
+      tasteIntroduction(),
+      tasteIntroduction(reply: IntroductionReply.interested),
+      tasteIntroduction(reply: IntroductionReply.notNow),
+    ]) {
+      for (final name in [TasteRoutes.hubName, TasteRoutes.introductionName]) {
+        await tester.pumpWidget(const SizedBox());
+        final area = FakeTasteRepository(tasteMember(), cards: 40)
+          ..answerCards(23)
+          ..introductionState = (
+            introduction: introduction,
+            reason: introduction == null ? NoIntroduction.waiting : null,
+          );
+        final app = TasteApp(area);
+        await app.pump(
+          tester,
+          name: name,
+          textScale: textScale,
+          brightness: brightness,
+        );
+        expect(tester.takeException(), isNull, reason: name);
+        if (name == TasteRoutes.hubName) {
+          await tapText(tester, 'Sort more memes');
+          expect(app.location, '/memes/cards');
+        } else if (introduction != null) {
+          await tapText(tester, 'Interested');
+          expect(find.text('You said yes'), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull, reason: name);
+      }
     }
   });
 

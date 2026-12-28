@@ -12,15 +12,20 @@ class TasteHero extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.body,
+    this.person = false,
   });
 
   final IconData icon;
   final String title;
   final String body;
 
+  /// Whether it is about somebody: such a block has the colour for people.
+  final bool person;
+
   @override
   Widget build(BuildContext context) {
-    final colors = RelaySemanticColors.of(context).areaMemes;
+    final semantic = RelaySemanticColors.of(context);
+    final colors = person ? semantic.areaYou : semantic.areaMemes;
     final text = Theme.of(context).textTheme;
     // Large words need the whole width, or they break in the middle, and leave
     // no room for the button below unless they are a step smaller.
@@ -36,6 +41,8 @@ class TasteHero extends StatelessWidget {
               Expanded(
                 child: Semantics(
                   header: true,
+                  // It can change by itself while the page is open.
+                  liveRegion: true,
                   child: Text(
                     title,
                     style: (large ? text.titleLarge : text.headlineSmall)

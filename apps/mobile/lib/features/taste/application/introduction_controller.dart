@@ -98,11 +98,24 @@ class IntroductionController extends Notifier<IntroductionView> {
     unawaited(_load(quiet: true));
   }
 
-  Future<void> _load({bool quiet = false}) async {
+  /// Reads again for a page that asks by itself every now and then. What is
+  /// shown stays when that fails, or when [wanted] says no by the time the
+  /// answer is there. Only a refusal has the access read again, as anywhere
+  /// else. Returns false for a failure, so that the page can wait longer.
+  Future<bool> look({required bool Function() wanted}) async {
+    if (state case IntroductionLoading() || IntroductionOpen(busy: true)) {
+      return true;
+    }
+    return _load(quiet: true, wanted: wanted);
+  }
+
+  /// Returns false when the read failed.
+  Future<bool> _load({bool quiet = false, bool Function()? wanted}) async {
     final request = ++_request;
+    bool dropped() => request != _request || !(wanted?.call() ?? true);
     try {
       final answer = await ref.read(tasteRepositoryProvider).introduction();
-      if (request != _request) return;
+      if (dropped()) return true;
       _known(answer.introduction?.id);
       state = switch (answer) {
         (
@@ -118,13 +131,16 @@ class IntroductionController extends Notifier<IntroductionView> {
           reason ?? NoIntroduction.unknown,
         ),
       };
+      return true;
     } on Object catch (error) {
-      if (quiet || request != _request) return;
+      if (dropped()) return false;
       final failure = tasteFailure(error);
-      state = IntroductionFailed(failure);
-      if (tasteIsOutdated(failure)) {
+      if (!quiet) state = IntroductionFailed(failure);
+      // A quiet read that followed the access asks for it no second time.
+      if ((!quiet || wanted != null) && tasteIsOutdated(failure)) {
         unawaited(ref.read(tasteAccessProvider.notifier).refresh());
       }
+      return false;
     }
   }
 

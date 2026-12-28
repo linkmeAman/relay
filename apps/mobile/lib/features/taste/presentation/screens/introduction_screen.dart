@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
-import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
@@ -12,7 +11,6 @@ import '../../../../core/ui/components/relay_report_sent_page.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
-import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/introduction_controller.dart';
 import '../../application/taste_deck.dart';
@@ -21,12 +19,14 @@ import '../../domain/taste_models.dart';
 import '../taste_routes.dart';
 import '../widgets/cards_button.dart';
 import '../widgets/equal_buttons.dart';
+import '../widgets/hub_found.dart';
+import '../widgets/introduction_watch.dart';
 import '../widgets/person_hero.dart';
 import '../widgets/report_sheet.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
 import '../widgets/taste_journey.dart';
-import '../widgets/taste_picture.dart';
+import '../widgets/taste_marks.dart';
 
 /// The one open introduction, or why there is none. Nothing here depends on
 /// what the other person did, until both said yes (ADR-065).
@@ -47,7 +47,8 @@ class IntroductionScreen extends ConsumerWidget {
           topBanner: topBanner,
           child: child,
         );
-        return switch (ref.watch(introductionProvider)) {
+        final view = ref.watch(introductionProvider);
+        final page = switch (view) {
           IntroductionLoading() => message(const TasteLoadingView()),
           IntroductionFailed(:final failure) => message(
             TasteErrorView(
@@ -88,6 +89,10 @@ class IntroductionScreen extends ConsumerWidget {
             topBanner: topBanner,
           ),
         };
+        // What to do in danger stays until the person leaves the page.
+        return view is IntroductionReported
+            ? page
+            : IntroductionWatch(child: page);
       },
     );
   }
@@ -116,15 +121,8 @@ class _Open extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     // Large words would hide one of the buttons, so they stand in the page.
     final large = TasteJourney.stacks(context);
-    ButtonSpec button(
-      IntroductionReply reply,
-      String label,
-      String means,
-      IconData icon,
-    ) => (
+    ButtonSpec button(IntroductionReply reply, String label) => (
       label: label,
-      explanation: large ? null : means,
-      icon: icon,
       chosen: introduction.reply == reply,
       onPressed: busy ? null : () => _reply(context, ref, reply),
     );
@@ -136,8 +134,14 @@ class _Open extends ConsumerWidget {
                 .read(introductionProvider.notifier)
                 .report(introduction.id, reason),
           );
+    final change = Text(
+      l10n.tasteIntroChange,
+      textAlign: large ? TextAlign.start : TextAlign.center,
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    );
     return RelayScaffold(
-      title: l10n.tasteIntroduction,
+      title: introduction.nickname,
       topBanner: topBanner,
       actions: [
         // The row that explains it can be below the edge of a small phone.
@@ -147,57 +151,35 @@ class _Open extends ConsumerWidget {
           onPressed: report,
         ),
       ],
-      bottomBar: EqualButtons(
-        no: button(
-          IntroductionReply.notNow,
-          l10n.tasteNotNow,
-          l10n.tasteNotNowMeans,
-          Icons.schedule_rounded,
-        ),
-        yes: button(
-          IntroductionReply.interested,
-          l10n.tasteInterested,
-          l10n.tasteInterestedMeans,
-          Icons.waving_hand_rounded,
-        ),
+      bottomBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          EqualButtons(
+            no: button(IntroductionReply.notNow, l10n.tasteNotNow),
+            yes: button(IntroductionReply.interested, l10n.tasteInterested),
+          ),
+          if (!large) ...[const SizedBox(height: RelaySpacing.sm), change],
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Stacked steps would push the shared memes behind the answers.
-          if (!large) ...[
-            const TasteJourney(3),
-            const SizedBox(height: RelaySpacing.lg),
-          ],
           PersonHero(introduction),
           if (introduction.shared.isNotEmpty) ...[
             const SizedBox(height: RelaySpacing.lg),
             _Shared(introduction.shared),
           ],
-          const SizedBox(height: RelaySpacing.lg),
+          const SizedBox(height: RelaySpacing.md),
+          _WhatHappens(introduction),
           if (large) ...[
+            const SizedBox(height: RelaySpacing.md),
+            change,
+            const SizedBox(height: RelaySpacing.md),
             OpenUntil(
               introduction,
               color: Theme.of(context).colorScheme.onSurface,
             ),
-            const SizedBox(height: RelaySpacing.md),
-          ],
-          if (introduction.reply case final reply?) ...[
-            RelayBanner(
-              message: switch (reply) {
-                IntroductionReply.interested => l10n.tasteInterestedDone,
-                IntroductionReply.notNow => l10n.tasteNotNowDone,
-              },
-              kind: RelayBannerKind.success,
-            ),
-            const SizedBox(height: RelaySpacing.md),
-          ],
-          const _OnlyIfBoth(),
-          if (large) ...[
-            const SizedBox(height: RelaySpacing.lg),
-            _Means(l10n.tasteInterested, l10n.tasteInterestedMeans),
-            const SizedBox(height: RelaySpacing.sm),
-            _Means(l10n.tasteNotNow, l10n.tasteNotNowMeans),
           ],
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
@@ -236,57 +218,58 @@ class _Shared extends StatelessWidget {
         ),
       ),
       const SizedBox(height: RelaySpacing.sm),
-      Row(
-        children: [
-          for (final (i, card) in cards.take(3).indexed) ...[
-            if (i > 0) const SizedBox(width: RelaySpacing.sm),
-            Expanded(child: CardTile(card)),
-          ],
-        ],
-      ),
+      SharedMemes(cards),
     ],
   );
 }
 
-/// The promise that keeps an answer without risk.
-class _OnlyIfBoth extends StatelessWidget {
-  const _OnlyIfBoth();
+/// What an answer leads to: before it, and after the one that was given. It
+/// knows only the own answer (ADR-065).
+class _WhatHappens extends StatelessWidget {
+  const _WhatHappens(this.introduction);
+
+  final TasteIntroduction introduction;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colour = theme.colorScheme.onSurfaceVariant;
-    return Row(
-      children: [
-        Icon(Icons.lock_rounded, size: RelaySize.iconDense, color: colour),
-        const SizedBox(width: RelaySpacing.sm),
-        Expanded(
-          child: Text(
-            AppLocalizations.of(context).tasteOnlyIfBoth,
-            style: theme.textTheme.bodyMedium?.copyWith(color: colour),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// What an answer leads to, where the button has no room for it.
-class _Means extends StatelessWidget {
-  const _Means(this.answer, this.means);
-
-  final String answer;
-  final String means;
-
-  @override
-  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
-    return MergeSemantics(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    final (icon, title, body) = switch (introduction.reply) {
+      null => (Icons.lock_rounded, null, l10n.tasteIntroBefore),
+      IntroductionReply.interested => (
+        Icons.check_circle_rounded,
+        l10n.tasteIntroYesTitle,
+        l10n.tasteIntroYesBody(introduction.nickname),
+      ),
+      IntroductionReply.notNow => (
+        Icons.schedule_rounded,
+        null,
+        l10n.tasteNotNowDone,
+      ),
+    };
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: RelaySection(
         children: [
-          Text(answer, style: text.titleSmall),
-          Text(means, style: text.bodyMedium),
+          Padding(
+            padding: const EdgeInsets.all(RelaySpacing.md),
+            child: Row(
+              children: [
+                TasteTile.icon(icon),
+                const SizedBox(width: RelaySpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (title != null) Text(title, style: text.titleMedium),
+                      Text(body, style: text.bodyMedium),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

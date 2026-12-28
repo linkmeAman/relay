@@ -19,9 +19,32 @@ class PersonHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = RelaySemanticColors.of(context).areaMemes;
+    final colors = RelaySemanticColors.of(context).areaYou;
+    return RelayHero(
+      colors: colors,
+      child: PersonName(
+        introduction.nickname,
+        color: colors.on,
+        // Large words have it in the page: the shared memes come first.
+        below: TasteJourney.stacks(context)
+            ? null
+            : OpenUntil(introduction, color: colors.on),
+      ),
+    );
+  }
+}
+
+/// The nickname with its initials, on a block of the colour for people.
+class PersonName extends StatelessWidget {
+  const PersonName(this.nickname, {super.key, required this.color, this.below});
+
+  final String nickname;
+  final Color color;
+  final Widget? below;
+
+  @override
+  Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final nickname = introduction.nickname;
     // A name in another script has no Latin initials: then a plain figure.
     final initials = RelayAvatar.initialsOf(nickname) != '?';
     // An avatar may have the colour of the block, so it stands on its own.
@@ -46,35 +69,37 @@ class PersonHero extends StatelessWidget {
       child: Text(
         nickname,
         style: (large ? text.headlineSmall : text.headlineMedium)?.copyWith(
-          color: colors.on,
+          color: color,
         ),
       ),
     );
-    return RelayHero(
-      colors: colors,
-      child: Column(
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        name,
+        if (below case final below?) ...[
+          const SizedBox(height: RelaySpacing.xs),
+          below,
+        ],
+      ],
+    );
+    // A large name needs the whole width.
+    if (large) {
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // A large name needs the whole width.
-          if (large) ...[
-            Align(alignment: AlignmentDirectional.centerStart, child: avatar),
-            const SizedBox(height: RelaySpacing.sm),
-            name,
-          ] else
-            Row(
-              children: [
-                avatar,
-                const SizedBox(width: RelaySpacing.lg),
-                Expanded(child: name),
-              ],
-            ),
-          // Large words have it in the page: the shared memes come first.
-          if (!TasteJourney.stacks(context)) ...[
-            const SizedBox(height: RelaySpacing.lg),
-            OpenUntil(introduction, color: colors.on),
-          ],
+          Align(alignment: AlignmentDirectional.centerStart, child: avatar),
+          const SizedBox(height: RelaySpacing.sm),
+          words,
         ],
-      ),
+      );
+    }
+    return Row(
+      children: [
+        avatar,
+        const SizedBox(width: RelaySpacing.lg),
+        Expanded(child: words),
+      ],
     );
   }
 }

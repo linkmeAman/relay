@@ -14,7 +14,9 @@ import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/features/taste/application/taste_access_controller.dart';
 import 'package:relay/features/taste/application/taste_pictures.dart';
+import 'package:relay/features/taste/data/taste_repository.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
+import 'package:relay/features/taste/presentation/widgets/introduction_watch.dart';
 
 import '../../../../support/screen_goldens.dart';
 import '../../../../support/taste_app.dart';
@@ -38,6 +40,12 @@ final Map<String, ScreenScene> tasteScenes = {
     tasteMember(),
     answers: 23,
     introduction: tasteIntroduction(),
+    views: criticalViews,
+  ),
+  'memes_answered': _scene(
+    tasteMember(),
+    answers: 23,
+    introduction: tasteIntroduction(reply: IntroductionReply.interested),
     views: criticalViews,
   ),
   'memes_match': _scene(
@@ -92,6 +100,13 @@ final Map<String, ScreenScene> tasteScenes = {
     act: (tester) => tapText(tester, 'I like it'),
     views: criticalViews,
   ),
+  'memes_deck_news': _scene(
+    tasteMember(),
+    path: '/memes/cards',
+    answers: 23,
+    act: _findSomebody,
+    views: criticalViews,
+  ),
   'memes_introduction': _scene(
     tasteMember(),
     path: '/memes/introduction',
@@ -103,6 +118,11 @@ final Map<String, ScreenScene> tasteScenes = {
     path: '/memes/introduction',
     introduction: tasteIntroduction(reply: IntroductionReply.interested),
     views: criticalViews,
+  ),
+  'memes_introduction_not_now': _scene(
+    tasteMember(),
+    path: '/memes/introduction',
+    introduction: tasteIntroduction(reply: IntroductionReply.notNow),
   ),
   'memes_introduction_nobody': _scene(
     tasteMember(),
@@ -244,6 +264,17 @@ Future<void> _showPictures(WidgetTester tester) async {
     }
   });
   await tester.pumpAndSettle();
+}
+
+/// Somebody turns up while the page is open.
+Future<void> _findSomebody(WidgetTester tester) async {
+  final area = ProviderScope.containerOf(tester.element(find.byType(RelayApp)))
+      .read(tasteRepositoryProvider);
+  (area as FakeTasteRepository).introductionState = (
+    introduction: tasteIntroduction(),
+    reason: null,
+  );
+  await tester.pump(IntroductionWatch.every);
 }
 
 Future<void> _toBirthDate(WidgetTester tester) async {

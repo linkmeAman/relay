@@ -22,6 +22,7 @@ import '../taste_routes.dart';
 import '../widgets/hub_cards.dart';
 import '../widgets/hub_state.dart';
 import '../widgets/hub_visitor.dart';
+import '../widgets/introduction_watch.dart';
 import '../widgets/taste_actions.dart';
 import '../widgets/taste_gate.dart';
 
@@ -88,11 +89,13 @@ class TasteHubScreen extends ConsumerWidget {
                         art: RelayIllustrationKind.emptyChats,
                       ),
                       TasteNewcomer() => const HubNewcomer(),
-                      TasteMember() => _Places(
-                        access,
-                        room:
-                            constraints.maxHeight -
-                            relayBottomScrollPadding(context),
+                      TasteMember() => IntroductionWatch(
+                        child: _Places(
+                          access,
+                          room:
+                              constraints.maxHeight -
+                              relayBottomScrollPadding(context),
+                        ),
                       ),
                     },
                   ),
@@ -137,35 +140,40 @@ class _Places extends ConsumerWidget {
       _ => null,
     };
     final answered = deck?.answered ?? member.answered;
-    final finds = HubState.canFind(
-      member.membership,
-      ref.watch(introductionProvider),
-    );
+    final introduction = ref.watch(introductionProvider);
+    final stopped = HubState.isStopped(member.membership);
+    final open = introduction is IntroductionOpen;
+    // The block above leads to an open introduction, except for somebody who
+    // is paused or has introductions off: they can still answer and report it.
+    final hidden = introduction is IntroductionFailed || (stopped && open);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         HubState(member: member, deck: deck, answered: answered),
         const SizedBox(height: RelaySpacing.lg),
         HubCards(member: member, deck: deck, answered: answered, room: room),
-        const SizedBox(height: RelaySpacing.lg),
-        RelaySection(
-          children: [
-            RelaySettingsRow(
-              icon: Icons.waving_hand_rounded,
-              title: l10n.tasteIntroduction,
-              subtitle: finds ? l10n.tasteIntroductionHelp : null,
-              chevron: true,
-              onTap: () => openIntroduction(context, ref),
-            ),
-            RelaySettingsRow(
-              icon: Icons.bar_chart_rounded,
-              title: l10n.tasteYours,
-              subtitle: l10n.tasteYoursHelp,
-              chevron: true,
-              onTap: () => context.pushNamed(TasteRoutes.yoursName),
-            ),
-          ],
-        ),
+        // Somebody new stands alone: only the answer matters then.
+        if (stopped || !open || introduction.introduction.reply != null) ...[
+          const SizedBox(height: RelaySpacing.lg),
+          RelaySection(
+            children: [
+              if (hidden)
+                RelaySettingsRow(
+                  icon: Icons.waving_hand_rounded,
+                  title: l10n.tasteIntroduction,
+                  chevron: true,
+                  onTap: () => openIntroduction(context, ref),
+                ),
+              RelaySettingsRow(
+                icon: Icons.bar_chart_rounded,
+                title: l10n.tasteYours,
+                subtitle: l10n.tasteYoursHelp,
+                chevron: true,
+                onTap: () => context.pushNamed(TasteRoutes.yoursName),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
