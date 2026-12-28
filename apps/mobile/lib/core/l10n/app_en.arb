@@ -1562,9 +1562,9 @@
   "@tasteJoinAction": {
     "description": "Button that joins Memes."
   },
-  "tasteDeckOpen": "Swipe on cards",
+  "tasteDeckOpen": "Sort memes",
   "@tasteDeckOpen": {
-    "description": "Button that opens the deck, and the title of the deck while it loads."
+    "description": "Button that opens the deck, and the title of the deck."
   },
   "tasteCardsLeft": "{count, plural, =0{No cards left} =1{1 card left} other{{count} cards left}}",
   "@tasteCardsLeft": {
@@ -1573,20 +1573,6 @@
       "count": {
         "type": "int",
         "example": "12"
-      }
-    }
-  },
-  "tasteProgress": "{answered} of {needed} answers until we can look for somebody",
-  "@tasteProgress": {
-    "description": "Progress towards the answers an introduction needs (ADR-065); also read aloud for the bar in the deck.",
-    "placeholders": {
-      "answered": {
-        "type": "int",
-        "example": "12"
-      },
-      "needed": {
-        "type": "int",
-        "example": "20"
       }
     }
   },
@@ -2003,22 +1989,6 @@
   "tasteNextWaitBody": "You don't have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can't promise it.",
   "tasteNextNoTitle": "You said: not now",
   "tasteNextNoBody": "You can change your answer until this introduction closes.",
-  "tasteMilestone": "{needed} answers done. We can now look for somebody. Go on, or go back to Memes.",
-  "@tasteMilestone": {
-    "placeholders": {
-      "needed": {
-        "type": "int"
-      }
-    }
-  },
-  "tasteMilestoneOff": "{needed} answers done. Switch on introductions in the Memes settings to meet somebody.",
-  "@tasteMilestoneOff": {
-    "placeholders": {
-      "needed": {
-        "type": "int"
-      }
-    }
-  },
   "tasteIntroOffHelp": "Off: you can sort memes, but you will not meet anybody.",
   "tasteHowOne": "Sort memes.",
   "tasteHowTwo": "We look for somebody who laughs at the same things.",
@@ -2067,13 +2037,9 @@
   "@tasteYoursHelp": {
     "description": "Under the row that opens the own counts."
   },
-  "tasteProgressHint": "Answers until we can look for somebody",
-  "@tasteProgressHint": {
-    "description": "Under the progress bar, which has the numbers beside it."
-  },
-  "tasteProgressDone": "You have enough answers. You can go on sorting.",
+  "tasteProgressDone": "You have enough answers. Go on if you like.",
   "@tasteProgressDone": {
-    "description": "Under the full progress bar."
+    "description": "Above the full progress bar."
   },
   "tasteLastCardNext": "When we find somebody, you see them in Memes.",
   "@tasteLastCardNext": {
@@ -2233,6 +2199,44 @@
   "tasteIntroChange": "You can change your answer until it closes.",
   "@tasteIntroChange": {
     "description": "Under the two answers of an introduction."
+  },
+  "tasteProgressRemaining": "{count, plural, =1{1 more, then we look for somebody} other{{count} more, then we look for somebody}}",
+  "@tasteProgressRemaining": {
+    "description": "Above the progress bar while sorting towards the needed number of answers (ADR-065).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "8"
+      }
+    }
+  },
+  "tasteAfter20Title": "Done. Now we look for somebody",
+  "@tasteAfter20Title": {
+    "description": "Heading after reaching the needed number of answers when introductions are on."
+  },
+  "tasteAfter20DoneTitle": "Done sorting",
+  "@tasteAfter20DoneTitle": {
+    "description": "Heading after reaching the needed number of answers when introductions are off or someone is already found."
+  },
+  "tasteAfter20OffBody": "Introductions are off. You can switch them on in the Memes settings.",
+  "@tasteAfter20OffBody": {
+    "description": "Body after reaching the needed number of answers when introductions are off."
+  },
+  "tasteAfter20NextTitle": "What happens next",
+  "@tasteAfter20NextTitle": {
+    "description": "Card title after reaching the needed number of answers."
+  },
+  "tasteAfter20StepOne": "We look for somebody who laughs at the same things. It can take a while, and we can't promise it.",
+  "@tasteAfter20StepOne": {
+    "description": "First step in the What happens next card."
+  },
+  "tasteAfter20StepTwo": "You see them here in Memes, with the memes you both like.",
+  "@tasteAfter20StepTwo": {
+    "description": "Second step in the What happens next card."
+  },
+  "tasteAfter20StepThree": "If you both say yes, a chat opens.",
+  "@tasteAfter20StepThree": {
+    "description": "Third step in the What happens next card."
   },
   "lookTitle": "Look",
   "@lookTitle": {

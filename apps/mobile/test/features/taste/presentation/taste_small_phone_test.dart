@@ -50,7 +50,7 @@ void main() {
 
   testWidgets('first page: the main button, then the steps', (tester) async {
     for (final (answered, member, introduction, button) in [
-      (12, tasteMember(), null, 'Swipe on cards'),
+      (12, tasteMember(), null, 'Sort memes'),
       (23, tasteMember(), tasteIntroduction(), 'Meet Mango'),
       (23, tasteMember(paused: true), null, 'Open Memes settings'),
     ]) {
@@ -217,19 +217,65 @@ void main() {
     );
     await tapText(tester, 'I like it');
     expect(find.text('Undo'), findsNothing, reason: 'one is enough');
+    expect(find.text('Skip'), findsNothing, reason: 'moved to the app bar');
     await tester.tap(find.byTooltip('Undo').hitTestable());
     await tester.pumpAndSettle();
     expect(app.repository.kept['card-1']!.answer, TasteAnswer.none);
+    await tester.tap(find.byTooltip('Skip').hitTestable());
+    await tester.pumpAndSettle();
+    expect(app.repository.kept['card-1']!.answer, TasteAnswer.skip);
 
-    // With room for it, it has its words.
+    // With room for it, both have their words.
     await show(
       tester,
       const Size(392, 800),
       name: TasteRoutes.deckName,
       textScale: 1,
     );
+    expect(find.text('Sort memes'), findsOneWidget);
+    expect(find.text('1 of 40'), findsOneWidget);
     expect(find.text('Undo').hitTestable(), findsOneWidget);
+    expect(find.text('Skip').hitTestable(), findsOneWidget);
     expect(find.byTooltip('Undo'), findsNothing);
+    expect(find.byTooltip('Skip'), findsNothing);
+  });
+
+  testWidgets('after 20 answers on 360x640, both buttons show without '
+      'scrolling and second is 48 dp high', (tester) async {
+    await show(
+      tester,
+      const Size(360, 640 - _statusBar),
+      name: TasteRoutes.deckName,
+      textScale: 1,
+      answered: 19,
+    );
+    await tapText(tester, 'I like it');
+    final back = tester.getRect(
+      find.widgetWithText(RelayButton, 'Back to Memes'),
+    );
+    final more = tester.getRect(
+      find.widgetWithText(RelayButton, 'Sort more memes'),
+    );
+    expect(more.height, 48);
+    final scrollable = tester.getRect(
+      find
+          .descendant(
+            of: find.byType(DeckAfterTwenty),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first,
+    );
+    expect(back.top, greaterThanOrEqualTo(scrollable.top));
+    expect(more.bottom, lessThanOrEqualTo(scrollable.bottom));
+    await tester.pump(DeckAfterTwenty.wait);
+    expect(
+      find.widgetWithText(RelayButton, 'Back to Memes').hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(RelayButton, 'Sort more memes').hitTestable(),
+      findsOneWidget,
+    );
   });
 
   testWidgets('after the last card every word shows at once', (tester) async {

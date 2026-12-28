@@ -2094,10 +2094,10 @@ abstract class AppLocalizations {
   /// **'Join'**
   String get tasteJoinAction;
 
-  /// Button that opens the deck, and the title of the deck while it loads.
+  /// Button that opens the deck, and the title of the deck.
   ///
   /// In en, this message translates to:
-  /// **'Swipe on cards'**
+  /// **'Sort memes'**
   String get tasteDeckOpen;
 
   /// Under tasteDeckOpen on the first screen.
@@ -2105,12 +2105,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =0{No cards left} =1{1 card left} other{{count} cards left}}'**
   String tasteCardsLeft(int count);
-
-  /// Progress towards the answers an introduction needs (ADR-065); also read aloud for the bar in the deck.
-  ///
-  /// In en, this message translates to:
-  /// **'{answered} of {needed} answers until we can look for somebody'**
-  String tasteProgress(int answered, int needed);
 
   /// Next to the progress bar in the deck.
   ///
@@ -2658,18 +2652,6 @@ abstract class AppLocalizations {
   /// **'You can change your answer until this introduction closes.'**
   String get tasteNextNoBody;
 
-  /// No description provided for @tasteMilestone.
-  ///
-  /// In en, this message translates to:
-  /// **'{needed} answers done. We can now look for somebody. Go on, or go back to Memes.'**
-  String tasteMilestone(int needed);
-
-  /// No description provided for @tasteMilestoneOff.
-  ///
-  /// In en, this message translates to:
-  /// **'{needed} answers done. Switch on introductions in the Memes settings to meet somebody.'**
-  String tasteMilestoneOff(int needed);
-
   /// No description provided for @tasteIntroOffHelp.
   ///
   /// In en, this message translates to:
@@ -2760,16 +2742,10 @@ abstract class AppLocalizations {
   /// **'Your counts. Only you see them.'**
   String get tasteYoursHelp;
 
-  /// Under the progress bar, which has the numbers beside it.
+  /// Above the full progress bar.
   ///
   /// In en, this message translates to:
-  /// **'Answers until we can look for somebody'**
-  String get tasteProgressHint;
-
-  /// Under the full progress bar.
-  ///
-  /// In en, this message translates to:
-  /// **'You have enough answers. You can go on sorting.'**
+  /// **'You have enough answers. Go on if you like.'**
   String get tasteProgressDone;
 
   /// After the last card, for somebody with enough answers.
@@ -2927,6 +2903,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You can change your answer until it closes.'**
   String get tasteIntroChange;
+
+  /// Above the progress bar while sorting towards the needed number of answers (ADR-065).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 more, then we look for somebody} other{{count} more, then we look for somebody}}'**
+  String tasteProgressRemaining(int count);
+
+  /// Heading after reaching the needed number of answers when introductions are on.
+  ///
+  /// In en, this message translates to:
+  /// **'Done. Now we look for somebody'**
+  String get tasteAfter20Title;
+
+  /// Heading after reaching the needed number of answers when introductions are off or someone is already found.
+  ///
+  /// In en, this message translates to:
+  /// **'Done sorting'**
+  String get tasteAfter20DoneTitle;
+
+  /// Body after reaching the needed number of answers when introductions are off.
+  ///
+  /// In en, this message translates to:
+  /// **'Introductions are off. You can switch them on in the Memes settings.'**
+  String get tasteAfter20OffBody;
+
+  /// Card title after reaching the needed number of answers.
+  ///
+  /// In en, this message translates to:
+  /// **'What happens next'**
+  String get tasteAfter20NextTitle;
+
+  /// First step in the What happens next card.
+  ///
+  /// In en, this message translates to:
+  /// **'We look for somebody who laughs at the same things. It can take a while, and we can\'t promise it.'**
+  String get tasteAfter20StepOne;
+
+  /// Second step in the What happens next card.
+  ///
+  /// In en, this message translates to:
+  /// **'You see them here in Memes, with the memes you both like.'**
+  String get tasteAfter20StepTwo;
+
+  /// Third step in the What happens next card.
+  ///
+  /// In en, this message translates to:
+  /// **'If you both say yes, a chat opens.'**
+  String get tasteAfter20StepThree;
 
   /// Title of the device appearance choice page.
   ///

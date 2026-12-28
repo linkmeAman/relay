@@ -1202,7 +1202,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteJoinAction => 'Join';
 
   @override
-  String get tasteDeckOpen => 'Swipe on cards';
+  String get tasteDeckOpen => 'Sort memes';
 
   @override
   String tasteCardsLeft(int count) {
@@ -1214,11 +1214,6 @@ class AppLocalizationsEn extends AppLocalizations {
       zero: 'No cards left',
     );
     return '$_temp0';
-  }
-
-  @override
-  String tasteProgress(int answered, int needed) {
-    return '$answered of $needed answers until we can look for somebody';
   }
 
   @override
@@ -1539,16 +1534,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'You can change your answer until this introduction closes.';
 
   @override
-  String tasteMilestone(int needed) {
-    return '$needed answers done. We can now look for somebody. Go on, or go back to Memes.';
-  }
-
-  @override
-  String tasteMilestoneOff(int needed) {
-    return '$needed answers done. Switch on introductions in the Memes settings to meet somebody.';
-  }
-
-  @override
   String get tasteIntroOffHelp =>
       'Off: you can sort memes, but you will not meet anybody.';
 
@@ -1598,11 +1583,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteYoursHelp => 'Your counts. Only you see them.';
 
   @override
-  String get tasteProgressHint => 'Answers until we can look for somebody';
-
-  @override
-  String get tasteProgressDone =>
-      'You have enough answers. You can go on sorting.';
+  String get tasteProgressDone => 'You have enough answers. Go on if you like.';
 
   @override
   String get tasteLastCardNext =>
@@ -1704,6 +1685,41 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteIntroChange => 'You can change your answer until it closes.';
+
+  @override
+  String tasteProgressRemaining(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count more, then we look for somebody',
+      one: '1 more, then we look for somebody',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tasteAfter20Title => 'Done. Now we look for somebody';
+
+  @override
+  String get tasteAfter20DoneTitle => 'Done sorting';
+
+  @override
+  String get tasteAfter20OffBody =>
+      'Introductions are off. You can switch them on in the Memes settings.';
+
+  @override
+  String get tasteAfter20NextTitle => 'What happens next';
+
+  @override
+  String get tasteAfter20StepOne =>
+      'We look for somebody who laughs at the same things. It can take a while, and we can\'t promise it.';
+
+  @override
+  String get tasteAfter20StepTwo =>
+      'You see them here in Memes, with the memes you both like.';
+
+  @override
+  String get tasteAfter20StepThree => 'If you both say yes, a chat opens.';
 
   @override
   String get lookTitle => 'Look';

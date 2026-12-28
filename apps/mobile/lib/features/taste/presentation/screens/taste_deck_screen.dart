@@ -68,7 +68,7 @@ class TasteDeckScreen extends ConsumerWidget {
             deck: deck,
             deckKey: member.membership.deckKey,
             membership: member.membership,
-            topBanner: DeckNews(topBanner),
+            topBanner: topBanner,
           ),
         };
       },
@@ -98,31 +98,49 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   /// How many pictures load ahead of the one on top.
   static const int _ahead = 3;
 
-  /// The height that the card keeps: on a lower page everything scrolls.
+  /// The comfortable card height before Undo and Skip move to the app bar.
   static const double _cardHeight = 160;
+
+  /// The smallest height the card keeps when squeezed, so both answer buttons
+  /// stay visible together.
+  static const double _minCardHeight =
+      RelaySize.illustrationCompact + RelaySpacing.md;
 
   /// The same for a phone on its side, where the page is a single column.
   static const double _sidewaysHeight = 480;
 
   final GlobalKey<SwipeDeckState> _cards = GlobalKey();
   final ScrollController _scroll = ScrollController();
+  final Set<int> _pointers = {};
+  final ValueNotifier<bool> _fingerDown = ValueNotifier(false);
+  final ValueNotifier<bool> _flying = ValueNotifier(false);
+  final ValueNotifier<bool> _hold = ValueNotifier(false);
 
-  /// How often this visit reached the answers that an introduction needs. An
-  /// undo takes the notice away; it is read out only the first time.
+  /// How often this visit reached the answers that an introduction needs. The
+  /// after-20 page shows only once per visit and is read out once.
   int _reached = 0;
 
-  /// The notice stays until the next card is answered or skipped, so that a
-  /// small page has its room again.
-  bool _notice = false;
+  /// Whether the after-20 page is currently shown in place of the cards.
+  bool _after20 = false;
 
   /// Whether the page is lower than it needs. Only the page knows its height,
   /// so the app bar follows one frame later.
   bool _low = false;
+  bool _disposed = false;
 
   @override
   void dispose() {
+    _disposed = true;
     _scroll.dispose();
+    _fingerDown.dispose();
+    _flying.dispose();
+    _hold.dispose();
     super.dispose();
+  }
+
+  void _syncHold() {
+    if (_disposed || !mounted) return;
+    _hold.value = _fingerDown.value || _flying.value;
   }
 
   bool get _shortLandscape {
@@ -138,13 +156,17 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     _controller.answer(answer);
     final after = ref.read(tasteDeckProvider(widget.deckKey));
     final reached =
+        !widget.membership.paused &&
+        _reached == 0 &&
         before < neededAnswers &&
         after is TasteDeck &&
         after.answered >= neededAnswers;
-    if (reached || _notice) {
+    if (reached) {
+      _flying.value = false;
+      _syncHold();
       setState(() {
-        if (reached) _reached++;
-        _notice = reached;
+        _reached = 1;
+        _after20 = true;
       });
     }
     if (reached || _shortLandscape) {
@@ -166,10 +188,49 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     if (mounted) context.pushReplacementNamed(TasteRoutes.yoursName);
   }
 
+  double _singleLineWidth(BuildContext context, String text, TextStyle? style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
+  bool _hasRoomForPosition(
+    BuildContext context,
+    String title,
+    String position, {
+    required int iconActions,
+  }) {
+    if (isLargeText(context)) return false;
+    final theme = Theme.of(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final titleWidth = _singleLineWidth(
+      context,
+      title,
+      theme.textTheme.titleLarge,
+    );
+    final pillWidth =
+        _singleLineWidth(context, position, theme.textTheme.labelMedium) +
+        RelaySpacing.md * 2 +
+        RelaySpacing.lg;
+    final reserved =
+        RelaySize.touch +
+        RelaySpacing.lg * 2 +
+        RelaySpacing.sm +
+        iconActions * RelaySize.touch;
+    return screenWidth >= reserved + titleWidth + pillWidth;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final deck = widget.deck;
+    final introduction = ref.watch(introductionProvider);
     // The latest card stays loaded too, for an undo.
     final last = deck.cards
         .where((card) => card.id == deck.last?.cardId)
@@ -185,75 +246,100 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
           tastePictureProvider(current.picture)
               .select((picture) => picture.hasValue),
         );
-    final note = deck.finished && _canFind ? l10n.tasteLastCardNext : null;
+    final canFind =
+        deck.answered >= neededAnswers &&
+        HubState.canFind(widget.membership, introduction);
+    final note = deck.finished && canFind ? l10n.tasteLastCardNext : null;
     final large = isLargeText(context);
     final above = large || _shortLandscape;
-    final width = MediaQuery.sizeOf(context).width;
-    final position = l10n.tastePosition(deck.position, deck.cards.length);
-    // Without room for both, the place in the deck is the title.
-    final named =
-        !unsaved &&
-        !_low &&
-        width >= MediaQuery.textScalerOf(context).scale(384);
-    return RelayScaffold(
-      title: large || (_low && unsaved)
-          ? l10n.tastePositionShort(deck.position, deck.cards.length)
-          : named
-          ? l10n.tasteDeckOpen
-          : position,
-      topBanner: widget.topBanner,
-      scroll: false,
-      width: RelayContentWidth.list,
-      actions: [
-        if (unsaved)
-          RelayIconButton(
-            icon: Icons.sync_problem_rounded,
-            tooltip: l10n.tasteSendAgain,
-            onPressed: _retry,
-          ),
-        // A low page has no room for a row of its own: here it needs no
-        // scrolling. Large words leave none for skipping either.
-        if (above || _low)
-          RelayIconButton(
-            icon: Icons.undo_rounded,
-            tooltip: l10n.tasteUndo,
-            onPressed: deck.canUndo ? _undo : null,
-          ),
-        if (above)
-          RelayIconButton(
-            icon: Icons.arrow_forward_rounded,
-            tooltip: l10n.tasteSkip,
-            onPressed: _skip,
-          ),
-        if (named && !large) DeckPosition(position),
-      ],
-      child: LayoutBuilder(
-        builder: (context, constraints) => _page(
-          context,
-          constraints,
-          unsaved: unsaved,
-          ready: ready,
-          note: note,
+    final appBarIcons =
+        (!_after20 && unsaved ? 1 : 0) + (!_after20 && (above || _low) ? 2 : 0);
+    final position = l10n.tastePositionShort(deck.position, deck.cards.length);
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (event) {
+        _pointers.add(event.pointer);
+        _fingerDown.value = true;
+        _syncHold();
+      },
+      onPointerUp: (event) {
+        _pointers.remove(event.pointer);
+        _fingerDown.value = _pointers.isNotEmpty;
+        _syncHold();
+      },
+      onPointerCancel: (event) {
+        _pointers.remove(event.pointer);
+        _fingerDown.value = _pointers.isNotEmpty;
+        _syncHold();
+      },
+      child: RelayScaffold(
+        title: l10n.tasteDeckOpen,
+        topBanner: DeckNews(
+          widget.topBanner,
+          quiet: _after20 && !unsaved,
+          hold: _hold,
         ),
+        scroll: false,
+        width: RelayContentWidth.list,
+        actions: [
+          if (!_after20 && unsaved)
+            RelayIconButton(
+              icon: Icons.sync_problem_rounded,
+              tooltip: l10n.tasteSendAgain,
+              onPressed: _retry,
+            ),
+          // A low, sideways or large-text page has no room for the quiet row.
+          if (!_after20 && (above || _low)) ...[
+            RelayIconButton(
+              icon: Icons.undo_rounded,
+              tooltip: l10n.tasteUndo,
+              onPressed: deck.canUndo ? _undo : null,
+            ),
+            RelayIconButton(
+              icon: Icons.arrow_forward_rounded,
+              tooltip: l10n.tasteSkip,
+              onPressed: _skip,
+            ),
+          ],
+          if (!_after20 &&
+              _hasRoomForPosition(
+                context,
+                l10n.tasteDeckOpen,
+                position,
+                iconActions: appBarIcons,
+              ))
+            DeckPosition(position),
+        ],
+        child: _after20
+            ? DeckAfterTwenty(
+                introductions: widget.membership.introductions,
+                introduction: introduction,
+                unsaved: unsaved,
+                spoken: _reached == 1,
+                fingerDown: _fingerDown,
+                onRetry: _retry,
+                onBack: () => context.goNamed(TasteRoutes.hubName),
+                onSettings: () => context.pushNamed(TasteRoutes.settingsName),
+                onSortMore: () => setState(() => _after20 = false),
+                onOpenIntroduction: () => openIntroduction(context, ref),
+                onOpenChat: (conversationId) =>
+                    openMatchedChat(context, conversationId),
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) => _page(
+                  context,
+                  constraints,
+                  unsaved: unsaved,
+                  ready: ready,
+                  note: note,
+                ),
+              ),
       ),
     );
   }
 
   VoidCallback? get _skip =>
       widget.deck.finished ? null : () => _answer(TasteAnswer.skip);
-
-  /// Not after the last card, where there is nothing to go on with, and not
-  /// for somebody who is paused: the bar says so.
-  bool get _milestone =>
-      _notice &&
-      widget.deck.answered >= neededAnswers &&
-      !widget.deck.finished &&
-      !widget.membership.paused;
-
-  /// Whether somebody can turn up at all, now that the cards are sorted.
-  bool get _canFind =>
-      widget.deck.answered >= neededAnswers &&
-      HubState.canFind(widget.membership, ref.watch(introductionProvider));
 
   void _follow(bool low) {
     if (low == _low) return;
@@ -262,7 +348,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     });
   }
 
-  /// The page scrolls as a whole when it is lower than it needs.
+  /// Always uses the scroll view so the tree shape stays constant across
+  /// height changes, filling the viewport when there is room.
   Widget _page(
     BuildContext context,
     BoxConstraints room, {
@@ -277,10 +364,17 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     final end = widget.deck.finished
         ? DeckEnd(note).heightAt(context, width)
         : 0.0;
-    final height = _heightAt(context, width, end: end);
-    final undo = above ? 0 : RelaySize.touch;
-    final low = room.maxHeight < height + undo;
+    final minHeight = _heightAt(context, width, end: end, card: _minCardHeight);
+    final preferredHeight = _heightAt(
+      context,
+      width,
+      end: end,
+      card: _cardHeight,
+    );
+    final quiet = above ? 0.0 : RelaySize.buttonRegular;
+    final low = room.maxHeight < preferredHeight + quiet;
     _follow(low);
+    final scrolls = landscape || room.maxHeight < minHeight;
     final page = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: RelayLayout.formWidth),
@@ -290,8 +384,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: _parts(
               context,
-              scrolls: landscape || room.maxHeight < height,
-              undo: !above && !low,
+              scrolls: scrolls,
+              quietRow: !above && !low,
               sidewaysCard: math.max(
                 end,
                 RelaySize.illustrationCompact + RelaySpacing.xl,
@@ -304,19 +398,16 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         ),
       ),
     );
-    if (landscape) {
-      return SingleChildScrollView(
-        controller: _scroll,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: _sidewaysHeight),
-          child: page,
-        ),
-      );
-    }
-    if (room.maxHeight >= height) return page;
     return SingleChildScrollView(
       controller: _scroll,
-      child: SizedBox(height: height, child: page),
+      child: landscape
+          ? ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(_sidewaysHeight, room.maxHeight),
+              ),
+              child: page,
+            )
+          : SizedBox(height: math.max(room.maxHeight, minHeight), child: page),
     );
   }
 
@@ -333,16 +424,16 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     onFinish: () => _cards.currentState?.finish(),
   );
 
-  DeckMilestone get _notedMilestone =>
-      DeckMilestone(widget.membership.introductions, spoken: _reached == 1);
-
-  /// What the words of [_parts], the buttons and a card need at [width],
-  /// without the row for the undo. [end] is what the words after the last card
-  /// take.
-  double _heightAt(BuildContext context, double width, {required double end}) =>
-      (_milestone
-          ? _notedMilestone.heightAt(context, width)
-          : _progress.heightAt(context, width)) +
+  /// What the words of [_parts], the buttons and [card] need at [width],
+  /// without the quiet row for Undo and Skip. [end] is what the words after the
+  /// last card take.
+  double _heightAt(
+    BuildContext context,
+    double width, {
+    required double end,
+    required double card,
+  }) =>
+      _progress.heightAt(context, width) +
       DeckFeedback.heightAt(context, width) +
       // The gaps between the parts.
       RelaySpacing.md +
@@ -350,23 +441,19 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       RelaySpacing.lg +
       RelaySpacing.sm +
       (widget.deck.finished
-          ? _waysOn.heightAt(context, width) + math.max(end, _cardHeight / 2)
-          : AnswerButtons.heightAt(
-                  context,
-                  width,
-                  showSkip: !isLargeText(context),
-                ) +
-                _cardHeight);
+          ? _waysOn.heightAt(context, width) + math.max(end, card / 2)
+          : AnswerButtons.heightAt(context, width) + card);
 
   List<Widget> _parts(
     BuildContext context, {
     required bool scrolls,
-    required bool undo,
+    required bool quietRow,
     required double sidewaysCard,
     required bool unsaved,
     required bool ready,
     required String? note,
   }) {
+    final l10n = AppLocalizations.of(context);
     final deck = widget.deck;
     final landscape = _shortLandscape;
     final feedback = DeckFeedback(
@@ -377,8 +464,13 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
     final cards = SwipeDeck(
       key: _cards,
       scrolls: scrolls,
-      autoFinish: !_notice,
+      autoFinish: !_after20,
       lastNote: note,
+      onBusy: (busy) {
+        if (_disposed || !mounted) return;
+        _flying.value = busy;
+        _syncHold();
+      },
       read: () => switch (ref.read(tasteDeckProvider(widget.deckKey))) {
         final TasteDeck deck => deck,
         _ => widget.deck,
@@ -389,9 +481,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       onShowSkipped: _controller.showSkipped,
     );
     return [
-      // The notice takes the place of the bar that has just filled up, so the
-      // cards and the buttons keep their room.
-      if (_milestone) _notedMilestone else _progress,
+      _progress,
       const SizedBox(height: RelaySpacing.md),
       if (!landscape) ...[feedback, const SizedBox(height: RelaySpacing.sm)],
       if (landscape)
@@ -406,16 +496,27 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         AnswerButtons(
           onPass: ready ? () => _answer(TasteAnswer.pass) : null,
           onLike: ready ? () => _answer(TasteAnswer.like) : null,
-          onSkip: _skip,
-          showSkip: !isLargeText(context) && !landscape,
         ),
-      if (undo)
-        Center(
-          child: RelayButton(
-            label: AppLocalizations.of(context).tasteUndo,
-            icon: Icons.undo_rounded,
-            variant: RelayButtonVariant.text,
-            onPressed: deck.canUndo ? _undo : null,
+      if (quietRow)
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              RelayButton(
+                label: l10n.tasteUndo,
+                icon: Icons.undo_rounded,
+                variant: RelayButtonVariant.text,
+                onPressed: deck.canUndo ? _undo : null,
+              ),
+              if (!deck.finished)
+                RelayButton(
+                  label: l10n.tasteSkip,
+                  icon: Icons.arrow_forward_rounded,
+                  variant: RelayButtonVariant.text,
+                  onPressed: _skip,
+                ),
+            ],
           ),
         ),
       if (landscape) ...[const SizedBox(height: RelaySpacing.sm), feedback],

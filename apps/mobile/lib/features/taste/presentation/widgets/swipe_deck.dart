@@ -90,6 +90,7 @@ class SwipeDeck extends ConsumerStatefulWidget {
     required this.onUndo,
     required this.onFinished,
     required this.onShowSkipped,
+    this.onBusy,
     this.scrolls = false,
     this.autoFinish = true,
     this.lastNote,
@@ -106,6 +107,9 @@ class SwipeDeck extends ConsumerStatefulWidget {
   final VoidCallback onFinished;
   final VoidCallback onShowSkipped;
 
+  /// Whether a drag or a card animation is currently running.
+  final ValueChanged<bool>? onBusy;
+
   /// Whether the page around it scrolls and so needs the upright movements.
   final bool scrolls;
   final bool autoFinish;
@@ -120,7 +124,8 @@ class SwipeDeck extends ConsumerStatefulWidget {
 class SwipeDeckState extends ConsumerState<SwipeDeck>
     with TickerProviderStateMixin {
   late final AnimationController _return = AnimationController(vsync: this)
-    ..addListener(_onReturn);
+    ..addListener(_onReturn)
+    ..addStatusListener((_) => _syncBusy());
 
   /// How far the top card is from its place.
   final ValueNotifier<double> _dx = ValueNotifier(0);
@@ -129,6 +134,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
   bool _startedInside = false;
   bool _dragging = false;
   bool _past = false;
+  bool _reportedBusy = false;
 
   /// Oldest first; the oldest is drawn on top.
   final List<_Leaving> _leaving = [];
@@ -157,7 +163,23 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     }
     _return.dispose();
     _dx.dispose();
+    if (_reportedBusy) {
+      _reportedBusy = false;
+      final onBusy = widget.onBusy;
+      if (onBusy != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => onBusy(false));
+      }
+    }
     super.dispose();
+  }
+
+  bool get _busy => _dragging || _leaving.isNotEmpty || _return.isAnimating;
+
+  void _syncBusy() {
+    final busy = _busy;
+    if (busy == _reportedBusy) return;
+    _reportedBusy = busy;
+    widget.onBusy?.call(busy);
   }
 
   /// The answer of a button or a screen-reader action.
@@ -211,6 +233,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
       _leaving.add(leaving);
       _ahead = leaving;
     });
+    _syncBusy();
     widget.onAnswer(answer);
     leaving.clock
       ..addStatusListener((status) {
@@ -237,6 +260,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
       if (_ahead == leaving) _ahead = null;
     });
     leaving.clock.dispose();
+    _syncBusy();
   }
 
   void undo() {
@@ -263,6 +287,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     }
     setState(() => _ahead = null);
     _settle(RelayMotion.medium);
+    _syncBusy();
   }
 
   /// How far the card behind has come forward at this distance, 0 to 1.
@@ -297,6 +322,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     if (!_startedInside || !_ready) return;
     _return.stop();
     _dragging = true;
+    _syncBusy();
   }
 
   void _onUpdate(DragUpdateDetails details) {
@@ -314,7 +340,9 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     final flicked =
         speed > SwipeRules.flickSpeed && dx.abs() > SwipeRules.flickDistance;
     final thrownBack = speed < -SwipeRules.flickSpeed;
-    if (flicked || (dx.abs() >= _threshold && !thrownBack)) {
+    if (_deck.current != null &&
+        _ready &&
+        (flicked || (dx.abs() >= _threshold && !thrownBack))) {
       _answer(dx > 0 ? TasteAnswer.like : TasteAnswer.pass, RelayMotion.short);
     } else {
       _onCancel();
@@ -325,6 +353,7 @@ class SwipeDeckState extends ConsumerState<SwipeDeck>
     if (!_dragging) return;
     _dragging = false;
     _settle(RelayMotion.short);
+    _syncBusy();
   }
 
   // ---- Drawing ----

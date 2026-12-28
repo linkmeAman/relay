@@ -612,7 +612,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.location, '${AppRoutes.taste}/cards');
       expect(find.byType(TasteDeckScreen), findsOneWidget);
-      expect(find.text('Card 1 of 5'), findsOneWidget);
+      expect(find.text('Sort memes'), findsOneWidget);
+      expect(find.text('1 of 5'), findsOneWidget);
       expect(find.byType(RelayNavBar), findsNothing);
     });
 
