@@ -20,11 +20,11 @@ jobs:
       SQLX_OFFLINE: "true"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
           components: rustfmt, clippy
@@ -35,7 +35,7 @@ jobs:
 
       - name: Cache Rust build artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run Clippy
         if: hashFiles('Cargo.toml') != ''
@@ -48,17 +48,17 @@ jobs:
       SQLX_OFFLINE: "true"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
 
       - name: Cache Rust build artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run client and core workspace tests
         if: hashFiles('Cargo.toml') != ''
@@ -71,17 +71,17 @@ jobs:
       SQLX_OFFLINE: "true"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
 
       - name: Cache Rust build artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run server unit and doc tests
         if: hashFiles('Cargo.toml') != ''
@@ -100,17 +100,17 @@ jobs:
       SQLX_OFFLINE: "true"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
 
       - name: Cache Rust build artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run server integration test shard ${{ matrix.shard }}/2
         if: hashFiles('Cargo.toml') != ''
@@ -172,19 +172,19 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Cache sqlx-cli binary
         id: sqlx-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.sqlx-cli
           key: sqlx-cli-0.9.1-${{ runner.os }}-${{ runner.arch }}

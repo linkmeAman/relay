@@ -17,8 +17,16 @@ def block(path, start, end):
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
+    def test_actions_are_pinned(self):
+        """Every outside action names one exact commit, with its version as a comment (SEC-032)."""
+        files = [f for d in ('.github/workflows', '.github/actions') for f in (ROOT / d).rglob('*.y*ml')]
+        self.assertGreater(len(files), 5)
+        loose = [f'{f.name}: {line.strip()}' for f in files for line in f.read_text().splitlines()
+                 if re.match(r'\s*(- )?uses:\s', line) and not re.search(r'uses: (\./\S+|\S+@[0-9a-f]{40} # \S+)$', line)]
+        self.assertEqual(loose, [])
+
     def test_validation(self):
-        script = block('.github/workflows/release-android.yml', '          DRY_RUN: ${{ inputs.dry_run }}\n        run: |\n', '      - uses: actions/upload-artifact@v4')
+        script = block('.github/workflows/release-android.yml', '          DRY_RUN: ${{ inputs.dry_run }}\n        run: |\n', '      - uses: actions/upload-artifact@')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'apps/mobile').mkdir(parents=True)
