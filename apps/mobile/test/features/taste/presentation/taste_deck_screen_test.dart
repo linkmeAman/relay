@@ -6,18 +6,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
-import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
+import 'package:relay/features/taste/presentation/widgets/deck_notes.dart';
 import 'package:relay/features/taste/presentation/widgets/swipe_deck.dart';
+import 'package:relay/features/taste/presentation/widgets/taste_chip.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/taste_app.dart';
 
 const _network = RelayFailure(RelayErrorCode.network);
 
 void main() {
+  setUpAll(loadGoldenFonts);
+
   late FakeTasteRepository area;
   late TasteApp app;
 
@@ -79,12 +83,19 @@ void main() {
 
   testWidgets('buttons, a swipe, a word and undo', (tester) async {
     await open(tester);
-    expect(find.text('Card 1 of 5'), findsOneWidget);
-    expect(find.text('0 of 20'), findsOneWidget);
+    expect(find.text('Sort memes'), findsOneWidget);
+    expect(find.text('1 of 5'), findsOneWidget);
+    expect(find.text('20 more, then we look for somebody'), findsOneWidget);
     expect(enabled(tester, 'Undo'), isFalse);
+    expect(enabled(tester, 'Skip'), isTrue);
+    final undoRect = tester.getRect(find.widgetWithText(RelayButton, 'Undo'));
+    final skipRect = tester.getRect(find.widgetWithText(RelayButton, 'Skip'));
+    expect(undoRect.left, lessThan(skipRect.left));
+    expect(undoRect.height, skipRect.height);
+
     await tapText(tester, 'I like it');
-    expect(find.text('Card 2 of 5'), findsOneWidget);
-    expect(find.text('1 of 20'), findsOneWidget);
+    expect(find.text('2 of 5'), findsOneWidget);
+    expect(find.text('19 more, then we look for somebody'), findsOneWidget);
     await tapText(tester, 'So me');
     expect(area.kept['card-1']!.tone, TasteTone.soMe);
 
@@ -95,10 +106,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(area.kept['card-3']!.answer, TasteAnswer.like);
     await tapText(tester, 'Skip');
-    expect(find.text('3 of 20'), findsOneWidget, reason: 'a skip is none');
+    expect(
+      find.text('17 more, then we look for somebody'),
+      findsOneWidget,
+      reason: 'a skip is none',
+    );
 
     await tapText(tester, 'Undo');
-    expect(find.text('Card 4 of 5'), findsOneWidget);
+    expect(find.text('4 of 5'), findsOneWidget);
     expect(find.textContaining('Taken back'), findsOneWidget);
     expect(area.kept['card-4']!.answer, TasteAnswer.none);
     expect(enabled(tester, 'Undo'), isFalse);
@@ -110,7 +125,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.byType(SwipeDeck), const Offset(20, 300));
     await tester.pumpAndSettle();
-    expect(find.text('Card 1 of 5'), findsOneWidget);
+    expect(find.text('1 of 5'), findsOneWidget);
     expect(area.called('answer'), isEmpty);
   });
 
@@ -153,7 +168,7 @@ void main() {
     await app.goAway(tester);
     await app.comeBack(tester, name: TasteRoutes.deckName);
     await tapText(tester, 'Show skipped memes again');
-    expect(find.text('Card 1 of 3'), findsOneWidget);
+    expect(find.text('1 of 3'), findsOneWidget);
     for (var i = 0; i < 3; i += 1) {
       await tapText(tester, 'Not for me');
     }
@@ -187,8 +202,8 @@ void main() {
     await tapText(tester, 'I like it');
     await app.goAway(tester);
     await app.comeBack(tester, name: TasteRoutes.deckName);
-    expect(find.text('Card 2 of 5'), findsOneWidget);
-    expect(find.text('1 of 20'), findsOneWidget);
+    expect(find.text('2 of 5'), findsOneWidget);
+    expect(find.text('19 more, then we look for somebody'), findsOneWidget);
     area.failures.clear();
     await tester.tap(find.byTooltip('Not saved yet. Try again'));
     await tester.pumpAndSettle();
@@ -217,7 +232,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(area.called('answer'), isEmpty, reason: 'nobody saw the picture');
     await tapText(tester, 'Skip');
-    expect(find.text('Card 2 of 5'), findsOneWidget);
+    expect(find.text('2 of 5'), findsOneWidget);
 
     area.failures.clear();
     await tapText(tester, 'Try again');
@@ -263,7 +278,7 @@ void main() {
     await tapText(tester, 'I like it');
     app.changeAccount(FakeTasteRepository(tasteMember(), cards: 3));
     await tester.pumpAndSettle();
-    expect(find.text('Card 1 of 3'), findsOneWidget);
+    expect(find.text('1 of 3'), findsOneWidget);
     expect(find.textContaining('You liked it'), findsNothing);
   });
 
@@ -277,7 +292,7 @@ void main() {
     expect(card.label, 'Picture: Meme 1');
     expect(card.value, 'Card 1 of 5');
     expect(
-      find.bySemanticsLabel('0 of 20 answers until we can look for somebody'),
+      find.bySemanticsLabel('20 more, then we look for somebody'),
       findsOneWidget,
     );
     void act(String label) => tester.binding.performSemanticsAction(
@@ -338,61 +353,260 @@ void main() {
     );
     expect(tester.getCenter(leaving), place);
     await tester.pumpAndSettle();
-    expect(find.text('Card 2 of 5'), findsOneWidget);
+    expect(find.text('2 of 5'), findsOneWidget);
   });
-  for (final enabled in [true, false]) {
-    testWidgets('twentieth answer is announced once, introductions $enabled', (
-      tester,
-    ) async {
-      final semantics = tester.ensureSemantics();
-      area = FakeTasteRepository(tasteMember(introductions: enabled), cards: 21)
-        ..answerCards(19);
-      app = TasteApp(area);
-      await app.pump(tester, name: TasteRoutes.deckName, textScale: 2);
-      await tapText(tester, 'I like it');
-      final notice = enabled
-          ? '20 answers done. We can now look for somebody. Go on, or go back to Memes.'
-          : '20 answers done. Switch on introductions in the Memes settings to meet somebody.';
-      expect(find.text(notice), findsOneWidget);
-      // A new live region is what a screen reader speaks by itself.
-      final live = isSemantics(label: notice, isLiveRegion: true);
-      expect(tester.getSemantics(find.text(notice)), live);
-      tester.takeAnnouncements();
 
-      await tester.tap(find.byTooltip('Undo'));
-      await tester.pumpAndSettle();
-      expect(area.kept['card-20']!.answer, TasteAnswer.none);
-      expect(find.text(notice), findsNothing);
-
-      await tapText(tester, 'I like it');
-      expect(area.kept['card-20']!.answer, TasteAnswer.like);
-      expect(find.text(notice), findsOneWidget);
-      expect(tester.getSemantics(find.text(notice)), isNot(live));
-      expect(tester.takeAnnouncements(), isEmpty);
-
-      await tester.tap(find.byTooltip('Skip'));
-      await tester.pumpAndSettle();
-      expect(find.text(notice), findsNothing);
-      expect(tester.takeException(), isNull);
-      semantics.dispose();
-    });
-  }
-
-  testWidgets('the notice takes no more of a tall page than it needs', (
+  testWidgets('the hint, chips and notes keep their place without jumping', (
     tester,
   ) async {
-    usePhone(tester, const Size(412, 915));
-    area = FakeTasteRepository(tasteMember(), cards: 22)..answerCards(19);
+    await open(tester);
+    final topCard = find.byKey(const ValueKey('top-card'));
+    final initialCardRect = tester.getRect(topCard);
+    final hintDy = tester
+        .getTopLeft(
+          find.text(
+            "Right: I like it. Left: not for me. Skip if you can't decide.",
+          ),
+        )
+        .dy;
+
+    await tapText(tester, 'I like it');
+    expect(
+      tester
+          .getTopLeft(
+            find.text('You liked it. Add a word if you want, or just go on.'),
+          )
+          .dy,
+      hintDy,
+    );
+    expect(tester.getRect(topCard), initialCardRect);
+
+    await tapText(tester, 'Not for me');
+    expect(tester.getTopLeft(find.text('Not for you. Noted.')).dy, hintDy);
+    expect(tester.getRect(topCard), initialCardRect);
+
+    await tapText(tester, 'Skip');
+    expect(
+      tester.getTopLeft(find.text('Skipped. That is not an answer.')).dy,
+      hintDy,
+    );
+    expect(tester.getRect(topCard), initialCardRect);
+
+    await tapText(tester, 'Undo');
+    expect(
+      tester.getTopLeft(find.text('Taken back. Answer this card again.')).dy,
+      hintDy,
+    );
+    expect(tester.getRect(topCard), initialCardRect);
+  });
+
+  testWidgets('word chips stand in one line and scroll sideways when narrow', (
+    tester,
+  ) async {
+    usePhone(tester, const Size(320, 568));
+    area = FakeTasteRepository(tasteMember(), cards: 5);
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName, textScale: 1.5);
+    await tapText(tester, 'I like it');
+    final chips = [
+      for (final word in [
+        'So me',
+        'Dark but funny',
+        'Sending this to a friend',
+      ])
+        tester.getRect(
+          find.widgetWithText(TasteChip, word, skipOffstage: false),
+        ),
+    ];
+    expect(chips[1].top, chips[0].top);
+    expect(chips[2].top, chips[0].top);
+    expect(
+      find.descendant(
+        of: find.byType(Scrollable),
+        matching: find.widgetWithText(
+          TasteChip,
+          'Sending this to a friend',
+          skipOffstage: false,
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('title is always Sort memes and position hides without room', (
+    tester,
+  ) async {
+    usePhone(tester, const Size(360, 640));
+    await open(tester, cards: 40);
+    expect(find.text('Sort memes'), findsOneWidget);
+    expect(find.text('1 of 40'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    usePhone(tester, const Size(360, 640));
+    area = FakeTasteRepository(tasteMember(), cards: 40);
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName, textScale: 2);
+    expect(find.text('Sort memes'), findsOneWidget);
+    expect(find.text('1 of 40'), findsNothing);
+    expect(find.byTooltip('Undo'), findsOneWidget);
+    expect(find.byTooltip('Skip'), findsOneWidget);
+  });
+
+  testWidgets('twentieth answer shows what happens next once per visit, '
+      'read out once, and Sort more memes keeps undo and chips working', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    area = FakeTasteRepository(tasteMember(), cards: 25)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
     app = TasteApp(area);
     await app.pump(tester, name: TasteRoutes.deckName);
-    final top = find.byKey(const ValueKey('top-card'));
-    final before = tester.getSize(top).height;
     await tapText(tester, 'I like it');
-    final notice = tester.getSize(find.textContaining('20 answers done.'));
+
+    const heading = 'Done. Now we look for somebody';
+    expect(find.byType(DeckAfterTwenty), findsOneWidget);
+    expect(find.text(heading), findsOneWidget);
+    expect(find.text('What happens next'), findsOneWidget);
     expect(
-      tester.getSize(top).height,
-      greaterThanOrEqualTo(before - notice.height - RelaySpacing.sm),
+      find.text(
+        "We look for somebody who laughs at the same things. It can take a while, and we can't promise it.",
+      ),
+      findsOneWidget,
     );
+    expect(
+      find.text('You see them here in Memes, with the memes you both like.'),
+      findsOneWidget,
+    );
+    expect(find.text('If you both say yes, a chat opens.'), findsOneWidget);
+    expect(find.text('Back to Memes'), findsOneWidget);
+    expect(find.text('Sort more memes'), findsOneWidget);
+    expect(
+      tester.getSemantics(find.text(heading)),
+      isSemantics(label: heading, isHeader: true, isLiveRegion: true),
+    );
+    tester.takeAnnouncements();
+
+    await tapText(tester, 'Sort more memes');
+    expect(find.byType(DeckAfterTwenty), findsNothing);
+    expect(find.text('21 of 25'), findsOneWidget);
+    expect(
+      find.text(
+        'You have enough answers. More make it easier to find somebody.',
+      ),
+      findsOneWidget,
+    );
+    expect(enabled(tester, 'Undo'), isTrue);
+    await tapText(tester, 'So me');
+    expect(area.kept['card-20']!.tone, TasteTone.soMe);
+
+    await tapText(tester, 'Undo');
+    expect(area.kept['card-20']!.answer, TasteAnswer.none);
+    expect(find.text('1 more, then we look for somebody'), findsOneWidget);
+
+    await tapText(tester, 'I like it');
+    expect(
+      find.byType(DeckAfterTwenty),
+      findsNothing,
+      reason: 'once per visit',
+    );
+    expect(tester.takeAnnouncements(), isEmpty);
+    semantics.dispose();
+  });
+
+  testWidgets('twentieth answer buttons navigate to Memes or previous page', (
+    tester,
+  ) async {
+    area = FakeTasteRepository(tasteMember(), cards: 25)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.hubName);
+    await tapText(tester, 'Sort memes');
+    expect(app.location, '/memes/cards');
+    await tapText(tester, 'Not for me');
+    expect(find.byType(DeckAfterTwenty), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(app.location, '/memes');
+
+    await tapText(tester, 'Sort memes');
+    expect(find.byType(DeckAfterTwenty), findsNothing);
+  });
+
+  testWidgets('Back to Memes button returns to the hub', (tester) async {
+    area = FakeTasteRepository(tasteMember(), cards: 25)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName);
+    await tapText(tester, 'Not for me');
+    await tapText(tester, 'Back to Memes');
+    expect(app.location, '/memes');
+  });
+
+  testWidgets('twentieth answer with introductions off opens settings', (
+    tester,
+  ) async {
+    area = FakeTasteRepository(tasteMember(introductions: false), cards: 25)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.switchedOff,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName);
+    expect(find.text('Introductions are off'), findsOneWidget);
+    await tapText(tester, 'I like it');
+    expect(find.text('Done sorting'), findsOneWidget);
+    expect(find.textContaining('Introductions are off'), findsOneWidget);
+    expect(find.textContaining('Now we look'), findsNothing);
+    await tapText(tester, 'Open Memes settings');
+    expect(app.location, '/memes/settings');
+  });
+
+  testWidgets('paused or already found or matched does not say we look', (
+    tester,
+  ) async {
+    area = FakeTasteRepository(tasteMember(paused: true), cards: 25)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.switchedOff,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName);
+    expect(find.text('You are paused'), findsOneWidget);
+    await tapText(tester, 'I like it');
+    expect(find.byType(DeckAfterTwenty), findsNothing);
+    expect(find.text('You are paused'), findsOneWidget);
+
+    for (final intro in [
+      tasteIntroduction(),
+      tasteIntroduction(conversationId: 'c-9'),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      area = FakeTasteRepository(tasteMember(), cards: 25)
+        ..answerCards(19)
+        ..introductionState = (introduction: intro, reason: null);
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName);
+      await tapText(tester, 'I like it');
+      expect(find.text('Done sorting'), findsOneWidget);
+      expect(find.textContaining('look'), findsNothing);
+      expect(find.text('Back to Memes'), findsOneWidget);
+      expect(find.text('Sort more memes'), findsOneWidget);
+    }
   });
 
   testWidgets('after the last card only what is true for this person', (
@@ -423,13 +637,24 @@ void main() {
     }
   });
 
-  testWidgets('the twentieth answer to the last card does not say "go on"', (
-    tester,
-  ) async {
-    await open(tester, cards: 20, answered: 19);
-    await tapText(tester, 'Not for me');
-    expect(app.location, '/memes/cards', reason: 'it has news to tell');
-    expect(find.textContaining('Go on'), findsNothing);
-    expect(find.text('You have enough answers.'), findsOneWidget);
-  });
+  testWidgets(
+    'the twentieth answer to the last card does not say "More make it easier"',
+    (tester) async {
+      area = FakeTasteRepository(tasteMember(), cards: 20)
+        ..answerCards(19)
+        ..introductionState = (
+          introduction: null,
+          reason: NoIntroduction.waiting,
+        );
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName);
+      await tapText(tester, 'Not for me');
+      expect(app.location, '/memes/cards', reason: 'it has news to tell');
+      expect(find.byType(DeckAfterTwenty), findsOneWidget);
+      await tapText(tester, 'Sort more memes');
+      expect(find.text('That was the last card.'), findsOneWidget);
+      expect(find.textContaining('More make it easier'), findsNothing);
+      expect(find.text('You have enough answers.'), findsOneWidget);
+    },
+  );
 }

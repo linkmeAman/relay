@@ -8,6 +8,7 @@ import 'package:relay/features/taste/presentation/widgets/answer_buttons.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_chip.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/taste_app.dart';
 
 const _small = Size(320, 568);
@@ -43,7 +44,10 @@ void _everywhere(
 }
 
 void main() {
-  setUpAll(initializeDateFormatting);
+  setUpAll(() async {
+    await loadGoldenFonts();
+    await initializeDateFormatting();
+  });
 
   _everywhere('every state of every page', (
     tester,
@@ -283,10 +287,16 @@ void main() {
   ) async {
     for (final introductions in [true, false]) {
       await tester.pumpWidget(const SizedBox());
-      final area = FakeTasteRepository(
-        tasteMember(introductions: introductions),
-        cards: 22,
-      )..answerCards(19);
+      final area =
+          FakeTasteRepository(
+              tasteMember(introductions: introductions),
+              cards: 22,
+            )
+            ..answerCards(19)
+            ..introductionState = (
+              introduction: null,
+              reason: NoIntroduction.waiting,
+            );
       await TasteApp(area).pump(
         tester,
         name: TasteRoutes.deckName,
@@ -296,27 +306,65 @@ void main() {
       await tapText(tester, 'I like it');
       // An overflow would be an exception.
       expect(tester.takeException(), isNull);
-      expect(find.textContaining('20 answers done.'), findsOneWidget);
+      if (introductions) {
+        expect(find.text('Done. Now we look for somebody'), findsOneWidget);
+        expect(find.text('What happens next'), findsOneWidget);
+        await tapText(tester, 'Back to Memes');
+      } else {
+        expect(find.text('Done sorting'), findsOneWidget);
+        await tapText(tester, 'Open Memes settings');
+      }
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      final second =
+          FakeTasteRepository(
+              tasteMember(introductions: introductions),
+              cards: 22,
+            )
+            ..answerCards(19)
+            ..introductionState = (
+              introduction: null,
+              reason: NoIntroduction.waiting,
+            );
+      await TasteApp(second).pump(
+        tester,
+        name: TasteRoutes.deckName,
+        textScale: textScale,
+        brightness: brightness,
+      );
+      await tapText(tester, 'I like it');
+      await tapText(tester, 'Sort more memes');
+      expect(find.text('So me', skipOffstage: false), findsOneWidget);
       final top = find.byKey(const ValueKey('top-card'));
       expect(tester.getSize(top).height, greaterThan(size == _low ? 100 : 150));
       await tapText(tester, 'Not for me');
-      expect(find.textContaining('20 answers done.'), findsNothing);
-      expect(area.kept, hasLength(21));
+      expect(second.kept, hasLength(21));
       expect(tester.takeException(), isNull);
     }
   });
 
   testWidgets('like and not for me have the same size', (tester) async {
-    for (final textScale in [1.0, 2.0]) {
-      await tester.pumpWidget(const SizedBox());
-      usePhone(tester, const Size(360, 640));
-      await TasteApp(FakeTasteRepository(tasteMember()))
-          .pump(tester, name: TasteRoutes.deckName, textScale: textScale);
-      final [yes, no] = [
-        for (final answer in ['I like it', 'Not for me'])
-          tester.getSize(find.widgetWithText(AnswerButton, answer)),
-      ];
-      expect(yes, no);
+    for (final size in [const Size(360, 640), _small]) {
+      for (final textScale in [1.0, 1.3, 2.0]) {
+        await tester.pumpWidget(const SizedBox());
+        usePhone(tester, size);
+        await TasteApp(FakeTasteRepository(tasteMember()))
+            .pump(tester, name: TasteRoutes.deckName, textScale: textScale);
+        final [yes, no] = [
+          for (final answer in ['I like it', 'Not for me'])
+            tester.getRect(find.widgetWithText(AnswerButton, answer)),
+        ];
+        expect(yes.size, no.size, reason: '$size textScale=$textScale');
+        expect(yes.height, greaterThanOrEqualTo(56));
+        if (textScale == 1.0 && size.width >= 360) {
+          expect(no.right, lessThanOrEqualTo(yes.left));
+          expect(yes.top, no.top);
+        }
+        if (textScale == 2.0) {
+          expect(yes.bottom, lessThanOrEqualTo(no.top));
+        }
+      }
     }
   });
 
@@ -349,6 +397,17 @@ void main() {
       await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
       await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     }
+    await tester.pumpWidget(const SizedBox());
+    final after20 = FakeTasteRepository(tasteMember(), cards: 22)
+      ..answerCards(19)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.waiting,
+      );
+    await TasteApp(after20).pump(tester, name: TasteRoutes.deckName);
+    await tapText(tester, 'I like it');
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     semantics.dispose();
   });
 }

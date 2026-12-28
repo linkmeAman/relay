@@ -129,7 +129,7 @@ You can sort memes without this, and change it at any time.''',
     }
     await tapJoin(tester);
     expect(app.location, TasteRoutes.hub);
-    expect(find.text('Swipe on cards'), findsOneWidget);
+    expect(find.text('Sort memes'), findsOneWidget);
     final joined = area.joined!;
     expect((joined.after, joined.adult), ('m-0', true));
     expect(joined.introductions, isFalse, reason: 'off by default');
@@ -226,7 +226,7 @@ You can sort memes without this, and change it at any time.''',
     expect(button.loading, isTrue);
     gate.complete();
     await tester.pumpAndSettle();
-    expect(find.text('Swipe on cards'), findsOneWidget);
+    expect(find.text('Sort memes'), findsOneWidget);
     expect(area.called('join'), hasLength(1));
   });
 

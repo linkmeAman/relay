@@ -93,6 +93,13 @@ final Map<String, ScreenScene> tasteScenes = {
     act: (tester) => tapText(tester, 'Not for me'),
     views: criticalViews,
   ),
+  'memes_deck_enough_off': _scene(
+    tasteMember(introductions: false),
+    path: '/memes/cards',
+    answers: 19,
+    act: (tester) => tapText(tester, 'Not for me'),
+    views: criticalViews,
+  ),
   'memes_deck_end': _scene(
     tasteMember(),
     path: '/memes/cards',

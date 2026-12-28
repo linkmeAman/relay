@@ -11,8 +11,8 @@ import 'taste_chip.dart';
 import 'taste_labels.dart';
 import 'text_room.dart';
 
-/// What the last step did, and after a like the optional word. Its height
-/// never changes, so the cards stay where they are.
+/// What the last step did, and after a like the optional word. Both slots keep
+/// their place and height so nothing jumps when a card is answered.
 class DeckFeedback extends StatelessWidget {
   const DeckFeedback({
     super.key,
@@ -25,72 +25,68 @@ class DeckFeedback extends StatelessWidget {
   final bool unsaved;
   final ValueChanged<TasteTone> onTone;
 
-  /// The shares of a row that the words take, by their length.
-  static const Map<TasteTone, int> _shares = {
-    TasteTone.soMe: 5,
-    TasteTone.darkButFunny: 7,
-    TasteTone.sendingToFriend: 9,
-  };
-
-  /// What a chosen chip needs beside its word.
-  static const double _chipSides =
-      RelaySpacing.md * 2 + RelaySize.iconStatus + RelaySpacing.xs;
-
   static TextStyle? _style(BuildContext context) =>
       Theme.of(context).textTheme.labelMedium;
 
-  static double _chips(BuildContext context) => math.max(
-    RelaySize.touch,
-    MediaQuery.textScalerOf(context).scale(RelaySpacing.xl) + RelaySpacing.md,
-  );
-
-  /// The height it takes at [width]: the longest note, and the words.
-  static double heightAt(BuildContext context, double width) {
+  static double _noteHeight(BuildContext context, double width) {
     final l10n = AppLocalizations.of(context);
-    final note = [
-      l10n.tasteHint,
-      l10n.tasteUnsaved,
-      l10n.tasteTakenBack,
-      l10n.tasteNotedPass,
-      l10n.tasteNotedSkip,
-      l10n.tasteWhyLiked,
-    ].map((text) => textHeight(context, text, _style(context), width));
-    return note.reduce(math.max) + RelaySpacing.xs + _chips(context);
+    return [
+          l10n.tasteHint,
+          l10n.tasteUnsaved,
+          l10n.tasteTakenBack,
+          l10n.tasteNotedPass,
+          l10n.tasteNotedSkip,
+          l10n.tasteWhyLiked,
+        ]
+        .map((text) => textHeight(context, text, _style(context), width))
+        .reduce(math.max);
   }
 
-  /// Whether the words stand beside each other, whole, also a chosen one.
-  static bool _inOneRow(BuildContext context, double width) {
+  static double _chips(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final shares = _shares.values.fold(0, (sum, share) => sum + share);
-    final room = width - RelaySpacing.sm * (_shares.length - 1);
-    // Two lines fit in a chip as long as the words are not enlarged much.
-    return _chips(context) <= RelaySize.touch &&
-        _shares.entries.every(
-          (entry) => textFits(
+    // One line of labelMedium inside RelayChoiceChip (vertical sm*2 + 2dp border).
+    return math.max(
+      RelaySize.touch,
+      textHeight(
             context,
-            toneLabel(l10n, entry.key),
+            l10n.tasteToneSoMe,
             _style(context),
-            room * entry.value / shares - _chipSides,
-            lines: 2,
-          ),
-        );
+            double.infinity,
+          ) +
+          RelaySpacing.sm * 2 +
+          RelaySpacing.xs,
+    );
   }
+
+  /// The height it takes at [width]: the longest note, and one line of chips.
+  static double heightAt(BuildContext context, double width) =>
+      _noteHeight(context, width) + RelaySpacing.xs + _chips(context);
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final liked = deck.last?.answer == TasteAnswer.like;
+      final noteHeight = _noteHeight(context, constraints.maxWidth);
+      final chipsHeight = _chips(context);
       return SizedBox(
-        height: heightAt(context, constraints.maxWidth),
-        child: liked
-            ? Column(
-                children: [
-                  _note(context),
-                  const SizedBox(height: RelaySpacing.xs),
-                  Expanded(child: _words(context, constraints.maxWidth)),
-                ],
-              )
-            : Center(child: _note(context)),
+        height: noteHeight + RelaySpacing.xs + chipsHeight,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: noteHeight,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: _note(context),
+              ),
+            ),
+            const SizedBox(height: RelaySpacing.xs),
+            SizedBox(
+              height: chipsHeight,
+              child: liked ? _words(context, constraints.maxWidth) : null,
+            ),
+          ],
+        ),
       );
     },
   );
@@ -120,22 +116,16 @@ class DeckFeedback extends StatelessWidget {
       selected: deck.last?.tone == tone,
       onTap: () => onTone(tone),
     );
-    if (_inOneRow(context, width)) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        spacing: RelaySpacing.sm,
-        children: [
-          for (final MapEntry(key: tone, value: share) in _shares.entries)
-            Flexible(flex: share, child: chip(tone)),
-        ],
-      );
-    }
-    // Whole words that scroll sideways, rather than cut ones.
+    // One line that scrolls sideways when needed, never wrapping onto two lines.
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      child: Row(
-        spacing: RelaySpacing.sm,
-        children: [for (final tone in _shares.keys) chip(tone)],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: width),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          spacing: RelaySpacing.sm,
+          children: [for (final tone in TasteTone.values) chip(tone)],
+        ),
       ),
     );
   }

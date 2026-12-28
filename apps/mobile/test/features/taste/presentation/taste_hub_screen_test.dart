@@ -189,7 +189,7 @@ void main() {
       findsOneWidget,
     );
     for (final (row, path) in [
-      ('Swipe on cards', '/memes/cards'),
+      ('Sort memes', '/memes/cards'),
       ('Introduction', '/memes/introduction'),
       ('Your taste', '/memes/yours'),
     ]) {
@@ -311,7 +311,7 @@ void main() {
         ),
         'First, sort some memes' => (
           'Like the ones that make you laugh. After 20 answers we can look for somebody with the same humour. You have 19.',
-          'Swipe on cards',
+          'Sort memes',
         ),
         'We are looking for somebody' => (
           "You don't have to do anything. When we find somebody who laughs at the same things, they appear here. It can take a while, and we can't promise it.",
@@ -332,7 +332,7 @@ void main() {
         ),
       };
       expect(find.text(body), findsOneWidget);
-      expect(find.text(button), findsOneWidget);
+      expect(find.widgetWithText(RelayButton, button), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
   });

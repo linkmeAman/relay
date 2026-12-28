@@ -242,7 +242,7 @@ void main() {
   testWidgets('the three reasons for nobody', (tester) async {
     await nobody(tester, NoIntroduction.notEnoughAnswers, answered: 5);
     expect(find.textContaining('Answer 15 more cards'), findsOneWidget);
-    await tapText(tester, 'Swipe on cards');
+    await tapText(tester, 'Sort memes');
     expect(app.location, '/memes/cards');
 
     for (final reason in [NoIntroduction.waiting, NoIntroduction.unknown]) {
@@ -282,7 +282,7 @@ void main() {
     app = TasteApp(area);
     await app.pump(tester, name: TasteRoutes.introductionName);
     expect(find.text('Nobody right now'), findsOneWidget);
-    expect(find.text('Swipe on cards'), findsNothing);
+    expect(find.text('Sort memes'), findsNothing);
     await tapText(tester, 'See your taste');
     expect(app.location, '/memes/yours');
   });

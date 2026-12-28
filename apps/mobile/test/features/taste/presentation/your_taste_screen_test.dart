@@ -24,7 +24,7 @@ void main() {
   testWidgets('nothing yet leads to the cards', (tester) async {
     await open(tester);
     expect(find.textContaining('Nothing to count yet'), findsOneWidget);
-    await tapText(tester, 'Swipe on cards');
+    await tapText(tester, 'Sort memes');
     expect(app.location, '/memes/cards');
   });
 
