@@ -397,6 +397,50 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('the introduction says an answer and a match once, not what the '
+      'page before told', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final live = find.semantics.byPredicate(
+      (node) => node.flagsCollection.isLiveRegion,
+    );
+    await open(tester);
+    area.introductionState = (introduction: tasteIntroduction(), reason: null);
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      await tapText(tester, 'Meet Mango');
+      expect(find.text('Interested'), findsOneWidget);
+      expect(live, findsNothing, reason: 'opened $i');
+      app.router.pop();
+      await tester.pumpAndSettle();
+    }
+    await tapText(tester, 'Meet Mango');
+    await tapText(tester, 'Interested');
+    expect(live, findsOne, reason: 'the own answer');
+    area.introductionState = (
+      introduction: tasteIntroduction(reply: IntroductionReply.interested),
+      reason: null,
+    );
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    expect(live, findsNothing, reason: 'the next read');
+    area.introductionState = (
+      introduction: tasteIntroduction(
+        reply: IntroductionReply.interested,
+        conversationId: 'c-9',
+      ),
+      reason: null,
+    );
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    expect(find.text('Open the chat'), findsOneWidget);
+    expect(live, findsOne, reason: 'the match');
+    await tester.pump(_every);
+    await tester.pumpAndSettle();
+    expect(live, findsNothing, reason: 'the read after the match');
+    semantics.dispose();
+  });
+
   for (final straight in [true, false]) {
     testWidgets('found while the cards are on top, opened '
         '${straight ? 'by a link' : 'from the first page'}: not said a second '

@@ -21,6 +21,7 @@ class RelayEmptyView extends StatelessWidget {
     required this.title,
     this.message,
     this.action,
+    this.liveRegion = false,
   }) : assert(
          illustration != null || icon != null,
          'RelayEmptyView needs an illustration',
@@ -33,6 +34,7 @@ class RelayEmptyView extends StatelessWidget {
     required this.title,
     this.message,
     this.action,
+    this.liveRegion = false,
   }) : illustration = null;
 
   final RelayIllustrationKind? illustration;
@@ -40,6 +42,9 @@ class RelayEmptyView extends StatelessWidget {
   final String title;
   final String? message;
   final Widget? action;
+
+  /// Whether a screen reader says the words by itself.
+  final bool liveRegion;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +68,7 @@ class RelayEmptyView extends StatelessWidget {
           );
     return Semantics(
       container: true,
+      liveRegion: liveRegion,
       child: Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: RelaySpacing.xl,

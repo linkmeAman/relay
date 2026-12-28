@@ -49,7 +49,7 @@ class IntroductionScreen extends ConsumerWidget {
           child: child,
         );
         final view = ref.watch(introductionProvider);
-        final page = switch (view) {
+        Widget page(bool spoken) => switch (view) {
           IntroductionLoading() => message(const TasteLoadingView()),
           IntroductionFailed(:final failure) => message(
             TasteErrorView(
@@ -62,6 +62,7 @@ class IntroductionScreen extends ConsumerWidget {
             message(
               RelayEmptyView(
                 illustration: RelayIllustrationKind.success,
+                liveRegion: spoken,
                 title: l10n.tasteMatchTitle,
                 message: l10n.tasteMatchBody(nickname),
                 action: RelayButton(
@@ -87,23 +88,46 @@ class IntroductionScreen extends ConsumerWidget {
           IntroductionOpen(:final introduction, :final busy) => _Open(
             introduction,
             busy: busy,
+            spoken: spoken,
             topBanner: topBanner,
           ),
         };
+        // The page before told what is there at first.
+        final told = SaysOnce(
+          news: switch (view) {
+            IntroductionOpen(:final introduction) => (
+              introduction.id,
+              introduction.reply,
+            ),
+            IntroductionMatched(:final conversationId) => conversationId,
+            _ => null,
+          },
+          read: view,
+          knownAtFirst: true,
+          builder: (_, spoken) => page(spoken),
+        );
         // What to do in danger stays until the person leaves the page.
         return view is IntroductionReported
-            ? page
-            : IntroductionWatch(child: page);
+            ? told
+            : IntroductionWatch(child: told);
       },
     );
   }
 }
 
 class _Open extends ConsumerWidget {
-  const _Open(this.introduction, {required this.busy, required this.topBanner});
+  const _Open(
+    this.introduction, {
+    required this.busy,
+    required this.spoken,
+    required this.topBanner,
+  });
 
   final TasteIntroduction introduction;
   final bool busy;
+
+  /// Whether a screen reader says by itself what happens now.
+  final bool spoken;
   final Widget? topBanner;
 
   Future<void> _reply(
@@ -172,11 +196,7 @@ class _Open extends ConsumerWidget {
             _Shared(introduction.shared),
           ],
           const SizedBox(height: RelaySpacing.md),
-          SaysOnce(
-            news: (introduction.id, introduction.reply),
-            read: introduction,
-            builder: (_, spoken) => _WhatHappens(introduction, spoken: spoken),
-          ),
+          _WhatHappens(introduction, spoken: spoken),
           if (large) ...[
             const SizedBox(height: RelaySpacing.md),
             change,
