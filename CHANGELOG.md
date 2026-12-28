@@ -4,25 +4,29 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-27
+## [0.3.0] - 2026-12-28
 
-Update the server first, then the app and the terminal client. An older version of the app can't open the chats on the phone afterwards.
+Update the server first, then the app and the terminal client. An older version of the app can't open the chats on the phone afterwards. The file `relay-v0.3.0-android.apk` fits every supported phone; the smaller files are each for one processor type.
 
 ### Added
-- Block a person from the three-dot button of a chat or from chat info. You then can't message each other, the chat stays, and they are not told. Settings > Privacy > Blocked people shows everyone you blocked, and you can unblock them there. This needs a server that offers blocking.
+- Block a person from the three-dot button of a chat or from chat info. You then can't message each other, the chat stays, and they are not told. Settings > Privacy > Blocked people lists the people you blocked, and you can unblock them there. This needs a server that offers blocking.
+- Choose how Relay looks under Settings > Look: Fresh (light), Sunset (dark) or Pop (dark). Every new installation and every update starts with Fresh. The choice is saved on this phone only, and Relay no longer follows the phone's dark mode.
+- Report a person from the three-dot button of a chat or from chat info. The person running your server gets the reason and who is involved, not your messages. Reporting also blocks the person, unless their account no longer exists, and they are not told. This needs a server that offers blocking.
 - Text you typed but did not send stays in its chat after you close the app or restart the phone. The chat list shows it as "Draft:". Relay keeps text up to the last completed save and tells you if a save fails.
 - Tap the picture or the name at the top of a chat to see who it is with, when it started, and to copy the username. The three-dot button offers the same.
 - Without a connection, "You" shows your saved username and email, with a note and Retry.
 - Settings > Account > Delete account removes your account after you enter your password again. Messages you sent are hidden but stay on the server, and copies on other devices can't be recalled. It is for testing, only on a private server whose owner switched it on and is its only user; restoring an older backup there brings the account back. A chat with a deleted account shows "Deleted user".
 
 ### Changed
+- Sign-in, chats, You, settings and devices have a new design.
 - The sign-in screen has one entry, "Verify email", for people who still have to confirm their email. It replaces "Enter email code".
 - Signing out warns that unsent text on this phone is removed, and asks first when your local data can't be opened.
 - Signing up, confirming an email and resetting a password now answer in steps of half a second.
-- For the person running the server: this version changes the database, and once people can block each other you cannot go back to the older server. Make a backup, run `relay-server migrate` before you start the new version, and follow the steps in `docs/release.md`. Build the server and the terminal client from the tag `v0.3.0`.
+- For the person running the server: this version changes the database, and once people can block each other you cannot go back to the older server. Make a backup, run `relay-server migrate` before you start the new version, and follow the steps in `docs/release.md`. Build the server and the terminal client from the tag `v0.3.0`. `relay-server matching-reports` lists the reports people sent.
 
 ### Fixed
 - If Relay can't tell whether a message was sent, the chat says so and offers "Try again". That never sends the message twice.
+- A chat you scrolled up in keeps its place when new messages arrive while another page is open on top of it.
 - Signing out finishes even when the app gets no answer or the phone's storage hangs, and the app warns you if saved sign-in details can't be removed.
 - The keyboard stays open when an error under a field appears or goes away while you type.
 - The sign-in, sign-up, code and password screens are easier to use on small phones, in landscape and with large text. The Tab key and "next" follow the fields and buttons.
@@ -32,6 +36,7 @@ Update the server first, then the app and the terminal client. An older version 
 ### Known limitations
 - No push notifications; keep the app open and connected to receive messages.
 - After switching between Wi-Fi and mobile data, reconnecting can take a while. Reopening the app helps.
+- The app doesn't tell you when a new version is out. Download it from the release page.
 - Android only.
 - For development testing only, on a server run by someone you know. Do not send sensitive information.
 - When the app can't repair damaged saved chats by itself, you have to reset them by hand with "Reset local data on this device"; unsent text and messages that were not sent yet are then lost.
