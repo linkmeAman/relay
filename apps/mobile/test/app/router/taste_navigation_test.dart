@@ -526,6 +526,47 @@ void main() {
       expect(app.location, AppRoutes.chats);
     });
 
+    for (final page in ['introduction', 'cards']) {
+      testWidgets(
+        'after the chat was opened from the $page page, Memes is back '
+        'at its first page and says who was found next',
+        (tester) async {
+          final app = _App(
+            taste: true,
+            area: FakeTasteRepository(tasteMember()),
+          );
+          await app.pump(tester);
+          await _tap(tester, 'Memes');
+          app.router.go('/memes/$page');
+          await tester.pumpAndSettle();
+          app.area.introductionState = (
+            introduction: tasteIntroduction(
+              reply: IntroductionReply.interested,
+              conversationId: 'c-1',
+            ),
+            reason: null,
+          );
+          await tester.pump(IntroductionWatch.every);
+          await tester.pumpAndSettle();
+          if (page == 'cards') await _tap(tester, 'See');
+          await _tap(tester, 'Open the chat');
+          expect(find.byType(ConversationScreen), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(app.location, AppRoutes.chats);
+
+          app.area.introductionState = (
+            introduction: tasteIntroduction(id: 'i-2'),
+            reason: null,
+          );
+          await _tap(tester, 'Memes');
+          expect(app.location, TasteRoutes.hub);
+          expect(find.text('We found somebody'), findsOneWidget);
+          expect(find.byType(IntroductionScreen), findsNothing);
+        },
+      );
+    }
+
     testWidgets('Memes looks for news only while it is the place in sight', (
       tester,
     ) async {

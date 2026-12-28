@@ -58,10 +58,11 @@ List<TasteCard> tasteCards(int count) => [
 ];
 
 TasteIntroduction tasteIntroduction({
+  String id = 'i-1',
   IntroductionReply? reply,
   String? conversationId,
 }) => TasteIntroduction(
-  id: 'i-1',
+  id: id,
   nickname: 'Mango',
   shared: tasteCards(3),
   closesAt: DateTime(2027, 1, 4, 18),
