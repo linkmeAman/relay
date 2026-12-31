@@ -16,14 +16,15 @@ class RemindersTest {
         val alerts = mutableMapOf<String, String?>()
         var failSave = false
         var failCancel = false
+        var failFor: String? = null
         override fun load() = timesFromValues(values)
         override fun save(times: Map<String, Long>) { check(!failSave); values = times }
         override fun schedule(item: Item) { alarms[item.id] = item.at to item.text }
         override fun restore(id: String, at: Long) { alarms[id] = at to alarms[id]?.second }
-        override fun cancel(id: String) { check(!failCancel); alarms.remove(id) }
+        override fun cancel(id: String) { check(!failCancel && id != failFor); alarms.remove(id) }
         override fun show(id: String, at: Long, text: String?) { alerts[id] = text }
         override fun shown() = alerts.keys.toSet()
-        override fun dismiss(id: String) { alerts.remove(id) }
+        override fun dismiss(id: String) { check(id != failFor); alerts.remove(id) }
     }
     private val fake = Fake()
     private val reminders = Reminders(fake) { now }
@@ -117,6 +118,19 @@ class RemindersTest {
         fails { reminders.clear() }
         fire(a)
         assertTrue(fake.alerts.isEmpty())
+    }
+    @Test fun clearRemovesTheOthersWhenOneFails() {
+        val items = listOf(Item(a, 2_000, "one"), Item(b, 2_000, "two"), Item(c, 9_000, "three"))
+        reminders.sync("u", items)
+        now = 2_000
+        fire(a); fire(b)
+        fake.alarms[a] = 2_000L to "one"
+        fake.values = fake.values + (a to 2_000L)
+        fake.failFor = a
+        fails { reminders.clear() }
+        assertEquals(setOf(a), fake.alerts.keys)
+        assertEquals(setOf(a), fake.alarms.keys)
+        assertTrue(fake.values.isEmpty())
     }
     @Test fun syncKeepsOnlyAlertsOfRemindersThatAreStillDue() {
         reminders.sync("u", listOf(Item(a, 2_000, "one"), Item(b, 2_000, "two")))

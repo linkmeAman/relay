@@ -65,16 +65,16 @@ class Reminders(private val system: ReminderSystem, private val now: () -> Long)
         coming.forEach(system::schedule)
     }
 
-    /** After sign-out: no alarm and no alert is left. */
+    /** After sign-out: no alarm and no alert is left. One that can't be removed doesn't keep the others. */
     fun clear() {
         val old = system.load()
         lastAccount = null
-        try {
-            system.save(emptyMap())
-        } finally {
-            old.keys.forEach(system::cancel)
-            system.shown().forEach(system::dismiss)
-        }
+        val results = listOf(runCatching { system.save(emptyMap()) }) +
+            old.keys.map { runCatching { system.cancel(it) } } +
+            runCatching { system.shown() }.let { shown ->
+                shown.getOrDefault(emptySet()).map { runCatching { system.dismiss(it) } } + shown
+            }
+        results.forEach { it.getOrThrow() }
     }
 
     /** After a restart or an app update. A time that passed meanwhile alerts at once. */
