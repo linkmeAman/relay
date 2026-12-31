@@ -29,18 +29,21 @@ class RelayChoiceRow extends StatelessWidget {
   );
 }
 
-/// A compact selectable choice, with a check when selected.
+/// A compact selectable choice, with a check when selected. With [expand] it
+/// fills its place and looks like a button: larger text in the middle.
 class RelayChoiceChip extends StatelessWidget {
   const RelayChoiceChip({
     super.key,
     required this.label,
     required this.selected,
     required this.onTap,
+    this.expand = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback? onTap;
+  final bool expand;
 
   @override
   Widget build(BuildContext context) => _Choice(
@@ -49,6 +52,7 @@ class RelayChoiceChip extends StatelessWidget {
     onTap: onTap,
     multiple: true,
     chip: true,
+    expand: expand,
   );
 }
 
@@ -59,6 +63,7 @@ class _Choice extends StatelessWidget {
     required this.onTap,
     required this.multiple,
     required this.chip,
+    this.expand = false,
   });
 
   final String label;
@@ -66,6 +71,7 @@ class _Choice extends StatelessWidget {
   final VoidCallback? onTap;
   final bool multiple;
   final bool chip;
+  final bool expand;
 
   @override
   Widget build(BuildContext context) {
@@ -104,7 +110,12 @@ class _Choice extends StatelessWidget {
                   vertical: RelaySpacing.sm,
                 ),
                 child: Row(
-                  mainAxisSize: chip ? MainAxisSize.min : MainAxisSize.max,
+                  mainAxisSize: chip && !expand
+                      ? MainAxisSize.min
+                      : MainAxisSize.max,
+                  mainAxisAlignment: expand
+                      ? MainAxisAlignment.center
+                      : MainAxisAlignment.start,
                   children: [
                     if (chip && selected) ...[
                       Icon(
@@ -118,9 +129,12 @@ class _Choice extends StatelessWidget {
                       Flexible(
                         child: Text(
                           label,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: foreground,
-                          ),
+                          textAlign: expand ? TextAlign.center : null,
+                          style:
+                              (expand
+                                      ? theme.textTheme.labelLarge
+                                      : theme.textTheme.labelMedium)
+                                  ?.copyWith(color: foreground),
                         ),
                       )
                     else
