@@ -8,11 +8,30 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
-            // These functions are ignored because they are not marked as `pub`: `message_card`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+            // These functions are ignored because they are not marked as `pub`: `message_card`, `parse_day`, `puzzle_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 
-            /// All reminders, open ones first. Ones done more than 30 days ago are removed.
+            /// Open a puzzle with what was done before. An identifier that isn't valid is an error.
+Future<CampfireBoard>  campfireOpen({required String puzzleId }) => RustLib.instance.api.crateApiTogetherCampfireOpen(puzzleId: puzzleId);
+
+/// Keep the board and check it. A solved game never changes any more.
+Future<CampfireBoard>  campfireSave({required String puzzleId , required String cells , required PlatformInt64 activeMs }) => RustLib.instance.api.crateApiTogetherCampfireSave(puzzleId: puzzleId, cells: cells, activeMs: activeMs);
+
+/// Place the next fire or take a wrong one away on the board last saved, and count it.
+Future<CampfireBoard>  campfireHint({required String puzzleId , required PlatformInt64 activeMs }) => RustLib.instance.api.crateApiTogetherCampfireHint(puzzleId: puzzleId, activeMs: activeMs);
+
+/// Identifiers of the solved daily puzzles from one to another, both included.
+Future<List<String>>  campfireSolvedDays({required String fromId , required String toId }) => RustLib.instance.api.crateApiTogetherCampfireSolvedDays(fromId: fromId, toId: toId);
+
+/// Which of these puzzles the user has solved. Invalid IDs are left out; only the first 200 valid
+/// IDs are looked up.
+Future<List<String>>  campfireSolved({required List<String> puzzleIds }) => RustLib.instance.api.crateApiTogetherCampfireSolved(puzzleIds: puzzleIds);
+
+/// The message that shares a solved puzzle; send it like any other message.
+Future<String>  campfireShareText({required String puzzleId }) => RustLib.instance.api.crateApiTogetherCampfireShareText(puzzleId: puzzleId);
+
+/// All reminders, open ones first. Ones done more than 30 days ago are removed.
 Future<List<ReminderEntry>>  reminderList() => RustLib.instance.api.crateApiTogetherReminderList();
 
 /// Add a reminder. A shared one also sends its card to the chat.
@@ -35,25 +54,177 @@ Future<void>  reminderDelete({required String id }) => RustLib.instance.api.crat
 /// True when the list changed.
 Future<bool>  reminderRefresh({String? conversationId }) => RustLib.instance.api.crateApiTogetherReminderRefresh(conversationId: conversationId);
 
-            /// The card that a message text stands for. `Debug` leaves the text out (`SEC-001`).
-class MessageCard  {
-                /// What the card says.
-final MessageCardKind kind;
-/// Reminder identifier.
-final String id;
-/// Reminder text.
-final String text;
-/// When the reminder is due, in unix seconds; 0 for one that is done.
-final PlatformInt64 dueAt;
+/// Return the two choices of `day`'s fireside question (`YYYY-MM-DD`). An invalid day is an error.
+FiresideQuestion  firesideQuestion({required String day }) => RustLib.instance.api.crateApiTogetherFiresideQuestion(day: day);
 
-                const MessageCard({required this.kind ,required this.id ,required this.text ,required this.dueAt ,});
+/// Queue this user's answer to `day`'s fireside question in `conversation_id`.
+Future<FiresideResult>  firesideAnswer({required String conversationId , required String day , required FiresideChoice choice }) => RustLib.instance.api.crateApiTogetherFiresideAnswer(conversationId: conversationId, day: day, choice: choice);
+
+/// Read the first fireside answer of each person in `conversation_id` for `day`.
+Future<FiresideAnswers>  firesideAnswers({required String conversationId , required String day }) => RustLib.instance.api.crateApiTogetherFiresideAnswers(conversationId: conversationId, day: day);
+
+            /// One Campfire puzzle and how far the user is with it.
+class CampfireBoard  {
+                /// Puzzle identifier.
+final String puzzleId;
+/// Cells on one side.
+final int size;
+/// The camp of every cell, row by row, from 0.
+final Uint8List areas;
+/// One character per cell: `.` empty, `x` mark, `f` fire.
+final String cells;
+/// Time spent, in milliseconds.
+final PlatformInt64 activeMs;
+/// Hints used.
+final int hints;
+/// When it was solved, in unix seconds.
+final PlatformInt64? solvedAt;
+/// Cells with a fire that breaks a rule.
+final Uint8List conflicts;
+/// Extra rule for this puzzle's night.
+final CampfireNight night;
+/// Wet or smoking cells in row-major order; empty for clear and wind nights.
+final Uint8List nightCells;
+/// Whether a rule of the night is broken right now.
+final bool nightBroken;
+
+                const CampfireBoard({required this.puzzleId ,required this.size ,required this.areas ,required this.cells ,required this.activeMs ,required this.hints ,this.solvedAt ,required this.conflicts ,required this.night ,required this.nightCells ,required this.nightBroken ,});
 
 
 
 
 
         @override
-        int get hashCode => kind.hashCode^id.hashCode^text.hashCode^dueAt.hashCode;
+        int get hashCode => puzzleId.hashCode^size.hashCode^areas.hashCode^cells.hashCode^activeMs.hashCode^hints.hashCode^solvedAt.hashCode^conflicts.hashCode^night.hashCode^nightCells.hashCode^nightBroken.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is CampfireBoard &&
+                runtimeType == other.runtimeType
+                && puzzleId == other.puzzleId&& size == other.size&& areas == other.areas&& cells == other.cells&& activeMs == other.activeMs&& hints == other.hints&& solvedAt == other.solvedAt&& conflicts == other.conflicts&& night == other.night&& nightCells == other.nightCells&& nightBroken == other.nightBroken;
+
+            }
+
+/// Extra rule for a Campfire puzzle's night.
+enum CampfireNight {
+                    /// No extra rule.
+clear,
+/// Wet cells cannot hold a fire.
+rain,
+/// At most one fire on each top-left to bottom-right diagonal.
+windFalling,
+/// At most one fire on each bottom-left to top-right diagonal.
+windRising,
+/// Smoking cells hold no fire and need one fire right next to them.
+smoke,
+                    ;
+                    
+                }
+
+/// The first fireside answer of each person in a chat for one day.
+class FiresideAnswers  {
+                /// This user's first answer (confirmed or waiting), if any.
+final FiresideChoice? mine;
+/// The other person's first confirmed answer, if any.
+final FiresideChoice? theirs;
+
+                const FiresideAnswers({this.mine ,this.theirs ,});
+
+
+
+
+
+        @override
+        int get hashCode => mine.hashCode^theirs.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is FiresideAnswers &&
+                runtimeType == other.runtimeType
+                && mine == other.mine&& theirs == other.theirs;
+
+            }
+
+/// One of the two choices of a fireside question.
+enum FiresideChoice {
+                    /// First choice.
+first,
+/// Second choice.
+second,
+                    ;
+                    
+                }
+
+/// The two choices of a day's fireside question. `Debug` leaves the texts out (`SEC-001`).
+class FiresideQuestion  {
+                /// First choice.
+final String first;
+/// Second choice.
+final String second;
+
+                const FiresideQuestion({required this.first ,required this.second ,});
+
+
+
+
+
+        @override
+        int get hashCode => first.hashCode^second.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is FiresideQuestion &&
+                runtimeType == other.runtimeType
+                && first == other.first&& second == other.second;
+
+            }
+
+/// What became of sending a fireside answer.
+enum FiresideResult {
+                    /// The answer was queued to send.
+sent,
+/// This user already answered this day's question in this chat.
+alreadyAnswered,
+/// The chat takes no message.
+cannotShare,
+                    ;
+                    
+                }
+
+/// The card that a message text stands for. `Debug` leaves the text out (`SEC-001`).
+class MessageCard  {
+                /// Which of the fields below are set.
+final MessageCardKind kind;
+/// Puzzle, reminder or fireside day identifier.
+final String id;
+/// Reminder text; empty for the other kinds.
+final String text;
+/// When the reminder is due, in unix seconds; 0 for the other kinds.
+final PlatformInt64 dueAt;
+/// Time to solve the puzzle; 0 for the other kinds.
+final int seconds;
+/// Hints used for the puzzle; 0 for the other kinds.
+final int hints;
+/// Chosen fireside option; `None` for the other kinds.
+final FiresideChoice? choice;
+
+                const MessageCard({required this.kind ,required this.id ,required this.text ,required this.dueAt ,required this.seconds ,required this.hints ,this.choice ,});
+
+
+
+
+
+        @override
+        int get hashCode => kind.hashCode^id.hashCode^text.hashCode^dueAt.hashCode^seconds.hashCode^hints.hashCode^choice.hashCode;
 
 
 
@@ -62,16 +233,20 @@ final PlatformInt64 dueAt;
             identical(this, other) ||
             other is MessageCard &&
                 runtimeType == other.runtimeType
-                && kind == other.kind&& id == other.id&& text == other.text&& dueAt == other.dueAt;
+                && kind == other.kind&& id == other.id&& text == other.text&& dueAt == other.dueAt&& seconds == other.seconds&& hints == other.hints&& choice == other.choice;
 
             }
 
 /// What a message card is about.
 enum MessageCardKind {
-                    /// A reminder for both people.
+                    /// Somebody solved a Campfire puzzle.
+campfire,
+/// A reminder for both people.
 reminder,
 /// A shared reminder is done.
 reminderDone,
+/// Somebody answered a daily fireside question.
+pick,
                     ;
                     
                 }

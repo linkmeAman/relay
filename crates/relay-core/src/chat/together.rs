@@ -1,16 +1,44 @@
-//! Reminders (ADR-077) of this store's user.
+//! Campfire games (ADR-076) and reminders (ADR-077) of this store's user.
 use super::{ChatService, pending_send};
 use crate::{
     AccountApi, CoreError,
-    cards::{self, Card},
+    campfire::{self, Hint, Puzzle, PuzzleId},
+    cards::{self, Card, Choice},
     chat::ports::ChatApi,
+    questions::{self, Day},
 };
 use relay_domain::{ClientMessageId, ConversationId, IdGenerator, UuidV7Generator};
-use relay_storage::{ConversationOverview, Reminder, ReminderAdded, StorageError, Store};
-use std::time::{SystemTime, UNIX_EPOCH};
+use relay_storage::{
+    BodyMatch, ConversationOverview, Game, PickQueued, Reminder, ReminderAdded, StorageError, Store,
+};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 /// Done reminders are kept this long, in seconds.
 const DONE_KEPT: i64 = 30 * 24 * 60 * 60;
+/// The longest time a card can show, in milliseconds.
+const LONGEST_GAME: i64 = 359_999_000;
+
+/// One puzzle and how far the user is with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameState {
+    /// The puzzle with its areas.
+    pub puzzle: Arc<Puzzle>,
+    /// One character per cell, row by row: `.` empty, `x` mark, `f` fire.
+    pub cells: String,
+    /// Time spent, in milliseconds.
+    pub active_ms: i64,
+    /// Number of hints used.
+    pub hints: u8,
+    /// When it was solved, in unix seconds.
+    pub solved_at: Option<i64>,
+    /// Cells with a fire that breaks a rule.
+    pub conflicts: Vec<u8>,
+    /// Whether a rule of the night is broken right now.
+    pub night_broken: bool,
+}
 
 /// A reminder with the handle of the other person of its chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +79,20 @@ pub enum ReminderRefused {
     Gone,
 }
 
+/// Why a fireside answer was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickRefused {
+    /// This user already answered this day's question in this chat.
+    AlreadyAnswered,
+    /// The chat takes no message.
+    CannotShare,
+}
+
+/// The two choices of `day`'s fireside question.
+pub fn question_today(day: Day) -> (&'static str, &'static str) {
+    questions::pair(day)
+}
+
 fn unix_seconds() -> Result<i64, CoreError> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -69,6 +111,57 @@ fn new_reminder_id() -> String {
             char::from(letter)
         })
         .collect()
+}
+
+/// The puzzle of `id`. The last one is kept: a board is saved after every few taps.
+async fn puzzle(id: PuzzleId) -> Result<Arc<Puzzle>, CoreError> {
+    static LAST: Mutex<Option<Arc<Puzzle>>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = last().as_ref().filter(|puzzle| puzzle.id == id) {
+        return Ok(known.clone());
+    }
+    let made = tokio::task::spawn_blocking(move || campfire::puzzle(id).map(Arc::new))
+        .await
+        .map_err(|_| CoreError::Internal)??;
+    *last() = Some(made.clone());
+    Ok(made)
+}
+
+fn fires(cells: &str) -> Vec<u8> {
+    (0..=u8::MAX)
+        .zip(cells.bytes())
+        .filter_map(|(cell, kind)| (kind == b'f').then_some(cell))
+        .collect()
+}
+
+fn fits(puzzle: &Puzzle, cells: &str) -> bool {
+    cells.len() == puzzle.areas.len() && cells.bytes().all(|c| matches!(c, b'.' | b'x' | b'f'))
+}
+
+fn stored_game(s: &Store, puzzle: &Puzzle) -> Result<Game, StorageError> {
+    let id = puzzle.id.to_string();
+    let known = s.game(&id)?.filter(|game| fits(puzzle, &game.cells));
+    Ok(known.unwrap_or_else(|| Game {
+        puzzle_id: id,
+        cells: ".".repeat(puzzle.areas.len()),
+        active_ms: 0,
+        hints: 0,
+        solved_at: None,
+        updated_at: 0,
+    }))
+}
+
+fn state(puzzle: Arc<Puzzle>, game: Game) -> GameState {
+    let checked = campfire::check(&puzzle, &fires(&game.cells));
+    GameState {
+        conflicts: checked.conflicts,
+        night_broken: checked.night_broken,
+        puzzle,
+        cells: game.cells,
+        active_ms: game.active_ms,
+        hints: game.hints,
+        solved_at: game.solved_at,
+    }
 }
 
 /// Whether the user can send a message in this chat.
@@ -92,6 +185,107 @@ fn told_done(s: &Store, chat: ConversationId, reminder: &Reminder) -> Result<boo
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+    /// One puzzle with what was done before.
+    pub async fn game(&self, id: PuzzleId) -> Result<GameState, CoreError> {
+        self.on_game(id, |_, _| false).await
+    }
+
+    /// Keeps the board. A solved game never changes any more.
+    pub async fn save_game(
+        &self,
+        id: PuzzleId,
+        cells: String,
+        active_ms: i64,
+    ) -> Result<GameState, CoreError> {
+        if !fits(&*puzzle(id).await?, &cells) {
+            return Err(CoreError::InvalidInput);
+        }
+        self.on_game(id, move |_, game| {
+            game.cells = cells;
+            game.active_ms = active_ms.clamp(game.active_ms, LONGEST_GAME);
+            true
+        })
+        .await
+    }
+
+    /// Places the next fire or takes a wrong one away, and counts it as a hint.
+    pub async fn hint_game(&self, id: PuzzleId, active_ms: i64) -> Result<GameState, CoreError> {
+        self.on_game(id, move |puzzle, game| {
+            let (cell, kind) = match campfire::hint(puzzle, &fires(&game.cells)) {
+                Some(Hint::Place(cell)) => (cell, "f"),
+                Some(Hint::Remove(cell)) => (cell, "."),
+                None => return false,
+            };
+            let cell = usize::from(cell);
+            game.cells.replace_range(cell..=cell, kind);
+            game.hints = game.hints.saturating_add(1);
+            game.active_ms = active_ms.clamp(game.active_ms, LONGEST_GAME);
+            true
+        })
+        .await
+    }
+
+    /// Runs `change` on the stored board and keeps it when the answer is true.
+    async fn on_game(
+        &self,
+        id: PuzzleId,
+        change: impl FnOnce(&Puzzle, &mut Game) -> bool + Send + 'static,
+    ) -> Result<GameState, CoreError> {
+        let puzzle = puzzle(id).await?;
+        let now = unix_seconds()?;
+        self.store
+            .run(move |s| {
+                let mut game = stored_game(s, &puzzle)?;
+                if game.solved_at.is_none() && change(&puzzle, &mut game) {
+                    let solved = campfire::check(&puzzle, &fires(&game.cells)).solved;
+                    game.solved_at = solved.then_some(now);
+                    game.updated_at = now;
+                    s.save_game(&game)?;
+                }
+                Ok(state(puzzle, game))
+            })
+            .await
+    }
+
+    /// The days from `from` to `to`, both included, whose daily puzzle is solved.
+    pub async fn solved_days(
+        &self,
+        from: PuzzleId,
+        to: PuzzleId,
+    ) -> Result<Vec<PuzzleId>, CoreError> {
+        let days = self
+            .store
+            .run(move |s| s.solved_days(&from.to_string(), &to.to_string()))
+            .await?;
+        Ok(days.iter().filter_map(|id| id.parse().ok()).collect())
+    }
+
+    /// Which of these puzzles are solved. At most 200 are looked up.
+    pub async fn solved_games(&self, ids: Vec<PuzzleId>) -> Result<Vec<PuzzleId>, CoreError> {
+        let ids: Vec<String> = ids.iter().take(200).map(PuzzleId::to_string).collect();
+        let solved = self.store.run(move |s| s.solved_games(&ids)).await?;
+        Ok(solved
+            .iter()
+            .filter_map(|game| game.puzzle_id.parse().ok())
+            .collect())
+    }
+
+    /// The message that shares a solved puzzle.
+    pub async fn game_card(&self, id: PuzzleId) -> Result<String, CoreError> {
+        let game = self.store.run(move |s| s.game(&id.to_string())).await?;
+        let game = game
+            .filter(|game| game.solved_at.is_some())
+            .ok_or(CoreError::InvalidInput)?;
+        let seconds = u32::try_from(game.active_ms.clamp(1000, LONGEST_GAME) / 1000)
+            .map_err(|_| CoreError::Internal)?;
+        Card::Campfire {
+            puzzle: id,
+            seconds,
+            hints: game.hints,
+        }
+        .body()
+    }
+
     /// All reminders, open ones first, each group by due time.
     pub async fn reminders(&self) -> Result<Vec<ReminderRow>, CoreError> {
         let kept_from = unix_seconds()? - DONE_KEPT;
@@ -315,6 +509,76 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 Ok(changed)
             })
             .await
+    }
+
+    /// Queues this user's answer to `day`'s fireside question in `conversation_id`. Refuses a
+    /// second own answer for the same day and chat, or a blocked, ended, or deleted-peer
+    /// chat.
+    pub async fn pick_send(
+        &self,
+        conversation_id: ConversationId,
+        day: Day,
+        choice: Choice,
+    ) -> Result<Result<ClientMessageId, PickRefused>, CoreError> {
+        let first = Card::Pick {
+            day,
+            choice: Choice::First,
+        }
+        .body()?;
+        let second = Card::Pick {
+            day,
+            choice: Choice::Second,
+        }
+        .body()?;
+        let body = match choice {
+            Choice::First => first.clone(),
+            Choice::Second => second.clone(),
+        };
+        let id = ClientMessageId(UuidV7Generator.new_id());
+        let pending = pending_send(id, conversation_id, body)?;
+        let own = self.self_user_id;
+        let outcome = self
+            .store
+            .run(move |s| s.queue_pick(own, &first, &second, &pending))
+            .await?;
+        match outcome {
+            PickQueued::Queued => {
+                self.announce_queued(conversation_id);
+                Ok(Ok(id))
+            }
+            PickQueued::AlreadyAnswered => Ok(Err(PickRefused::AlreadyAnswered)),
+            PickQueued::CannotShare => Ok(Err(PickRefused::CannotShare)),
+        }
+    }
+
+    /// The first answer of each person in `conversation_id` for `day`: mine (confirmed or
+    /// waiting) and the other person's (confirmed).
+    pub async fn picks(
+        &self,
+        conversation_id: ConversationId,
+        day: Day,
+    ) -> Result<(Option<Choice>, Option<Choice>), CoreError> {
+        let first = Card::Pick {
+            day,
+            choice: Choice::First,
+        }
+        .body()?;
+        let second = Card::Pick {
+            day,
+            choice: Choice::Second,
+        }
+        .body()?;
+        let own = self.self_user_id;
+        let (mine, theirs) = self
+            .store
+            .run(move |s| s.first_messages(conversation_id, own, &first, &second))
+            .await?;
+        let to_choice = |matched| match matched {
+            Some(BodyMatch::First) => Some(Choice::First),
+            Some(BodyMatch::Second) => Some(Choice::Second),
+            None => None,
+        };
+        Ok((to_choice(mine), to_choice(theirs)))
     }
 }
 

@@ -2,11 +2,39 @@
 
 use std::fmt;
 
-use crate::CoreError;
+use crate::{
+    CoreError,
+    campfire::PuzzleId,
+    questions::{self, Day},
+};
+
+/// One of the two answers to a daily fireside question.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Choice {
+    /// First choice (`a`).
+    First,
+    /// Second choice (`b`).
+    Second,
+}
+
+impl fmt::Debug for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
 
 /// A recognized shared card.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Card {
+    /// A completed puzzle.
+    Campfire {
+        /// Puzzle identifier.
+        puzzle: PuzzleId,
+        /// Solve time in seconds.
+        seconds: u32,
+        /// Number of hints used.
+        hints: u8,
+    },
     /// A shared reminder.
     Reminder {
         /// Reminder identifier.
@@ -25,11 +53,28 @@ pub enum Card {
         /// Reminder text.
         text: String,
     },
+    /// Answer to a daily fireside question.
+    Pick {
+        /// Calendar day of the question.
+        day: Day,
+        /// Chosen option.
+        choice: Choice,
+    },
 }
 
 impl fmt::Debug for Card {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Campfire {
+                puzzle,
+                seconds,
+                hints,
+            } => f
+                .debug_struct("Campfire")
+                .field("puzzle", puzzle)
+                .field("seconds", seconds)
+                .field("hints", hints)
+                .finish(),
             Self::Reminder {
                 id,
                 due_at,
@@ -46,6 +91,11 @@ impl fmt::Debug for Card {
                 .debug_struct("ReminderDone")
                 .field("id", id)
                 .field("text", &"[redacted]")
+                .finish(),
+            Self::Pick { day, .. } => f
+                .debug_struct("Pick")
+                .field("day", day)
+                .field("choice", &"[redacted]")
                 .finish(),
         }
     }
@@ -69,6 +119,18 @@ fn valid_id(id: &str) -> bool {
 /// Invisible characters that turn the reading direction of what follows.
 fn turns_direction(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Capitalize the first ASCII character of a choice for the question line.
+fn capitalize_ascii(word: &str) -> String {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(word.len());
+    out.push(first.to_ascii_uppercase());
+    out.push_str(chars.as_str());
+    out
 }
 
 /// The text of a reminder as it is stored and sent: one line, single spaces, and nothing
@@ -115,6 +177,41 @@ impl Card {
     /// Render the canonical card body, rejecting invalid fields.
     pub fn body(&self) -> Result<String, CoreError> {
         match self {
+            Self::Campfire {
+                puzzle,
+                seconds,
+                hints,
+            } => {
+                if !puzzle.valid() || !(1..=359_999).contains(seconds) {
+                    return Err(CoreError::InvalidInput);
+                }
+                let title = match puzzle {
+                    PuzzleId::Daily { year, month, day } => {
+                        format!("Campfire {year:04}-{month:02}-{day:02}")
+                    }
+                    PuzzleId::Practice { number, size } => {
+                        format!("Campfire practice {number}-{size}")
+                    }
+                };
+                let time = if *seconds >= 3600 {
+                    format!(
+                        "{}:{:02}:{:02}",
+                        seconds / 3600,
+                        seconds % 3600 / 60,
+                        seconds % 60
+                    )
+                } else {
+                    format!("{}:{:02}", seconds / 60, seconds % 60)
+                };
+                let hint_text = match hints {
+                    0 => "no hints".to_owned(),
+                    1 => "1 hint".to_owned(),
+                    n => format!("{n} hints"),
+                };
+                Ok(format!(
+                    "{title}: solved in {time}, {hint_text}.\n[relay campfire 1 {puzzle} {seconds} {hints}]"
+                ))
+            }
             Self::Reminder {
                 id,
                 text,
@@ -137,6 +234,20 @@ impl Card {
                 let text = clean_text(text)?;
                 Ok(format!("Done: {text}\n[relay reminder-done 1 {id}]"))
             }
+            Self::Pick { day, choice } => {
+                if !day.valid() {
+                    return Err(CoreError::InvalidInput);
+                }
+                let (first, second) = questions::pair(*day);
+                let (chosen, letter) = match choice {
+                    Choice::First => (first, 'a'),
+                    Choice::Second => (second, 'b'),
+                };
+                let lead = capitalize_ascii(first);
+                Ok(format!(
+                    "Fireside question {day}: {lead} or {second}? I choose {chosen}.\n[relay campfire-pick 1 {day} {letter}]"
+                ))
+            }
         }
     }
 }
@@ -147,6 +258,11 @@ pub fn parse(body: &str) -> Option<Card> {
     let machine = machine.strip_prefix('[')?.strip_suffix(']')?;
     let fields: Vec<_> = machine.split(' ').collect();
     let card = match fields.as_slice() {
+        ["relay", "campfire", "1", puzzle, seconds, hints] => Card::Campfire {
+            puzzle: puzzle.parse().ok()?,
+            seconds: seconds.parse().ok()?,
+            hints: hints.parse().ok()?,
+        },
         ["relay", "reminder", "1", id, due_at, offset] => {
             let (line, _) = human.split_once('\n')?;
             Card::Reminder {
@@ -160,6 +276,14 @@ pub fn parse(body: &str) -> Option<Card> {
             id: (*id).to_owned(),
             text: human.strip_prefix("Done: ")?.to_owned(),
         },
+        ["relay", "campfire-pick", "1", day, choice] => Card::Pick {
+            day: day.parse().ok()?,
+            choice: match *choice {
+                "a" => Choice::First,
+                "b" => Choice::Second,
+                _ => return None,
+            },
+        },
         _ => return None,
     };
     (card.body().ok()?.as_str() == body).then_some(card)
@@ -168,11 +292,31 @@ pub fn parse(body: &str) -> Option<Card> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
-    use super::{Card, clean_text, parse};
+    use super::{Card, Choice, clean_text, parse};
+    use crate::questions::{self, Day};
+
+    #[test]
+    fn choice_debug_does_not_reveal_the_answer() {
+        let first = format!("{:?}", Choice::First);
+        let second = format!("{:?}", Choice::Second);
+        assert_eq!(first, second);
+        assert!(!first.to_lowercase().contains("first"));
+        assert!(!first.to_lowercase().contains("second"));
+    }
 
     #[test]
     fn cards_round_trip_and_reject_noncanonical_text() {
         let cards = [
+            Card::Campfire {
+                puzzle: "d-2026-12-31".parse().unwrap(),
+                seconds: 222,
+                hints: 0,
+            },
+            Card::Campfire {
+                puzzle: "p-48213-7".parse().unwrap(),
+                seconds: 3600,
+                hints: 1,
+            },
             Card::Reminder {
                 id: "23456789ab".into(),
                 text: "hello 🌲".into(),
@@ -213,12 +357,72 @@ mod tests {
             None
         );
         assert_eq!(clean_text(" pay \u{202e} 123 ").unwrap(), "pay 123");
+        assert_eq!(
+            parse(
+                "Campfire 2026-12-31: solved in 3:43, no hints.\n[relay campfire 1 d-2026-12-31 222 0]"
+            ),
+            None
+        );
+        assert_eq!(
+            parse(
+                "Campfire 2026-12-31: solved in 3:42, no hints.\n[relay campfire 1 d-2026-12-31 0222 0]"
+            ),
+            None
+        );
     }
 
     #[test]
     fn cards_have_fixed_texts() {
         let id = || "23456789ab".to_owned();
         for (card, body) in [
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 0,
+                },
+                "Campfire practice 48213-7: solved in 3:42, no hints.\n[relay campfire 1 p-48213-7 222 0]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 1,
+                },
+                "Campfire practice 48213-7: solved in 3:42, 1 hint.\n[relay campfire 1 p-48213-7 222 1]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 2,
+                },
+                "Campfire practice 48213-7: solved in 3:42, 2 hints.\n[relay campfire 1 p-48213-7 222 2]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 0,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, no hints.\n[relay campfire 1 d-2026-12-31 3661 0]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 1,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, 1 hint.\n[relay campfire 1 d-2026-12-31 3661 1]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 2,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, 2 hints.\n[relay campfire 1 d-2026-12-31 3661 2]",
+            ),
             (
                 Card::Reminder {
                     id: id(),
@@ -238,6 +442,109 @@ mod tests {
         ] {
             assert_eq!(card.body().unwrap(), body);
             assert_eq!(parse(body), Some(card));
+        }
+    }
+
+    #[test]
+    fn pick_cards_fixed_examples_round_trip_and_near_misses() {
+        let day = |s: &str| s.parse::<Day>().unwrap();
+        let examples = [
+            (
+                "2026-01-01",
+                Choice::First,
+                "Fireside question 2026-01-01: Mountains or sea? I choose mountains.\n[relay campfire-pick 1 2026-01-01 a]",
+            ),
+            (
+                "2026-01-01",
+                Choice::Second,
+                "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            ),
+            (
+                "2026-12-31",
+                Choice::First,
+                "Fireside question 2026-12-31: Quiz or puzzle? I choose quiz.\n[relay campfire-pick 1 2026-12-31 a]",
+            ),
+            (
+                "2026-12-31",
+                Choice::Second,
+                "Fireside question 2026-12-31: Quiz or puzzle? I choose puzzle.\n[relay campfire-pick 1 2026-12-31 b]",
+            ),
+            (
+                "2026-04-10",
+                Choice::First,
+                "Fireside question 2026-04-10: Stay up or sleep in? I choose stay up.\n[relay campfire-pick 1 2026-04-10 a]",
+            ),
+            (
+                "2026-04-11",
+                Choice::Second,
+                "Fireside question 2026-04-11: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-04-11 b]",
+            ),
+        ];
+        for (date, choice, expected) in examples {
+            let card = Card::Pick {
+                day: day(date),
+                choice,
+            };
+            assert_eq!(card.body().unwrap(), expected);
+            assert_eq!(parse(expected), Some(card));
+        }
+
+        // Round trip for all 100 pairs (2026-01-01..=2026-04-10) and both choices.
+        for (month, max_day) in [(1_u8, 31_u8), (2, 28), (3, 31), (4, 10)] {
+            for d in 1..=max_day {
+                let current = Day::new(2026, month, d).unwrap();
+                let (first, second) = questions::pair(current);
+                let first_pick = Card::Pick {
+                    day: current,
+                    choice: Choice::First,
+                };
+                let second_pick = Card::Pick {
+                    day: current,
+                    choice: Choice::Second,
+                };
+                assert_eq!(format!("{first_pick:?}"), format!("{second_pick:?}"));
+                for choice in [Choice::First, Choice::Second] {
+                    let card = Card::Pick {
+                        day: current,
+                        choice,
+                    };
+                    let body = card.body().unwrap();
+                    assert_eq!(parse(&body), Some(card.clone()));
+                    let shown = format!("{card:?}");
+                    assert!(!shown.contains(first), "{shown}");
+                    assert!(!shown.contains(second), "{shown}");
+                }
+            }
+        }
+
+        for near_miss in [
+            // Other choice than the machine letter.
+            "Fireside question 2026-01-01: Mountains or sea? I choose mountains.\n[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 a]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 c]",
+            // Wrong capital.
+            "Fireside question 2026-01-01: mountains or sea? I choose mountains.\n[relay campfire-pick 1 2026-01-01 a]",
+            "Fireside question 2026-01-01: Mountains or Sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose Sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            "fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            // Another date's pair.
+            "Fireside question 2026-12-31: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-12-31 b]",
+            "Fireside question 2026-01-02: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-02 b]",
+            // Spaces.
+            " Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea. \n[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01:  Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01  b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b] ",
+            // Missing line break.
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea.[relay campfire-pick 1 2026-01-01 b]",
+            "Fireside question 2026-01-01: Mountains or sea? I choose sea. [relay campfire-pick 1 2026-01-01 b]",
+            // Day out of range.
+            "Fireside question 2025-12-31: Stay up or sleep in? I choose stay up.\n[relay campfire-pick 1 2025-12-31 a]",
+            "Fireside question 2200-01-01: Stay up or sleep in? I choose stay up.\n[relay campfire-pick 1 2200-01-01 a]",
+            "Fireside question 2100-02-29: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2100-02-29 b]",
+        ] {
+            assert_eq!(parse(near_miss), None, "{near_miss:?}");
         }
     }
 }

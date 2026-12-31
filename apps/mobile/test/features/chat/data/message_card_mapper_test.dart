@@ -13,6 +13,8 @@ void main() {
           id: 'r',
           text: 'Milk',
           dueAt: 100,
+          seconds: 0,
+          hints: 0,
         ),
       ),
       SharedReminderCard(
@@ -28,9 +30,35 @@ void main() {
           id: 'r',
           text: 'Milk',
           dueAt: 0,
+          seconds: 0,
+          hints: 0,
         ),
       ),
       const ReminderFinishedCard(reminderId: 'r', text: 'Milk'),
     );
+  });
+
+  test('a puzzle or a fireside answer stays plain text', () {
+    for (final card in const [
+      bridge.MessageCard(
+        kind: bridge.MessageCardKind.campfire,
+        id: 'd-2026-12-31',
+        text: '',
+        dueAt: 0,
+        seconds: 222,
+        hints: 1,
+      ),
+      bridge.MessageCard(
+        kind: bridge.MessageCardKind.pick,
+        id: '2026-12-31',
+        text: '',
+        dueAt: 0,
+        seconds: 0,
+        hints: 0,
+        choice: bridge.FiresideChoice.first,
+      ),
+    ]) {
+      expect(mapMessageCard(card), isNull, reason: card.kind.name);
+    }
   });
 }

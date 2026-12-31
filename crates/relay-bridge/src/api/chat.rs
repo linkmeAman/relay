@@ -1019,6 +1019,13 @@ mod tests {
             card.kind,
             crate::api::together::MessageCardKind::ReminderDone
         );
+        let mut pick = overview.clone();
+        pick.card_text = Some(
+            "Fireside question 2026-12-31: Quiz or puzzle? I choose quiz.\n[relay campfire-pick 1 2026-12-31 a]"
+                .into(),
+        );
+        let pick_card = ChatSummary::from(pick).last_message_card.unwrap();
+        assert_eq!(pick_card.kind, crate::api::together::MessageCardKind::Pick);
         assert_eq!(dto.last_activity, "2026-12-09T00:00:00Z");
         assert_eq!(dto.created_at.as_deref(), Some("2026-05-03T08:00:00Z"));
         let mut undated = overview.clone();
