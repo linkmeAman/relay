@@ -521,6 +521,47 @@ void main() {
     expect(find.text('You both chose sea!'), findsOneWidget);
   });
 
+  for (final changeDay in [false, true]) {
+    for (final fail in [false, true]) {
+      testWidgets('ignores stale ${fail ? 'error' : 'cannotShare'} after '
+          '${changeDay ? 'day' : 'conversation'} changes', (tester) async {
+        final repo = FakeFiresideRepository()
+          ..cannotShare = !fail
+          ..answerFailure = fail
+              ? const RelayFailure(RelayErrorCode.network)
+              : null;
+        final gate = repo.answerGate = Completer<void>();
+        await _pump(tester, repository: repo);
+        final cardState = tester.state(find.byType(FiresideCard));
+
+        await tester.tap(find.text('Sea'));
+        await tester.pump();
+        expect(repo.answerCalls, hasLength(1));
+        await _pump(
+          tester,
+          repository: repo,
+          conversationId: changeDay ? 'c-1' : 'c-2',
+          day: changeDay ? '2026-12-30' : firesideTodayId,
+        );
+        expect(tester.state(find.byType(FiresideCard)), same(cardState));
+
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(find.byType(RelayButton), findsNWidgets(2));
+        for (final button in tester.widgetList<RelayButton>(
+          find.byType(RelayButton),
+        )) {
+          expect(button.onPressed, isNotNull);
+        }
+        expect(find.byType(SnackBar), findsNothing);
+        expect(
+          find.text("You can't answer in this chat any more."),
+          findsNothing,
+        );
+      });
+    }
+  }
+
   testWidgets(
     'blocked or ended chat shows no buttons and cannotShare hides them',
     (tester) async {

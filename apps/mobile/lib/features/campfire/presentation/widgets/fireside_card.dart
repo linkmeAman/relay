@@ -62,21 +62,27 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
 
   Future<void> _pick(FiresidePick choice) async {
     final l10n = AppLocalizations.of(context);
+    final conversationId = widget.conversationId;
+    final day = widget.day;
     try {
       final result = await ref
           .read(firesideActionsProvider.notifier)
-          .answer(
-            conversationId: widget.conversationId,
-            day: widget.day,
-            choice: choice,
-          );
-      if (!mounted) return;
+          .answer(conversationId: conversationId, day: day, choice: choice);
+      if (!mounted ||
+          widget.conversationId != conversationId ||
+          widget.day != day) {
+        return;
+      }
       if (result == FiresideAnswerResult.cannotShare) {
         setState(() => _cannotShare = true);
         RelaySnackbar.show(context, message: l10n.firesideCannotAnswer);
       }
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          widget.conversationId != conversationId ||
+          widget.day != day) {
+        return;
+      }
       RelaySnackbar.show(context, message: firesideFailureMessage(l10n, error));
     }
   }
