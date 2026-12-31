@@ -3462,6 +3462,72 @@ abstract class AppLocalizations {
   /// **'No thanks'**
   String get remindersCardNoThanks;
 
+  /// Label of a fireside question card for today, the + menu row, the sheet title, and the chat list preview.
+  ///
+  /// In en, this message translates to:
+  /// **'Fireside question'**
+  String get firesideTitle;
+
+  /// Label of a fireside question card from an earlier day.
+  ///
+  /// In en, this message translates to:
+  /// **'Fireside question · {date}'**
+  String firesideCardTitle(String date);
+
+  /// The daily fireside question formed from its two choices.
+  ///
+  /// In en, this message translates to:
+  /// **'{first} or {second}?'**
+  String firesideQuestion(String first, String second);
+
+  /// Your own fireside answer when the other person has not answered yet.
+  ///
+  /// In en, this message translates to:
+  /// **'You chose {choice}.'**
+  String firesideMine(String choice);
+
+  /// Card text when the other person answered and you have not.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} answered. And you?'**
+  String firesideTheirs(String name);
+
+  /// Card text when the other person answered and their name is not loaded yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Answered. And you?'**
+  String get firesideTheirsUnnamed;
+
+  /// Shown under both answers when both people picked the same choice.
+  ///
+  /// In en, this message translates to:
+  /// **'You both chose {choice}!'**
+  String firesideBothChose(String choice);
+
+  /// Your label in the fireside answer comparison.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get firesideYou;
+
+  /// Shown instead of buttons when the chat takes no messages.
+  ///
+  /// In en, this message translates to:
+  /// **'You can\'t answer in this chat any more.'**
+  String get firesideCannotAnswer;
+
+  /// Shown in the fireside sheet when today's question is already answered.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow there is a new one.'**
+  String get firesideTomorrow;
+
+  /// Shown and spoken while reading today's fireside answers.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading today\'s question'**
+  String get firesideLoading;
+
   /// Title of the question when closing a half-written new reminder.
   ///
   /// In en, this message translates to:

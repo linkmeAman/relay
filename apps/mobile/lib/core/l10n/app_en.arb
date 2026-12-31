@@ -2674,6 +2674,78 @@
   "@remindersCardNoThanks": {
     "description": "Button on a reminder card that hides its buttons."
   },
+  "firesideTitle": "Fireside question",
+  "@firesideTitle": {
+    "description": "Label of a fireside question card for today, the + menu row, the sheet title, and the chat list preview."
+  },
+  "firesideCardTitle": "Fireside question · {date}",
+  "@firesideCardTitle": {
+    "description": "Label of a fireside question card from an earlier day.",
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "firesideQuestion": "{first} or {second}?",
+  "@firesideQuestion": {
+    "description": "The daily fireside question formed from its two choices.",
+    "placeholders": {
+      "first": {
+        "type": "String"
+      },
+      "second": {
+        "type": "String"
+      }
+    }
+  },
+  "firesideMine": "You chose {choice}.",
+  "@firesideMine": {
+    "description": "Your own fireside answer when the other person has not answered yet.",
+    "placeholders": {
+      "choice": {
+        "type": "String"
+      }
+    }
+  },
+  "firesideTheirs": "{name} answered. And you?",
+  "@firesideTheirs": {
+    "description": "Card text when the other person answered and you have not.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "firesideTheirsUnnamed": "Answered. And you?",
+  "@firesideTheirsUnnamed": {
+    "description": "Card text when the other person answered and their name is not loaded yet."
+  },
+  "firesideBothChose": "You both chose {choice}!",
+  "@firesideBothChose": {
+    "description": "Shown under both answers when both people picked the same choice.",
+    "placeholders": {
+      "choice": {
+        "type": "String"
+      }
+    }
+  },
+  "firesideYou": "You",
+  "@firesideYou": {
+    "description": "Your label in the fireside answer comparison."
+  },
+  "firesideCannotAnswer": "You can't answer in this chat any more.",
+  "@firesideCannotAnswer": {
+    "description": "Shown instead of buttons when the chat takes no messages."
+  },
+  "firesideTomorrow": "Tomorrow there is a new one.",
+  "@firesideTomorrow": {
+    "description": "Shown in the fireside sheet when today's question is already answered."
+  },
+  "firesideLoading": "Loading today's question",
+  "@firesideLoading": {
+    "description": "Shown and spoken while reading today's fireside answers."
+  },
   "remindersDiscardTitle": "Discard this reminder?",
   "@remindersDiscardTitle": {
     "description": "Title of the question when closing a half-written new reminder."

@@ -14,6 +14,7 @@ Widget relayTestApp(
   TextScaler textScaler = TextScaler.noScaling,
   bool alwaysUse24HourFormat = false,
   ThemeData? theme,
+  TextDirection? direction,
 }) {
   return ProviderScope(
     overrides: overrides,
@@ -21,13 +22,18 @@ Widget relayTestApp(
       theme: theme ?? AppTheme.forLook(RelayLook.fresh),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      builder: (context, inner) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          textScaler: textScaler,
-          alwaysUse24HourFormat: alwaysUse24HourFormat,
-        ),
-        child: inner!,
-      ),
+      builder: (context, inner) {
+        final media = MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: textScaler,
+            alwaysUse24HourFormat: alwaysUse24HourFormat,
+          ),
+          child: inner!,
+        );
+        return direction == null
+            ? media
+            : Directionality(textDirection: direction, child: media);
+      },
       home: child,
     ),
   );
