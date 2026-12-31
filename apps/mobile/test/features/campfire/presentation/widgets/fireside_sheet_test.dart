@@ -6,6 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_sheet.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/features/campfire/presentation/widgets/fireside_parts.dart';
 import 'package:relay/features/campfire/domain/fireside_models.dart';
 import 'package:relay/features/campfire/presentation/widgets/fireside_sheet.dart';
 
@@ -21,11 +24,15 @@ Widget _opener({
   body: Builder(
     builder: (context) => TextButton(
       onPressed: () => unawaited(
-        FiresideSheet.show(
+        RelaySheet.show<void>(
           context,
-          conversationId: conversationId,
-          peerName: peerName,
-          canAnswer: canAnswer,
+          title: AppLocalizations.of(context).firesideTitle,
+          draggable: false,
+          child: FiresideSheet(
+            conversationId: conversationId,
+            peerName: peerName,
+            canAnswer: canAnswer,
+          ),
         ),
       ),
       child: const Text('open'),
@@ -231,6 +238,53 @@ void main() {
     expect(find.text('Tomorrow there is a new one.'), findsOneWidget);
   });
 
+  testWidgets('known comparison survives refresh error with neutral name', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..setAnswers(
+        'c-1',
+        firesideTodayId,
+        mine: FiresidePick.first,
+        theirs: FiresidePick.second,
+      );
+    await _openSheet(tester, repository: repo, peerName: null);
+    expect(find.text('The other person'), findsOneWidget);
+    expect(find.text('Deleted user'), findsNothing);
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(find.byType(FiresideComparison), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
+  });
+
+  testWidgets('send error clears when an answer arrives or the day changes', (
+    tester,
+  ) async {
+    var now = DateTime(2026, 12, 31, 23, 59, 30);
+    final repo = FakeFiresideRepository()
+      ..answerFailure = const RelayFailure(RelayErrorCode.network);
+    await _openSheet(tester, repository: repo, clock: () => now);
+    await tester.tap(find.text('Sea'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RelayBanner), findsOneWidget);
+    repo.setAnswers('c-1', firesideTodayId, mine: FiresidePick.first);
+    await tester.pumpAndSettle();
+    expect(find.text('You chose mountains.'), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
+
+    repo.setAnswers('c-1', firesideTodayId);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sea'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RelayBanner), findsOneWidget);
+    now = DateTime(2027, 1, 1, 0, 0, 5);
+    await tester.pump(const Duration(seconds: 35));
+    await tester.pumpAndSettle();
+    expect(find.text('Early morning or late night?'), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
+  });
+
   testWidgets('midnight in the sheet switches to the next day question', (
     tester,
   ) async {
@@ -269,6 +323,18 @@ void main() {
       direction: TextDirection.rtl,
     );
     expect(tester.takeException(), isNull);
+    for (final label in ['Fresh coffee smell', 'Peanut butter']) {
+      final button = find.widgetWithText(RelayButton, label);
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(label));
+      for (final match in RegExp(r'\S+').allMatches(label)) {
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: match.start, extentOffset: match.end),
+        );
+        expect(boxes, hasLength(1));
+        expect(boxes.single.right, lessThanOrEqualTo(paragraph.size.width));
+      }
+    }
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
     handle.dispose();
   });

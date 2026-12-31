@@ -2730,6 +2730,10 @@
       }
     }
   },
+  "firesideThem": "The other person",
+  "@firesideThem": {
+    "description": "Label for the other person when their name is not loaded yet."
+  },
   "firesideYou": "You",
   "@firesideYou": {
     "description": "Your label in the fireside answer comparison."

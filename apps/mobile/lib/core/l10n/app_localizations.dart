@@ -3504,6 +3504,12 @@ abstract class AppLocalizations {
   /// **'You both chose {choice}!'**
   String firesideBothChose(String choice);
 
+  /// Label for the other person when their name is not loaded yet.
+  ///
+  /// In en, this message translates to:
+  /// **'The other person'**
+  String get firesideThem;
+
   /// Your label in the fireside answer comparison.
   ///
   /// In en, this message translates to:

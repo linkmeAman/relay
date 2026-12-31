@@ -8,7 +8,6 @@ import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
-import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/fireside_providers.dart';
 import '../../domain/fireside_models.dart';
@@ -27,22 +26,6 @@ class FiresideSheet extends ConsumerStatefulWidget {
   final String? peerName;
   final bool canAnswer;
 
-  static Future<void> show(
-    BuildContext context, {
-    required String conversationId,
-    String? peerName,
-    bool canAnswer = true,
-  }) => RelaySheet.show<void>(
-    context,
-    title: AppLocalizations.of(context).firesideTitle,
-    draggable: false,
-    child: FiresideSheet(
-      conversationId: conversationId,
-      peerName: peerName,
-      canAnswer: canAnswer,
-    ),
-  );
-
   @override
   ConsumerState<FiresideSheet> createState() => _FiresideSheetState();
 }
@@ -51,6 +34,7 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
   late final AppLifecycleListener _lifecycle;
   bool _cannotShare = false;
   String? _error;
+  String? _errorDay;
   bool _sawUnanswered = false;
   bool _spoken = false;
 
@@ -104,8 +88,13 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
           break;
       }
     } on Object catch (error) {
-      if (!mounted) return;
-      setState(() => _error = firesideFailureMessage(l10n, error));
+      if (!mounted || ref.read(firesideTodayProvider) != day) return;
+      final key = (conversationId: widget.conversationId, day: day);
+      if (ref.read(firesideAnswersProvider(key)).value?.mine != null) return;
+      setState(() {
+        _error = firesideFailureMessage(l10n, error);
+        _errorDay = day;
+      });
     }
   }
 
@@ -143,7 +132,7 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
       firesideActionsProvider.select((inFlight) => inFlight[key]),
     );
     final allowButtons = widget.canAnswer && !_cannotShare;
-    final peerLabel = widget.peerName ?? l10n.deletedUser;
+    final peerLabel = widget.peerName ?? l10n.firesideThem;
 
     if (question == null) {
       return RelayBanner(
@@ -161,10 +150,13 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
     _updateSpoken(answersAsync, allowButtons: allowButtons, inSight: inSight);
 
     final answers = answersAsync.value;
+    if (_errorDay != day || answers?.mine != null) _error = null;
     final Widget body;
     if (answers == null && answersAsync.isLoading) {
       body = RelayLoadingView(label: l10n.firesideLoading, compact: true);
-    } else if (!answersAsync.isLoading && answersAsync.hasError) {
+    } else if (answers == null &&
+        !answersAsync.isLoading &&
+        answersAsync.hasError) {
       final error = answersAsync.error!;
       final retryable = relayFailureRetryable(error);
       body = RelayBanner(

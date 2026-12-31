@@ -309,50 +309,91 @@ void main() {
     },
   );
 
-  testWidgets(
-    'read error shows short text and retry on received and own cards',
-    (tester) async {
-      const errorMessage =
-          'Cannot reach the server. Check the address and your connection.';
-      for (final senderIsMe in [false, true]) {
-        final repo = FakeFiresideRepository()
-          ..answersFailure = const RelayFailure(RelayErrorCode.network);
-        await _pump(tester, repository: repo, senderIsMe: senderIsMe);
+  testWidgets('own card shows its answer without reading answers', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..answersFailure = const RelayFailure(RelayErrorCode.network);
+    await _pump(tester, repository: repo, senderIsMe: true);
+    expect(find.text('You chose sea.'), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
+    expect(repo.answersCalls, 0);
+  });
 
-        expect(find.textContaining('And you?'), findsNothing);
-        expect(find.byType(RelayBanner), findsOneWidget);
-        expect(find.text(errorMessage), findsOneWidget);
-        expect(find.text('Retry'), findsOneWidget);
-        expect(repo.answersCalls, 1);
+  testWidgets('received card retries an initial read error', (tester) async {
+    final repo = FakeFiresideRepository()
+      ..answersFailure = const RelayFailure(RelayErrorCode.network);
+    await _pump(tester, repository: repo);
+    expect(find.byType(RelayBanner), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(repo.answersCalls, 2);
+    expect(find.byType(RelayBanner), findsOneWidget);
+    repo.answersFailure = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(repo.answersCalls, 3);
+    expect(find.byType(RelayBanner), findsNothing);
+    expect(find.widgetWithText(RelayButton, 'Sea'), findsOneWidget);
+  });
 
-        // First retry fails again; second retry succeeds.
-        await tester.tap(find.text('Retry'));
-        await tester.pumpAndSettle();
-        expect(repo.answersCalls, 2);
-        expect(find.text(errorMessage), findsOneWidget);
+  testWidgets('known comparison survives refresh error and uses neutral name', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..setAnswers(
+        'c-1',
+        firesideTodayId,
+        mine: FiresidePick.first,
+        theirs: FiresidePick.second,
+      );
+    await _pump(tester, repository: repo, peerName: null);
+    expect(find.text('The other person'), findsOneWidget);
+    expect(find.text('Deleted user'), findsNothing);
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(find.byType(FiresideComparison), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
 
-        repo.answersFailure = null;
-        repo.stored[('c-1', firesideTodayId)] = senderIsMe
-            ? const FiresideAnswers(
-                mine: FiresidePick.second,
-                theirs: FiresidePick.first,
-              )
-            : const FiresideAnswers(theirs: FiresidePick.second);
-        await tester.tap(find.text('Retry'));
-        await tester.pumpAndSettle();
-        expect(repo.answersCalls, 3);
-        expect(find.byType(RelayBanner), findsNothing);
-        if (senderIsMe) {
-          expect(find.text('You chose sea.'), findsOneWidget);
-          expect(find.byType(FiresideComparison), findsNothing);
-        } else {
-          expect(find.text('@mika answered. And you?'), findsOneWidget);
-          expect(find.widgetWithText(RelayButton, 'Mountains'), findsOneWidget);
-          expect(find.widgetWithText(RelayButton, 'Sea'), findsOneWidget);
-        }
-      }
-    },
-  );
+    repo.answersFailure = null;
+    await _pump(tester, repository: repo, peerName: 'Deleted user');
+    expect(find.text('Deleted user'), findsOneWidget);
+  });
+
+  testWidgets('blocked card waits for answers before saying cannot answer', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()..answersGate = Completer<void>();
+    repo.setAnswers(
+      'c-1',
+      firesideTodayId,
+      mine: FiresidePick.first,
+      theirs: FiresidePick.second,
+    );
+    await _pump(tester, repository: repo, canAnswer: false);
+    expect(find.text("You can't answer in this chat any more."), findsNothing);
+    repo.answersGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(FiresideComparison), findsOneWidget);
+  });
+
+  testWidgets('choice buttons apply the measured horizontal padding', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
+    await _pump(tester, repository: repo);
+    final button = tester.widget<FilledButton>(
+      find.descendant(
+        of: find.widgetWithText(RelayButton, 'Sea'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    final context = tester.element(find.byWidget(button));
+    final padding = FilledButtonTheme.of(context).style!.padding!.resolve({})!;
+    expect(padding.horizontal, 32);
+  });
 
   testWidgets('announces comparison once after answer and not on opening', (
     tester,

@@ -133,17 +133,21 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
     final today = ref.watch(firesideTodayProvider);
     final question = ref.watch(firesideQuestionProvider(widget.day));
     final key = (conversationId: widget.conversationId, day: widget.day);
-    final answersAsync = ref.watch(firesideAnswersProvider(key));
-    final answers = answersAsync.value;
+    final answersAsync = widget.senderIsMe
+        ? null
+        : ref.watch(firesideAnswersProvider(key));
+    final answers = answersAsync?.value;
     final sending = ref.watch(
       firesideActionsProvider.select((inFlight) => inFlight[key]),
     );
-    final peerLabel = widget.peerName ?? l10n.deletedUser;
+    final peerLabel = widget.peerName ?? l10n.firesideThem;
     final allowButtons = widget.canAnswer && !_cannotShare;
     final inSight =
         TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
-    _updateSpoken(answersAsync, allowButtons: allowButtons, inSight: inSight);
+    if (answersAsync != null) {
+      _updateSpoken(answersAsync, allowButtons: allowButtons, inSight: inSight);
+    }
 
     return Container(
       padding: const EdgeInsets.all(RelaySpacing.lg),
@@ -180,13 +184,15 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
               style: theme.textTheme.titleLarge?.copyWith(color: on),
             ),
             const SizedBox(height: RelaySpacing.md),
-            if (!answersAsync.isLoading && answersAsync.hasError)
-              _buildError(l10n: l10n, error: answersAsync.error!, key: key)
-            else if (widget.senderIsMe)
+            if (widget.senderIsMe)
               Text(
                 l10n.firesideMine(question.word(widget.choice)),
                 style: bodyStyle,
               )
+            else if (answers == null &&
+                !answersAsync!.isLoading &&
+                answersAsync.hasError)
+              _buildError(l10n: l10n, error: answersAsync.error!, key: key)
             else
               ..._buildTheirs(
                 l10n: l10n,
@@ -244,7 +250,7 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
         ),
       ];
     }
-    if (!allowButtons) {
+    if (!allowButtons && answers != null) {
       return [Text(l10n.firesideCannotAnswer, style: bodyStyle)];
     }
     return [

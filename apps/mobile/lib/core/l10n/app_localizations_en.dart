@@ -2067,6 +2067,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get firesideThem => 'The other person';
+
+  @override
   String get firesideYou => 'You';
 
   @override

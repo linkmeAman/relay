@@ -212,7 +212,7 @@ class FiresideChoiceButtons extends StatelessWidget {
     final secondLabel = firesideCapitalize(question.second);
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
-    final textStyle = theme.textTheme.labelLarge ?? RelayTypography.labelLarge;
+    final textStyle = RelayTypography.labelLarge;
 
     Widget buildButton(FiresidePick pick, String label) => RelayButton(
       label: label,
@@ -228,7 +228,7 @@ class FiresideChoiceButtons extends StatelessWidget {
     final Widget buttons = LayoutBuilder(
       builder: (context, constraints) {
         final sideWidth = (constraints.maxWidth - RelaySpacing.sm) / 2;
-        final textWidth = sideWidth - RelaySpacing.lg * 2 - RelaySpacing.xs;
+        final textWidth = sideWidth - RelaySpacing.lg * 2;
         final sideBySide =
             sideWidth >= RelaySize.touch &&
             textWidth > 0 &&
@@ -292,7 +292,7 @@ class FiresideChoiceButtons extends StatelessWidget {
       data: FilledButtonThemeData(
         style: baseStyle == null
             ? overrideStyle
-            : baseStyle.merge(overrideStyle),
+            : overrideStyle.merge(baseStyle),
       ),
       child: buttons,
     );
