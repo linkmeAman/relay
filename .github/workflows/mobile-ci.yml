@@ -140,7 +140,9 @@ jobs:
         env:
           TZ: America/New_York
           RELAY_REQUIRE_DST: '1'
-        run: flutter test test/core/ui/formatting/relay_dst_regression_test.dart
+        run: >-
+          flutter test test/core/ui/formatting/relay_dst_regression_test.dart
+          test/features/reminders/domain/reminder_times_test.dart
 
       - name: Check Dart architecture
         run: python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib --package relay
