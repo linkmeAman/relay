@@ -160,4 +160,32 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('an expanded chip fills its place with the label in the middle', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      harness(
+        SizedBox(
+          width: 200,
+          child: RelayChoiceChip(
+            label: 'Later',
+            selected: false,
+            expand: true,
+            onTap: () {},
+          ),
+        ),
+      ),
+    );
+    final chip = tester.getRect(find.byType(RelayChoiceChip));
+    expect(chip.width, 200);
+    expect(tester.getCenter(find.text('Later')).dx, chip.center.dx);
+    expect(
+      tester.widget<Text>(find.text('Later')).style!.fontSize,
+      Theme.of(tester.element(find.text('Later')))
+          .textTheme
+          .labelLarge!
+          .fontSize,
+    );
+  });
 }

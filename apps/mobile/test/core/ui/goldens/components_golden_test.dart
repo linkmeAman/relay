@@ -157,6 +157,22 @@ final Map<String, GoldenCase> components = {
       ),
     ]),
   ),
+  'choice_chips_expanded': GoldenCase(
+    () => _column([
+      const RelayChoiceChip(
+        label: 'In 1 hour',
+        selected: false,
+        expand: true,
+        onTap: _noop,
+      ),
+      const RelayChoiceChip(
+        label: 'This evening',
+        selected: true,
+        expand: true,
+        onTap: _noop,
+      ),
+    ]),
+  ),
   'button_explanation': GoldenCase(
     () => const RelayButton(
       label: 'Continue',

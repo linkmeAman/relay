@@ -104,6 +104,8 @@ class RelaySemanticColors extends ThemeExtension<RelaySemanticColors> {
     required this.unreadBadge,
     required this.onUnreadBadge,
     required this.avatarPalette,
+    required this.campPalette,
+    required this.campInk,
     required this.brandSplash,
     required this.brandGlyphOnSplash,
   });
@@ -169,6 +171,13 @@ class RelaySemanticColors extends ThemeExtension<RelaySemanticColors> {
   /// Six avatar background/foreground pairs, picked by handle hash.
   final List<RelayColorPair> avatarPalette;
 
+  /// Fills of the camps on a Campfire board, one for each of the most camps a
+  /// board has. They only help to see a camp: its edge in [campInk] tells it.
+  final List<Color> campPalette;
+
+  /// Edges between camps and around the board.
+  final Color campInk;
+
   /// Splash and boot background; must match the native splash (`design/16`).
   final Color brandSplash;
   final Color brandGlyphOnSplash;
@@ -199,6 +208,8 @@ class RelaySemanticColors extends ThemeExtension<RelaySemanticColors> {
     Color? unreadBadge,
     Color? onUnreadBadge,
     List<RelayColorPair>? avatarPalette,
+    List<Color>? campPalette,
+    Color? campInk,
     Color? brandSplash,
     Color? brandGlyphOnSplash,
   }) {
@@ -227,6 +238,8 @@ class RelaySemanticColors extends ThemeExtension<RelaySemanticColors> {
       unreadBadge: unreadBadge ?? this.unreadBadge,
       onUnreadBadge: onUnreadBadge ?? this.onUnreadBadge,
       avatarPalette: avatarPalette ?? this.avatarPalette,
+      campPalette: campPalette ?? this.campPalette,
+      campInk: campInk ?? this.campInk,
       brandSplash: brandSplash ?? this.brandSplash,
       brandGlyphOnSplash: brandGlyphOnSplash ?? this.brandGlyphOnSplash,
     );
@@ -273,6 +286,11 @@ class RelaySemanticColors extends ThemeExtension<RelaySemanticColors> {
       unreadBadge: mix(unreadBadge, other.unreadBadge),
       onUnreadBadge: mix(onUnreadBadge, other.onUnreadBadge),
       avatarPalette: palette,
+      campPalette: [
+        for (final (i, camp) in campPalette.indexed)
+          i < other.campPalette.length ? mix(camp, other.campPalette[i]) : camp,
+      ],
+      campInk: mix(campInk, other.campInk),
       brandSplash: mix(brandSplash, other.brandSplash),
       brandGlyphOnSplash: mix(brandGlyphOnSplash, other.brandGlyphOnSplash),
     );

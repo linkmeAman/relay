@@ -49,6 +49,15 @@ void main() {
       }
     });
   }
+  test('every look has a colour of its own for each of eight camps', () {
+    for (final semantic in [
+      RelayColors.freshSemantic,
+      RelayColors.popSemantic,
+      RelayColors.sunsetSemantic,
+    ]) {
+      expect(semantic.campPalette.toSet(), hasLength(8));
+    }
+  });
   test('Sunset area blend has text contrast throughout', () {
     final area = RelayColors.sunsetSemantic.areaChats;
     for (var i = 0; i <= 20; i++) {
@@ -560,6 +569,22 @@ List<(String, Color, Color, double)> _designPairs(
     ('art.ink / art.fill1', semantic.art.ink, semantic.art.fill1, 3),
     ('art.ink / art.fill2', semantic.art.ink, semantic.art.fill2, 3),
     ('art.ink / art.fill3', semantic.art.ink, semantic.art.fill3, 3),
+    ('campInk / surface', semantic.campInk, scheme.surface, _ui),
+    (
+      'campInk / surfaceContainerHigh',
+      semantic.campInk,
+      scheme.surfaceContainerHigh,
+      _ui,
+    ),
+    // Edges, a cross, a fire, the mark of a mistake and the keyboard's place on
+    // every camp.
+    for (final (i, camp) in semantic.campPalette.indexed) ...[
+      ('campInk / camp${i + 1}', semantic.campInk, camp, _ui),
+      ('onSurfaceVariant / camp${i + 1}', scheme.onSurfaceVariant, camp, _ui),
+      ('primary / camp${i + 1}', scheme.primary, camp, _ui),
+      ('error / camp${i + 1}', scheme.error, camp, _ui),
+      ('focusRing / camp${i + 1}', semantic.focusRing, camp, _ui),
+    ],
     ('badge / bar ring', semantic.unreadBadge, scheme.surfaceContainerLow, _ui),
     (
       'meme face / filled icon',

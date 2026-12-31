@@ -56,6 +56,10 @@ abstract final class RelaySize {
   /// Illustration sizes: regular and compact.
   static const double illustration = 160;
   static const double illustrationCompact = 96;
+
+  /// Campfire board: the edge of a camp, and the line between its squares.
+  static const double campEdge = 4;
+  static const double campLine = 1;
 }
 
 /// Allowed avatar diameters (`design/11` §5).

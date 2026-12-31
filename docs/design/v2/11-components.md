@@ -296,8 +296,8 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - `RelayJourney` displays three named steps with checks, numbers and connecting lines; it stacks from 130% text or below 88 dp per step. Callers provide localized state descriptions.
 - `RelayIllustration.handoff` (two speech bubbles and a baton) and `.memeCards` (three fanned picture cards) use the `art` colours.
 
-- `RelayChoiceRow` supports radio and check choices; `RelayChoiceChip` provides the compact check choice. Both use `primaryContainer`, a 2 dp `primary` border and a mark when selected, and an `outline` border otherwise.
+- `RelayChoiceRow` supports radio and check choices; `RelayChoiceChip` provides the compact check choice, and with `expand` one that fills its place like a button. Both use `primaryContainer`, a 2 dp `primary` border and a mark when selected, and an `outline` border otherwise.
 - `RelayButton.explanation` adds small text below the button to its semantic reading. Keyboard focus uses the `focusRing` role with a 2 dp gap.
 - `RelaySheet` reserves 24 dp plus the bottom system inset, or 24 dp above the keyboard. Chat lists reserve space for the FAB with or without the navigation bar.
 - `RelayReportSheet.show<T>` asks for the reason of a report. A tap marks one, the next button wakes up then, and the caller gets the reason or null; the sheet sends nothing. `RelayReportSentPage` is the page after it: a finished mark, a heading, what happened, lines with an icon, and one button. Both get every text and callback from the feature that reports (ADR-072).
-- Goldens: `report_sheet`, `report_sent`, `hero`, `feature_icon`, `journey_1` to `journey_3`, `step_header_back`, `handoff_and_meme_cards`, `choice_rows_and_chips`, `button_explanation`, `section`, `settings_row` and `sheet`.
+- Goldens: `report_sheet`, `report_sent`, `hero`, `feature_icon`, `journey_1` to `journey_3`, `step_header_back`, `handoff_and_meme_cards`, `choice_rows_and_chips`, `choice_chips_expanded`, `button_explanation`, `section`, `settings_row` and `sheet`.
