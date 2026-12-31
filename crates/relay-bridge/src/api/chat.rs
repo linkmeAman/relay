@@ -1,6 +1,9 @@
 //! Coarse chat commands; SQLite and authenticated use cases remain in relay-core.
 #![forbid(unsafe_code)]
-use super::{BridgeError, guard_async};
+use super::{
+    BridgeError, guard_async,
+    together::{MessageCard, message_card},
+};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use relay_core::account::session::SessionStamp;
@@ -49,6 +52,8 @@ pub struct ChatSummary {
     /// Unsent text on this device, cut like `last_message_preview`. The core names it only
     /// when the row shows it in place of `last_message_preview` (ADR-061).
     pub draft_preview: Option<String>,
+    /// The card that the newest item stands for; `last_message_preview` is set as well.
+    pub last_message_card: Option<MessageCard>,
 }
 
 /// Caller-visible stop state for a conversation.
@@ -134,6 +139,7 @@ impl From<ConversationOverview> for ChatSummary {
             peer_delivered_sequence: overview.peer_delivered_sequence.0,
             peer_read_sequence: overview.peer_read_sequence.0,
             draft_preview: overview.draft_preview,
+            last_message_card: overview.card_text.as_deref().and_then(message_card),
         }
     }
 }
@@ -156,6 +162,8 @@ pub struct ChatMessage {
     pub created_at: String,
     /// Whether this message is parked, so the body is withheld (ADR-022).
     pub parked: bool,
+    /// The card this message stands for, if its text is exactly one (ADR-075).
+    pub card: Option<MessageCard>,
 }
 
 impl ChatMessage {
@@ -175,17 +183,19 @@ impl ChatMessage {
                 };
             status.to_string()
         });
+        let body = if row.parked {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&row.body).into_owned()
+        };
         Self {
             id: row.id.to_string(),
             client_message_id: row.client_message_id.to_string(),
             sequence: row.sequence_number.0,
             sender_is_self: row.sender_id == own,
             status,
-            body: if row.parked {
-                String::new()
-            } else {
-                String::from_utf8_lossy(&row.body).into_owned()
-            },
+            card: message_card(&body),
+            body,
             created_at: row.created_at,
             parked: row.parked,
         }
@@ -237,6 +247,8 @@ pub struct PendingMessage {
     pub status: String,
     /// Machine-readable failure reason while `failed`.
     pub last_error: Option<String>,
+    /// The card this message stands for, if its text is exactly one (ADR-075).
+    pub card: Option<MessageCard>,
 }
 
 /// A bounded invalidation event; resync_all means reload all chat data. A
@@ -356,10 +368,12 @@ pub async fn chat_state_stream(sink: StreamSink<ChatSyncState>) -> Result<(), Br
 
 impl From<PendingSend> for PendingMessage {
     fn from(row: PendingSend) -> Self {
+        let body = String::from_utf8_lossy(&row.body).into_owned();
         Self {
             client_message_id: row.client_message_id.to_string(),
             conversation_id: row.conversation_id.to_string(),
-            body: String::from_utf8_lossy(&row.body).into_owned(),
+            card: message_card(&body),
+            body,
             created_at: timestamp::pending_created_at(&row.created_at),
             status: match row.status {
                 PendingStatus::Pending => "pending",
@@ -429,7 +443,7 @@ pub(crate) async fn signed_in_chat() -> Result<SignedInChat, CoreError> {
 // The read guard pins bridge account switches for the whole operation; session failures
 // still invalidate through the core's session watcher.
 #[frb(ignore)]
-async fn with_chat<T, F>(
+pub(crate) async fn with_chat<T, F>(
     action: impl FnOnce(Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, UserId) -> F,
 ) -> Result<T, BridgeError>
 where
@@ -989,7 +1003,7 @@ mod tests {
             state: PreviewState::Pending,
             unread_count: 3,
             draft_preview: Some("draft".into()),
-            card_text: None,
+            card_text: Some("Done: x\n[relay reminder-done 1 23456789ab]".into()),
         };
         let dto: ChatSummary = overview.clone().into();
         assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));
@@ -1000,6 +1014,11 @@ mod tests {
         );
         assert_eq!(dto.last_message_preview.as_deref(), Some("hi"));
         assert_eq!(dto.draft_preview.as_deref(), Some("draft"));
+        let card = dto.last_message_card.unwrap();
+        assert_eq!(
+            card.kind,
+            crate::api::together::MessageCardKind::ReminderDone
+        );
         assert_eq!(dto.last_activity, "2026-12-09T00:00:00Z");
         assert_eq!(dto.created_at.as_deref(), Some("2026-05-03T08:00:00Z"));
         let mut undated = overview.clone();

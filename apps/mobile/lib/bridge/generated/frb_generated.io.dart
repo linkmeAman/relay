@@ -9,6 +9,7 @@ import 'api/chat.dart';
 import 'api/draft.dart';
 import 'api/engine.dart';
 import 'api/taste.dart';
+import 'api/together.dart';
 import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -59,7 +60,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw);
 
+@protected PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
 @protected Me dco_decode_box_autoadd_me(dynamic raw);
+
+@protected MessageCard dco_decode_box_autoadd_message_card(dynamic raw);
 
 @protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw);
 
@@ -129,11 +134,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
+@protected List<ReminderEntry> dco_decode_list_reminder_entry(dynamic raw);
+
 @protected List<TasteAnswerRow> dco_decode_list_taste_answer_row(dynamic raw);
 
 @protected List<TasteCardRow> dco_decode_list_taste_card_row(dynamic raw);
 
 @protected Me dco_decode_me(dynamic raw);
+
+@protected MessageCard dco_decode_message_card(dynamic raw);
+
+@protected MessageCardKind dco_decode_message_card_kind(dynamic raw);
 
 @protected OpenedDraft dco_decode_opened_draft(dynamic raw);
 
@@ -143,7 +154,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatSummary? dco_decode_opt_box_autoadd_chat_summary(dynamic raw);
 
+@protected PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
 @protected Me? dco_decode_opt_box_autoadd_me(dynamic raw);
+
+@protected MessageCard? dco_decode_opt_box_autoadd_message_card(dynamic raw);
 
 @protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw);
 
@@ -158,6 +173,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected UpdateOffer? dco_decode_opt_box_autoadd_update_offer(dynamic raw);
 
 @protected PendingMessage dco_decode_pending_message(dynamic raw);
+
+@protected ReminderAddResult dco_decode_reminder_add_result(dynamic raw);
+
+@protected ReminderEntry dco_decode_reminder_entry(dynamic raw);
+
+@protected ReminderResult dco_decode_reminder_result(dynamic raw);
 
 @protected SessionEvent dco_decode_session_event(dynamic raw);
 
@@ -229,7 +250,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer);
 
+@protected PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
 @protected Me sse_decode_box_autoadd_me(SseDeserializer deserializer);
+
+@protected MessageCard sse_decode_box_autoadd_message_card(SseDeserializer deserializer);
 
 @protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer);
 
@@ -299,11 +324,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
+@protected List<ReminderEntry> sse_decode_list_reminder_entry(SseDeserializer deserializer);
+
 @protected List<TasteAnswerRow> sse_decode_list_taste_answer_row(SseDeserializer deserializer);
 
 @protected List<TasteCardRow> sse_decode_list_taste_card_row(SseDeserializer deserializer);
 
 @protected Me sse_decode_me(SseDeserializer deserializer);
+
+@protected MessageCard sse_decode_message_card(SseDeserializer deserializer);
+
+@protected MessageCardKind sse_decode_message_card_kind(SseDeserializer deserializer);
 
 @protected OpenedDraft sse_decode_opened_draft(SseDeserializer deserializer);
 
@@ -313,7 +344,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatSummary? sse_decode_opt_box_autoadd_chat_summary(SseDeserializer deserializer);
 
+@protected PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
 @protected Me? sse_decode_opt_box_autoadd_me(SseDeserializer deserializer);
+
+@protected MessageCard? sse_decode_opt_box_autoadd_message_card(SseDeserializer deserializer);
 
 @protected StoredSession? sse_decode_opt_box_autoadd_stored_session(SseDeserializer deserializer);
 
@@ -328,6 +363,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected UpdateOffer? sse_decode_opt_box_autoadd_update_offer(SseDeserializer deserializer);
 
 @protected PendingMessage sse_decode_pending_message(SseDeserializer deserializer);
+
+@protected ReminderAddResult sse_decode_reminder_add_result(SseDeserializer deserializer);
+
+@protected ReminderEntry sse_decode_reminder_entry(SseDeserializer deserializer);
+
+@protected ReminderResult sse_decode_reminder_result(SseDeserializer deserializer);
 
 @protected SessionEvent sse_decode_session_event(SseDeserializer deserializer);
 
@@ -399,7 +440,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer);
 
+@protected void sse_encode_box_autoadd_i_64(PlatformInt64 self, SseSerializer serializer);
+
 @protected void sse_encode_box_autoadd_me(Me self, SseSerializer serializer);
+
+@protected void sse_encode_box_autoadd_message_card(MessageCard self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer);
 
@@ -469,11 +514,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer);
 
+@protected void sse_encode_list_reminder_entry(List<ReminderEntry> self, SseSerializer serializer);
+
 @protected void sse_encode_list_taste_answer_row(List<TasteAnswerRow> self, SseSerializer serializer);
 
 @protected void sse_encode_list_taste_card_row(List<TasteCardRow> self, SseSerializer serializer);
 
 @protected void sse_encode_me(Me self, SseSerializer serializer);
+
+@protected void sse_encode_message_card(MessageCard self, SseSerializer serializer);
+
+@protected void sse_encode_message_card_kind(MessageCardKind self, SseSerializer serializer);
 
 @protected void sse_encode_opened_draft(OpenedDraft self, SseSerializer serializer);
 
@@ -483,7 +534,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_opt_box_autoadd_chat_summary(ChatSummary? self, SseSerializer serializer);
 
+@protected void sse_encode_opt_box_autoadd_i_64(PlatformInt64? self, SseSerializer serializer);
+
 @protected void sse_encode_opt_box_autoadd_me(Me? self, SseSerializer serializer);
+
+@protected void sse_encode_opt_box_autoadd_message_card(MessageCard? self, SseSerializer serializer);
 
 @protected void sse_encode_opt_box_autoadd_stored_session(StoredSession? self, SseSerializer serializer);
 
@@ -498,6 +553,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_opt_box_autoadd_update_offer(UpdateOffer? self, SseSerializer serializer);
 
 @protected void sse_encode_pending_message(PendingMessage self, SseSerializer serializer);
+
+@protected void sse_encode_reminder_add_result(ReminderAddResult self, SseSerializer serializer);
+
+@protected void sse_encode_reminder_entry(ReminderEntry self, SseSerializer serializer);
+
+@protected void sse_encode_reminder_result(ReminderResult self, SseSerializer serializer);
 
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
 
