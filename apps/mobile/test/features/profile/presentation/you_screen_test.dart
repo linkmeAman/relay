@@ -604,6 +604,8 @@ void main() {
       ..failure = failure(RelayErrorCode.network);
     final router = await _pumpRouted(tester, profile: profile);
 
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
@@ -623,6 +625,8 @@ void main() {
   testWidgets('the settings row opens settings', (tester) async {
     final router = await _pumpRouted(tester);
 
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 

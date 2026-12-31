@@ -19,6 +19,7 @@ import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/data/draft_models.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
@@ -26,6 +27,7 @@ import 'package:relay/features/chat/presentation/screens/conversation_screen.dar
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
 
 import '../../../support/chat_fakes.dart';
+import '../../../support/saved_messages_fake.dart';
 
 /// Pumps the chat screens under a router shaped like the app's chat routes
 /// (`design/12` §2), starting at [location].
@@ -81,6 +83,9 @@ Future<GoRouter> _pump(
       overrides: [
         chatRepositoryProvider.overrideWithValue(
           repository ?? FakeChatRepository(),
+        ),
+        savedMessagesRepositoryProvider.overrideWithValue(
+          FakeSavedMessagesRepository(),
         ),
       ],
       child: MaterialApp.router(

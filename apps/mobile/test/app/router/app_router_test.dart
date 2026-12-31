@@ -23,6 +23,7 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/presentation/screens/blocked_people_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
@@ -48,6 +49,7 @@ import '../../support/contact_fakes.dart';
 import '../../support/chat_info_fakes.dart';
 import '../../support/fakes.dart';
 import '../../support/reminder_fakes.dart';
+import '../../support/saved_messages_fake.dart';
 
 const _signedOutRoutes = [
   AppRoutes.welcome,
@@ -99,6 +101,9 @@ class _App {
         authRepositoryProvider.overrideWithValue(this.auth),
         sessionStoreProvider.overrideWithValue(this.store),
         chatRepositoryProvider.overrideWithValue(this.chat),
+        savedMessagesRepositoryProvider.overrideWithValue(
+          FakeSavedMessagesRepository(),
+        ),
         contactsRepositoryProvider.overrideWithValue(contacts),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
@@ -950,6 +955,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('@alice'), findsOneWidget);
 
+        await tester.ensureVisible(find.text('Settings'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Technical details'));

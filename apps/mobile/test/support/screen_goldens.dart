@@ -13,6 +13,7 @@ import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:relay/features/auth/application/auth_providers.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/devices/data/device_models.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/profile/data/profile_models.dart';
@@ -23,6 +24,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../core/ui/goldens/golden_harness.dart';
 import 'chat_fakes.dart';
 import 'fakes.dart';
+import 'saved_messages_fake.dart';
 
 /// The phone a screen picture is drawn on. [label] is part of the test and
 /// file name, so it must stay the same for pictures to be comparable.
@@ -61,6 +63,7 @@ class ScreenScene {
     this.location,
     this.signedIn = true,
     this.chat = FakeChatRepository.new,
+    this.saved = FakeSavedMessagesRepository.new,
     this.arrange,
     this.type,
     this.views = const [ScreenView.phone],
@@ -71,6 +74,7 @@ class ScreenScene {
   final String? location;
   final bool signedIn;
   final FakeChatRepository Function() chat;
+  final FakeSavedMessagesRepository Function() saved;
 
   /// Brings the screen to its state, in every view.
   final Future<void> Function(WidgetTester tester)? arrange;
@@ -170,6 +174,7 @@ Future<void> _pumpScene(
         authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
         sessionStoreProvider.overrideWithValue(store),
         chatRepositoryProvider.overrideWithValue(scene.chat()),
+        savedMessagesRepositoryProvider.overrideWithValue(scene.saved()),
         profileRepositoryProvider.overrideWithValue(
           FakeProfileRepository()
             ..profile = const Me(

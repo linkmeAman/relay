@@ -28,6 +28,8 @@ pub struct SavedMessages {
 pub enum LoadSavedMessageResult {
     /// The message is available locally.
     Loaded,
+    /// Another history page is needed.
+    More,
     /// The message is parked or was not found before the start of the chat.
     Gone,
 }
@@ -88,7 +90,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             .await
     }
 
-    /// Loads older history until the message is available or the chat begins.
+    /// Loads at most one older history page towards the message.
     pub async fn load_saved_message(
         &self,
         conversation: ConversationId,
@@ -111,90 +113,89 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         };
         let _guard = lock.lock().await;
         let stamp = self.drafts.as_ref().ok_or(CoreError::NotSignedIn)?.session;
-        loop {
-            let (target, before) = self
-                .session_store(move |store, _| store.saved_history_position(conversation, message))
-                .await?;
-            match target {
-                Some(false) if before.is_none() => return Ok(LoadSavedMessageResult::Loaded),
-                Some(true) => return Ok(LoadSavedMessageResult::Gone),
-                _ => {}
-            }
-            if before.is_some_and(|sequence| sequence.0 <= 1) {
-                return Ok(LoadSavedMessageResult::Gone);
-            }
-            let query = HistoryQuery {
-                before,
-                limit: Some(HISTORY_MAX_LIMIT),
-            };
-            let page = self
-                .account
-                .with_session_access(stamp, |access| {
-                    self.api.history(access, conversation, query.clone())
-                })
-                .await?;
-            let reached_start = page.next_before.is_none();
-            let own = self.self_user_id;
-            let mut rows = Vec::with_capacity(page.messages.len());
-            let mut sequences = Vec::with_capacity(page.messages.len());
-            let mut bound = before;
-            for item in page.messages {
-                if item.sequence_number.0 == 0
-                    || bound.is_some_and(|bound| item.sequence_number.0 >= bound.0)
-                {
-                    return Err(CoreError::Internal);
-                }
-                bound = Some(item.sequence_number);
-                sequences.push(item.sequence_number);
-                rows.push(ConfirmedMessage {
-                    id: item.id,
-                    conversation_id: conversation,
-                    sender_id: item.sender_id,
-                    client_message_id: item.client_message_id,
-                    sequence_number: item.sequence_number,
-                    body: if item.parked {
-                        Vec::new()
-                    } else {
-                        item.body.ok_or(CoreError::Internal)?.into_bytes()
-                    },
-                    created_at: item.created_at,
-                    parked: item.parked,
-                });
-            }
-            if !reached_start && (sequences.is_empty() || page.next_before != bound) {
-                return Err(CoreError::Internal);
-            }
-            let changes = self.changes.clone();
-            self.session_store(move |store, session| {
-                if store.apply_saved_history_page(
-                    conversation,
-                    message,
-                    own,
-                    session,
-                    before,
-                    &rows,
-                    reached_start,
-                )? {
-                    let _ = changes.send(ChatChange::MessagesChanged(conversation));
-                }
-                Ok(())
+        let (target, before) = self
+            .session_store(move |store, _| store.saved_history_position(conversation, message))
+            .await?;
+        match target {
+            Some(false) if before.is_none() => return Ok(LoadSavedMessageResult::Loaded),
+            Some(true) => return Ok(LoadSavedMessageResult::Gone),
+            _ => {}
+        }
+        if before.is_some_and(|sequence| sequence.0 <= 1) {
+            return Ok(LoadSavedMessageResult::Gone);
+        }
+        let query = HistoryQuery {
+            before,
+            limit: Some(HISTORY_MAX_LIMIT),
+        };
+        let page = self
+            .account
+            .with_session_access(stamp, |access| {
+                self.api.history(access, conversation, query.clone())
             })
             .await?;
-            let (target, next) = self
-                .session_store(move |store, _| store.saved_history_position(conversation, message))
-                .await?;
-            match target {
-                Some(false) if next.is_none() => return Ok(LoadSavedMessageResult::Loaded),
-                Some(true) => return Ok(LoadSavedMessageResult::Gone),
-                _ => {}
-            }
-            if reached_start && target.is_none() {
-                return Ok(LoadSavedMessageResult::Gone);
-            }
-            if next.is_none() || before == next {
+        let reached_start = page.next_before.is_none();
+        let own = self.self_user_id;
+        let mut rows = Vec::with_capacity(page.messages.len());
+        let mut sequences = Vec::with_capacity(page.messages.len());
+        let mut bound = before;
+        for item in page.messages {
+            if item.sequence_number.0 == 0
+                || bound.is_some_and(|bound| item.sequence_number.0 >= bound.0)
+            {
                 return Err(CoreError::Internal);
             }
+            bound = Some(item.sequence_number);
+            sequences.push(item.sequence_number);
+            rows.push(ConfirmedMessage {
+                id: item.id,
+                conversation_id: conversation,
+                sender_id: item.sender_id,
+                client_message_id: item.client_message_id,
+                sequence_number: item.sequence_number,
+                body: if item.parked {
+                    Vec::new()
+                } else {
+                    item.body.ok_or(CoreError::Internal)?.into_bytes()
+                },
+                created_at: item.created_at,
+                parked: item.parked,
+            });
         }
+        if !reached_start && (sequences.is_empty() || page.next_before != bound) {
+            return Err(CoreError::Internal);
+        }
+        let changes = self.changes.clone();
+        self.session_store(move |store, session| {
+            if store.apply_saved_history_page(
+                conversation,
+                message,
+                own,
+                session,
+                before,
+                &rows,
+                reached_start,
+            )? {
+                let _ = changes.send(ChatChange::MessagesChanged(conversation));
+            }
+            Ok(())
+        })
+        .await?;
+        let (target, next) = self
+            .session_store(move |store, _| store.saved_history_position(conversation, message))
+            .await?;
+        match target {
+            Some(false) if next.is_none() => return Ok(LoadSavedMessageResult::Loaded),
+            Some(true) => return Ok(LoadSavedMessageResult::Gone),
+            _ => {}
+        }
+        if reached_start && target.is_none() {
+            return Ok(LoadSavedMessageResult::Gone);
+        }
+        if next.is_none() || before == next {
+            return Err(CoreError::Internal);
+        }
+        Ok(LoadSavedMessageResult::More)
     }
 
     /// Reads all local messages back through the target and up to 20 older messages.
@@ -203,10 +204,13 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         conversation: ConversationId,
         message: MessageId,
     ) -> Result<Option<Vec<ConfirmedMessage>>, CoreError> {
-        match self.load_saved_message(conversation, message).await {
-            Ok(LoadSavedMessageResult::Loaded) => {}
-            Ok(LoadSavedMessageResult::Gone) | Err(CoreError::Network) => return Ok(None),
-            Err(error) => return Err(error),
+        loop {
+            match self.load_saved_message(conversation, message).await {
+                Ok(LoadSavedMessageResult::Loaded) => break,
+                Ok(LoadSavedMessageResult::More) => continue,
+                Ok(LoadSavedMessageResult::Gone) | Err(CoreError::Network) => return Ok(None),
+                Err(error) => return Err(error),
+            }
         }
         self.session_store(move |store, _| store.messages_back_to(conversation, message))
             .await

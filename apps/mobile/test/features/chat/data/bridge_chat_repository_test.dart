@@ -12,10 +12,13 @@ import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
+import 'package:relay/features/chat/domain/saved_message.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 
 import '../../../support/pump.dart';
+import '../../../support/saved_messages_fake.dart';
 
 bridge_chat.ChatSummary summary({
   String id = 'c-1',
@@ -50,7 +53,7 @@ bridge_chat.ChatSummary summary({
   );
 }
 
-bridge_chat.ChatMessage confirmed({
+bridge_chat.ChatMessageV2 confirmed({
   String id = 'm-1',
   String? clientMessageId,
   int sequence = 1,
@@ -58,9 +61,10 @@ bridge_chat.ChatMessage confirmed({
   String body = 'hello',
   String createdAt = '2026-12-08T10:04:00Z',
   bool parked = false,
+  bool saved = false,
   String? status = 'sent',
 }) {
-  return bridge_chat.ChatMessage(
+  return bridge_chat.ChatMessageV2(
     id: id,
     clientMessageId: clientMessageId ?? id,
     sequence: BigInt.from(sequence),
@@ -69,6 +73,7 @@ bridge_chat.ChatMessage confirmed({
     body: body,
     createdAt: createdAt,
     parked: parked,
+    saved: saved,
   );
 }
 
@@ -109,6 +114,73 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     return bridge_draft.DraftSaveResult.saved;
   }
 
+  /// Every call about saved messages, in order.
+  final List<String> savedCalls = [];
+
+  /// Thrown by every call about saved messages while set.
+  Object? savedError;
+
+  /// When set, the next of those calls waits on it.
+  Completer<void>? savedGate;
+  bridge_chat.SavedMessages savedPage = const bridge_chat.SavedMessages(
+    items: [],
+    unavailable: [],
+  );
+  bridge_chat.SaveMessageOutcome saveOutcome =
+      bridge_chat.SaveMessageOutcome.saved;
+
+  /// What the pages of a load answer, one for each call.
+  List<bridge_chat.LoadSavedMessageOutcome> loadOutcomes = [];
+  List<bridge_chat.ChatMessageV2>? backTo;
+
+  Future<void> _saved(String call) async {
+    savedCalls.add(call);
+    final gate = savedGate;
+    savedGate = null;
+    await gate?.future;
+    final error = savedError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<bridge_chat.SavedMessages> savedMessages({
+    String? conversationId,
+    String? query,
+  }) async {
+    await _saved('list $conversationId $query');
+    return savedPage;
+  }
+
+  @override
+  Future<bridge_chat.SaveMessageOutcome> saveMessage(
+    String conversationId,
+    String messageId,
+  ) async {
+    await _saved('save $conversationId $messageId');
+    return saveOutcome;
+  }
+
+  @override
+  Future<void> unsaveMessage(String messageId) => _saved('unsave $messageId');
+
+  @override
+  Future<bridge_chat.LoadSavedMessageOutcome> loadSavedMessage(
+    String conversationId,
+    String messageId,
+  ) async {
+    await _saved('load $conversationId $messageId');
+    return loadOutcomes.removeAt(0);
+  }
+
+  @override
+  Future<List<bridge_chat.ChatMessageV2>?> messagesBackTo(
+    String conversationId,
+    String messageId,
+  ) async {
+    await _saved('back to $conversationId $messageId');
+    return backTo;
+  }
+
   final StreamController<bridge_chat.ChatChangeEvent> _changes =
       StreamController<bridge_chat.ChatChangeEvent>.broadcast();
   final StreamController<bridge_chat.ChatSyncState> _states =
@@ -131,7 +203,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   Completer<void>? refreshStarted;
 
   /// Confirmed history, newest first.
-  List<bridge_chat.ChatMessage> history = [];
+  List<bridge_chat.ChatMessageV2> history = [];
   List<bridge_chat.PendingMessage> pendingRows = [];
 
   /// Every `messages` call, in order.
@@ -297,7 +369,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Future<List<bridge_chat.ChatMessage>> messages({
+  Future<List<bridge_chat.ChatMessageV2>> messages({
     required String conversationId,
     BigInt? before,
     required int limit,
@@ -569,6 +641,263 @@ void main() {
     expect(api.pages, hasLength(2));
     expect(events.map((event) => event.single.id), ['old', 'new']);
     await sub.cancel();
+  });
+
+  test('saved markers follow message changes and older history', () async {
+    api.history = List<bridge_chat.ChatMessageV2>.generate(
+      51,
+      (i) => confirmed(id: 'm-$i', sequence: 51 - i, saved: i == 50),
+    );
+    final events = <List<ChatMessage>>[];
+    final sub = repository.watchMessageList('c-1').listen(events.add);
+    await pumpEventQueue();
+    expect(events.last.first.saved, isFalse);
+    api.history[0] = confirmed(id: 'm-0', sequence: 51, saved: true);
+    api.emitChange('messages', conversationId: 'c-1');
+    await pumpEventQueue();
+    expect(events.last.first.saved, isTrue);
+    api.history[0] = confirmed(id: 'm-0', sequence: 51);
+    api.history.insert(0, confirmed(id: 'live', sequence: 52, saved: true));
+    api.emitChange('messages', conversationId: 'c-1');
+    await pumpEventQueue();
+    expect(events.last.first.saved, isTrue);
+    expect(events.last[1].saved, isFalse);
+    await repository.loadOlder('c-1');
+    await pumpEventQueue();
+    expect(events.last.last.saved, isTrue);
+    await sub.cancel();
+  });
+
+  group('saved messages (ADR-080)', () {
+    const more = bridge_chat.LoadSavedMessageOutcome.more;
+    const loaded = bridge_chat.LoadSavedMessageOutcome.loaded;
+    const gone = bridge_chat.LoadSavedMessageOutcome.gone;
+    final never = Completer<void>().future;
+
+    /// Every operation, so that they can't differ in what an error means.
+    final operations = <String, Future<Object?> Function()>{
+      'list': () => repository.savedMessages(),
+      'save': () => repository.saveMessage('c-1', 'm-1'),
+      'unsave': () async {
+        await repository.unsaveMessage('m-1');
+        return null;
+      },
+      'load': () => repository.loadSavedMessage('c-1', 'm-1', never),
+      'back to': () => repository.messagesBackTo('c-1', 'm-1'),
+    };
+
+    Matcher fails(RelayErrorCode code) => throwsA(
+      isA<RelayFailure>().having((error) => error.code, 'code', code),
+    );
+
+    test('the list keeps every field, its order and what is missing', () async {
+      api.savedPage = const bridge_chat.SavedMessages(
+        items: [
+          bridge_chat.SavedMessageItem(
+            messageId: 'm-2',
+            conversationId: 'c-1',
+            peerName: 'alice',
+            senderIsMe: true,
+            text: 'Second',
+            sentAt: '2026-12-08T10:04:00Z',
+            savedAt: '2026-12-09T10:04:00Z',
+          ),
+          bridge_chat.SavedMessageItem(
+            messageId: 'm-1',
+            conversationId: 'c-2',
+            senderIsMe: false,
+            text: 'First',
+            sentAt: '2026-12-07T10:04:00Z',
+            savedAt: '2026-12-08T10:04:00Z',
+          ),
+        ],
+        unavailable: [
+          bridge_chat.UnavailableSavedMessage(
+            messageId: 'm-3',
+            conversationId: 'c-3',
+            savedAt: '2026-12-06T10:04:00Z',
+          ),
+        ],
+      );
+      final page = await repository.savedMessages(
+        conversationId: 'c-1',
+        query: 'word',
+      );
+      expect(api.savedCalls, ['list c-1 word']);
+      final [first, second] = page.items;
+      expect(first.messageId, 'm-2');
+      expect(first.conversationId, 'c-1');
+      expect(first.peerName, 'alice');
+      expect(first.senderIsMe, isTrue);
+      expect(first.text, 'Second');
+      expect(first.sentAt.toUtc(), DateTime.utc(2026, 12, 8, 10, 4));
+      expect(first.savedAt.toUtc(), DateTime.utc(2026, 12, 9, 10, 4));
+      expect(second.messageId, 'm-1');
+      expect(second.peerName, isNull);
+      expect(second.senderIsMe, isFalse);
+      final missing = page.unavailable.single;
+      expect(missing.messageId, 'm-3');
+      expect(missing.conversationId, 'c-3');
+      expect(missing.savedAt.toUtc(), DateTime.utc(2026, 12, 6, 10, 4));
+    });
+
+    for (final (outcome, result) in [
+      (bridge_chat.SaveMessageOutcome.saved, SaveMessageResult.saved),
+      (bridge_chat.SaveMessageOutcome.full, SaveMessageResult.full),
+      (
+        bridge_chat.SaveMessageOutcome.notAvailable,
+        SaveMessageResult.notAvailable,
+      ),
+    ]) {
+      test('saving answers ${result.name}', () async {
+        api.saveOutcome = outcome;
+        expect(await repository.saveMessage('c-1', 'm-1'), result);
+        expect(api.savedCalls, ['save c-1 m-1']);
+      });
+    }
+
+    test('removing asks the engine once', () async {
+      await repository.unsaveMessage('m-1');
+      expect(api.savedCalls, ['unsave m-1']);
+    });
+
+    for (final (last, result) in [
+      (loaded, LoadSavedMessageResult.loaded),
+      (gone, LoadSavedMessageResult.gone),
+    ]) {
+      test('loading asks page by page until ${result.name}', () async {
+        api.loadOutcomes = [more, more, last];
+        expect(await repository.loadSavedMessage('c-1', 'm-1', never), result);
+        expect(api.savedCalls, List.filled(3, 'load c-1 m-1'));
+      });
+    }
+
+    test('a cancelled load asks for no further page', () async {
+      api.loadOutcomes = [more, loaded];
+      final gate = api.savedGate = Completer<void>();
+      final cancelled = Completer<void>();
+      final load = expectLater(
+        repository.loadSavedMessage('c-1', 'm-1', cancelled.future),
+        throwsStateError,
+      );
+      await pumpEventQueue();
+      cancelled.complete();
+      await pumpEventQueue();
+      gate.complete();
+      await load;
+      expect(api.savedCalls, ['load c-1 m-1']);
+    });
+
+    test('a load cancelled before it starts asks for nothing', () async {
+      await expectLater(
+        repository.loadSavedMessage('c-1', 'm-1', Future<void>.value()),
+        throwsStateError,
+      );
+      expect(api.savedCalls, isEmpty);
+    });
+
+    test('a load stops between two pages when the account changes', () async {
+      var current = true;
+      repository = BridgeChatRepository(
+        api: api,
+        keyStore: keyStore,
+        dataDirectory: () async => '/tmp/relay-chat-test',
+        userId: 'u-1',
+        isCurrentAccount: () => current,
+      );
+      api.loadOutcomes = [more, loaded];
+      final gate = api.savedGate = Completer<void>();
+      final load = expectLater(
+        repository.loadSavedMessage('c-1', 'm-1', never),
+        fails(RelayErrorCode.notSignedIn),
+      );
+      await pumpEventQueue();
+      current = false;
+      gate.complete();
+      await load;
+      expect(api.savedCalls, ['load c-1 m-1']);
+    });
+
+    test(
+      'a chat read back to a message has its marks and what waits',
+      () async {
+        api
+          ..backTo = [
+            confirmed(id: 'm-2', sequence: 2),
+            confirmed(sequence: 1, saved: true),
+          ]
+          ..pendingRows = [pendingRow()];
+        final window = await repository.messagesBackTo('c-1', 'm-1');
+        expect(api.savedCalls, ['back to c-1 m-1']);
+        expect(window!.messages.map((message) => message.saved), [
+          false,
+          false,
+          true,
+        ]);
+        expect(window.messages.first.status, ChatMessageStatus.pending);
+        expect(window.historyFailure, isNull);
+      },
+    );
+
+    test('a message that is not on the phone has no window', () async {
+      expect(await repository.messagesBackTo('c-1', 'm-1'), isNull);
+    });
+
+    for (final (wire, code) in [
+      ('network', RelayErrorCode.network),
+      ('not_signed_in', RelayErrorCode.notSignedIn),
+      ('invalid_input', RelayErrorCode.invalidInput),
+      ('storage', RelayErrorCode.storage),
+      ('internal', RelayErrorCode.internal),
+    ]) {
+      test('$wire reaches the app from every operation', () async {
+        api.savedError = bridge.BridgeError(code: wire, message: '');
+        for (final MapEntry(key: name, value: run) in operations.entries) {
+          await expectLater(run(), fails(code), reason: name);
+        }
+      });
+    }
+
+    test('an unknown error is internal in every operation', () async {
+      api.savedError = StateError('broken');
+      for (final MapEntry(key: name, value: run) in operations.entries) {
+        await expectLater(run(), fails(RelayErrorCode.internal), reason: name);
+      }
+    });
+
+    test('messages of any chat and a resync announce a change', () async {
+      var changes = 0;
+      final sub = repository.watchChanges().listen((_) => changes += 1);
+      await pumpEventQueue();
+      api
+        ..emitChange('messages', conversationId: 'c-1')
+        ..emitChange('messages', conversationId: 'c-2')
+        ..emitChange('resync_all');
+      await pumpEventQueue();
+      expect(changes, 3);
+      api
+        ..emitChange('conversations')
+        ..emitChange('pending', conversationId: 'c-1')
+        ..emitChange('me');
+      await pumpEventQueue();
+      expect(changes, 3);
+      expect(api.savedCalls, isEmpty, reason: 'a notice loads nothing');
+      await sub.cancel();
+    });
+
+    test('the change notices end with the account', () async {
+      var done = false;
+      final sub = repository.watchChanges().listen(
+        (_) {},
+        onDone: () => done = true,
+      );
+      await pumpEventQueue();
+      repository.endAccount();
+      await pumpEventQueue();
+      expect(done, isTrue);
+      expect(api.isFollowed, isFalse);
+      await sub.cancel();
+    });
   });
 
   test(
@@ -1076,7 +1405,7 @@ void main() {
   );
 
   test('loadOlder pages before the oldest sequence and grows the window', () async {
-    api.history = List<bridge_chat.ChatMessage>.generate(
+    api.history = List<bridge_chat.ChatMessageV2>.generate(
       60,
       (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
     );
@@ -1117,7 +1446,7 @@ void main() {
   test(
     'opened history pages past its cursor and stops at the real start',
     () async {
-      api.history = List<bridge_chat.ChatMessage>.generate(
+      api.history = List<bridge_chat.ChatMessageV2>.generate(
         300,
         (index) => confirmed(id: 'm-${300 - index}', sequence: 300 - index),
       );
@@ -1146,7 +1475,7 @@ void main() {
   );
 
   test('a failed catch-up can be retried without losing the cursor', () async {
-    api.history = List<bridge_chat.ChatMessage>.generate(
+    api.history = List<bridge_chat.ChatMessageV2>.generate(
       300,
       (index) => confirmed(id: 'm-${300 - index}', sequence: 300 - index),
     );
@@ -1173,14 +1502,19 @@ void main() {
   testWidgets('scrolling at exhausted history makes no more bridge loads', (
     tester,
   ) async {
-    api.history = List<bridge_chat.ChatMessage>.generate(
+    api.history = List<bridge_chat.ChatMessageV2>.generate(
       60,
       (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
     );
     await tester.pumpWidget(
       relayTestApp(
         const ConversationScreen(conversationId: 'c-1'),
-        overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+        overrides: [
+          chatRepositoryProvider.overrideWithValue(repository),
+          savedMessagesRepositoryProvider.overrideWithValue(
+            FakeSavedMessagesRepository(),
+          ),
+        ],
       ),
     );
     await tester.pumpAndSettle();
@@ -1199,7 +1533,7 @@ void main() {
   });
 
   test('an empty history page stays exhausted until messages change', () async {
-    api.history = List<bridge_chat.ChatMessage>.generate(
+    api.history = List<bridge_chat.ChatMessageV2>.generate(
       50,
       (index) => confirmed(id: 'm-${50 - index}', sequence: 50 - index),
     );
@@ -1239,7 +1573,7 @@ void main() {
   test(
     'message arrival during loadOlder does not cache stale exhaustion',
     () async {
-      api.history = List<bridge_chat.ChatMessage>.generate(
+      api.history = List<bridge_chat.ChatMessageV2>.generate(
         60,
         (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
       );
@@ -2019,7 +2353,7 @@ void main() {
 
   group('history pages stay within the engine limit (F1)', () {
     test('a window past 150 messages loads in pages of at most 100', () async {
-      api.history = List<bridge_chat.ChatMessage>.generate(
+      api.history = List<bridge_chat.ChatMessageV2>.generate(
         230,
         (index) => confirmed(id: 'm-${230 - index}', sequence: 230 - index),
       );

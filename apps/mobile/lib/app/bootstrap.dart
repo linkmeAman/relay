@@ -16,6 +16,7 @@ import '../features/chat/data/bridge_chat_repository.dart';
 import '../features/chat/data/bridge_contacts_repository.dart';
 import '../features/chat/data/chat_repository.dart';
 import '../features/chat/data/contacts_repository.dart';
+import '../features/chat/data/saved_messages_repository.dart';
 import '../features/chat/presentation/chat_extras.dart';
 import '../features/devices/data/bridge_devices_repository.dart';
 import '../features/devices/data/devices_repository.dart';
@@ -109,6 +110,9 @@ class AppServices {
         const BridgeSettingsRepository(),
       ),
       chatRepositoryProvider.overrideWith(
+        (ref) => ref.watch(_accountChatsProvider),
+      ),
+      savedMessagesRepositoryProvider.overrideWith(
         (ref) => ref.watch(_accountChatsProvider),
       ),
       contactsRepositoryProvider.overrideWith(

@@ -536,6 +536,75 @@ fn search_excludes_missing_and_parked_entries() {
 }
 
 #[test]
+fn search_matches_both_greek_sigmas_and_keeps_the_excerpt_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("db"), &[15; 32]).unwrap();
+    let session = id(4);
+    store.begin_session(session).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    let text = format!("{}ΟΣ{}", "İ".repeat(600), "z".repeat(600));
+    store.upsert_confirmed(&message(1, &text), id(3)).unwrap();
+    assert_eq!(save(&mut store, session, 1), SaveMessageResult::Saved);
+    for query in ["σ", "ς", "Σ"] {
+        let rows = entries(&store, session, Some(query));
+        assert_eq!(rows.len(), 1);
+        let excerpt = &rows[0].available.as_ref().unwrap().text;
+        assert_eq!(excerpt.chars().count(), 500);
+        assert_eq!(excerpt.chars().position(|c| c == 'Σ'), Some(250));
+    }
+}
+
+/// How many entries `query` finds in one saved message with `text`.
+fn found(text: &str, query: &str) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("db"), &[15; 32]).unwrap();
+    let session = id(4);
+    store.begin_session(session).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    store.upsert_confirmed(&message(1, text), id(3)).unwrap();
+    assert_eq!(save(&mut store, session, 1), SaveMessageResult::Saved);
+    entries(&store, session, Some(query)).len()
+}
+
+#[test]
+fn search_ignores_spaces_around_the_words_only() {
+    for query in ["recipe ", " recipe", "\tsoup recipe\n", "   "] {
+        assert_eq!(found("Soup recipe", query), 1, "{query:?}");
+    }
+    assert_eq!(found("Soup recipe", "soup  recipe"), 0);
+}
+
+#[test]
+fn search_finds_the_turkish_capital_i_and_the_start_of_a_greek_word() {
+    for query in ["istanbul", "İSTANBUL", "i\u{307}stanbul", "ISTANBUL"] {
+        assert_eq!(found("İstanbul'da", query), 1, "{query}");
+    }
+    assert_eq!(found("istanbul", "İstanbul"), 1);
+    assert_eq!(found("I\u{307}stanbul", "istanbul"), 1);
+    assert_eq!(found("istanbul", "\u{307}"), 0);
+    assert_eq!(found("ΚΩΣΤΑΣ", "ΚΩΣ"), 1);
+}
+
+#[test]
+fn the_excerpt_stays_around_a_hit_that_starts_with_the_turkish_capital_i() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("db"), &[16; 32]).unwrap();
+    let session = id(4);
+    store.begin_session(session).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    let text = format!("{}İzmir{}", "İ".repeat(600), "z".repeat(600));
+    store.upsert_confirmed(&message(1, &text), id(3)).unwrap();
+    assert_eq!(save(&mut store, session, 1), SaveMessageResult::Saved);
+    let rows = entries(&store, session, Some("izmir"));
+    let excerpt = &rows[0].available.as_ref().unwrap().text;
+    assert_eq!(excerpt.chars().count(), 500);
+    assert_eq!(
+        excerpt.chars().skip(250).take(5).collect::<String>(),
+        "İzmir"
+    );
+}
+
+#[test]
 fn history_page_rolls_back_on_later_row_and_absence_failure() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");

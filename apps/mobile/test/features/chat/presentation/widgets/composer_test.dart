@@ -14,6 +14,7 @@ import 'package:relay/core/ui/components/relay_message_bubble.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/data/draft_models.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
@@ -23,6 +24,7 @@ import 'package:relay/features/chat/presentation/widgets/composer.dart';
 import '../../../../core/ui/goldens/golden_harness.dart';
 import '../../../../support/chat_fakes.dart';
 import '../../../../support/pump.dart';
+import '../../../../support/saved_messages_fake.dart';
 
 const _failure = RelayFailure(RelayErrorCode.storage);
 
@@ -92,7 +94,12 @@ Future<GoRouter> _start(
   await tester.pumpWidget(
     ProviderScope(
       key: UniqueKey(),
-      overrides: [chatRepositoryProvider.overrideWithValue(phone)],
+      overrides: [
+        chatRepositoryProvider.overrideWithValue(phone),
+        savedMessagesRepositoryProvider.overrideWithValue(
+          FakeSavedMessagesRepository(),
+        ),
+      ],
       child: MaterialApp.router(
         theme: AppTheme.forLook(RelayLook.fresh),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -548,7 +555,12 @@ void main() {
             ],
           ),
         ),
-        overrides: [chatRepositoryProvider.overrideWithValue(phone)],
+        overrides: [
+          chatRepositoryProvider.overrideWithValue(phone),
+          savedMessagesRepositoryProvider.overrideWithValue(
+            FakeSavedMessagesRepository(),
+          ),
+        ],
       ),
     );
     await tester.pumpAndSettle();
@@ -656,7 +668,12 @@ void main() {
           arrange(phone);
           await tester.pumpWidget(
             ProviderScope(
-              overrides: [chatRepositoryProvider.overrideWithValue(phone)],
+              overrides: [
+                chatRepositoryProvider.overrideWithValue(phone),
+                savedMessagesRepositoryProvider.overrideWithValue(
+                  FakeSavedMessagesRepository(),
+                ),
+              ],
               child: MaterialApp(
                 theme: AppTheme.forLook(RelayLook.fresh),
                 darkTheme: AppTheme.forLook(RelayLook.pop),

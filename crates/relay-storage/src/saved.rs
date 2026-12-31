@@ -269,7 +269,10 @@ impl Store {
                 ))
             },
         )?;
-        let needle = query.filter(|q| !q.is_empty()).map(str::to_lowercase);
+        let needle = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| fold_search(q).map(|(_, c)| c).collect::<Vec<_>>());
         let own = own.to_string();
         let mut result = Vec::new();
         for row in rows {
@@ -277,7 +280,7 @@ impl Store {
             let available = if let Some(body) = body {
                 let text = String::from_utf8_lossy(&body);
                 let hit = match &needle {
-                    Some(needle) => match text.to_lowercase().find(needle) {
+                    Some(needle) => match search_position(&text, needle) {
                         Some(hit) => Some(hit),
                         None => continue,
                     },
@@ -426,19 +429,31 @@ fn history_absences(
     Ok(ranges)
 }
 
+/// The characters a search compares, each with the position of its original.
+/// The sigma at the end of a word equals the other one. The dot that `İ` leaves
+/// behind its small `i` is dropped, so that a plain `i` finds it.
+fn fold_search(text: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut previous = None;
+    text.chars()
+        .enumerate()
+        .flat_map(|(position, c)| c.to_lowercase().map(move |lower| (position, lower)))
+        .filter_map(move |(position, c)| {
+            let dot = c == '\u{307}' && previous == Some('i');
+            previous = Some(c);
+            (!dot).then_some((position, if c == 'ς' { 'σ' } else { c }))
+        })
+}
+
+fn search_position(text: &str, needle: &[char]) -> Option<usize> {
+    let (positions, folded): (Vec<_>, Vec<_>) = fold_search(text).unzip();
+    folded
+        .windows(needle.len())
+        .position(|part| part == needle)
+        .map(|index| positions[index])
+}
+
 fn excerpt(text: &str, hit: Option<usize>) -> String {
-    let mut lowered = 0;
-    let mut position: usize = 0;
-    if let Some(hit) = hit {
-        for c in text.chars() {
-            let next = lowered + c.to_lowercase().map(char::len_utf8).sum::<usize>();
-            if next > hit {
-                break;
-            }
-            lowered = next;
-            position += 1;
-        }
-    }
+    let position = hit.unwrap_or(0);
     text.chars()
         .skip(position.saturating_sub(250))
         .take(500)

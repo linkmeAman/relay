@@ -1351,11 +1351,13 @@ pub enum SaveMessageOutcome {
 pub enum LoadSavedMessageOutcome {
     /// The message is available locally.
     Loaded,
+    /// Another history page is needed.
+    More,
     /// The message is parked or was not found.
     Gone,
 }
 
-/// Loads older history up to a saved message.
+/// Loads at most one older history page towards a saved message.
 pub async fn load_saved_message(
     conversation_id: String,
     message_id: String,
@@ -1369,6 +1371,7 @@ pub async fn load_saved_message(
         Ok(
             match chat.load_saved_message(conversation, message).await? {
                 LoadSavedMessageResult::Loaded => LoadSavedMessageOutcome::Loaded,
+                LoadSavedMessageResult::More => LoadSavedMessageOutcome::More,
                 LoadSavedMessageResult::Gone => LoadSavedMessageOutcome::Gone,
             },
         )
