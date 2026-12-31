@@ -15,7 +15,7 @@ The owner wants people to do more together in a chat: compare a puzzle, share a 
 3. **Kinds in version 1:** a solved puzzle, a reminder for both people, a reminder that is done. A new kind or version needs a pull request with fixed examples as tests; a card that does something without a tap needs a new decision.
 4. **Content is not trusted.** Anybody can type the same text. A card shows something or offers it; a reminder is added only by a tap. The one thing that happens by itself: a "done" card marks a reminder as done that this person already has from the same chat, with the same ID and the same text. It can't create or change anything else. A shown time is what the sender says.
 5. **Not secret.** An app may leave out a part until later, such as the time of a puzzle the reader hasn't solved. The text is still in the message, for older apps, the terminal client and copying. Reports hold no message text (ADR-072). The app never calls it hidden or secret.
-6. **The chat list** shows a short sentence for a card instead of its first characters.
+6. **The chat list** shows a short sentence for a card instead of its first characters. This replaces only the first point of ADR-032 Decision 2, and only for cards.
 
 ## Consequences
 
@@ -35,4 +35,4 @@ The owner wants people to do more together in a chat: compare a puzzle, share a 
 
 ## Related rules
 
-- `docs/governance/03_protocol.md` (`PRO`), `docs/governance/09_security_privacy.md` (`SEC-001`, `SEC-034`), ADR-032, ADR-063, ADR-072
+- `docs/governance/05_protocol.md` (`PRO`), `docs/governance/09_security_privacy.md` (`SEC-001`, `SEC-034`), ADR-032, ADR-063, ADR-072
