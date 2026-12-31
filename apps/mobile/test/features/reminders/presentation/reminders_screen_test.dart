@@ -123,6 +123,43 @@ void main() {
     expect(find.text('Done'), findsOneWidget);
   });
 
+  testWidgets('a reminder is due at once when the phone wakes up', (
+    tester,
+  ) async {
+    final app = ReminderApp(FakeRemindersRepository([_some()[1]]));
+    await app.pump(tester);
+    await wakeReminders(tester, app, DateTime(2026, 12, 31, 18, 5));
+    expect(find.text('Now'), findsOneWidget);
+    expect(find.text('Today, 18:00'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
+  });
+
+  testWidgets('after waking up the next minute starts on time', (tester) async {
+    final app = ReminderApp(FakeRemindersRepository([_some()[1]]));
+    await app.pump(tester);
+    await wakeReminders(tester, app, DateTime(2026, 12, 31, 17, 59, 40));
+    expect(find.text('Now'), findsNothing);
+    app.now = DateTime(2026, 12, 31, 18);
+    await tester.pump(const Duration(seconds: 20));
+    expect(find.text('Now'), findsOneWidget);
+  });
+
+  testWidgets('what was done just now is over, also at midnight', (
+    tester,
+  ) async {
+    final repository = FakeRemindersRepository([reminder('milk')]);
+    final app = ReminderApp(repository);
+    await app.pump(tester);
+    repository.set([
+      reminder('milk', doneAt: DateTime(2026, 12, 31, 15, 0, 20)),
+      reminder('bread', doneAt: DateTime(2027)),
+    ]);
+    await tester.pumpAndSettle();
+    await tapReminderText(tester, '2 done');
+    expect(find.text('Done: Today, 15:00'), findsOneWidget);
+    expect(find.text('Done: Today, 00:00'), findsOneWidget);
+  });
+
   testWidgets('Done moves it to the done ones and says so', (tester) async {
     final repository = FakeRemindersRepository(_some());
     await ReminderApp(repository).pump(tester);

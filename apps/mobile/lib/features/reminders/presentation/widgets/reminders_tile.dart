@@ -10,6 +10,7 @@ import '../../domain/reminder_models.dart';
 import '../../domain/reminder_sections.dart';
 import '../../domain/reminder_text.dart';
 import '../../domain/reminder_times.dart';
+import 'reminder_now_on_resume.dart';
 import 'reminder_words.dart';
 
 /// The way to the reminders on the Chats page: what is due, or what comes next.
@@ -23,7 +24,10 @@ class RemindersTile extends ConsumerWidget {
   static const int _textLimit = 32;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) =>
+      ReminderNowOnResume(child: _tile(context, ref));
+
+  Widget _tile(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;

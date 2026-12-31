@@ -175,6 +175,9 @@ class FakeReminderAlerts implements ReminderAlerts {
   /// How many of the next calls of [sync] and [clear] fail.
   int failures = 0;
 
+  /// Holds [permission] back while it is set.
+  Completer<void>? permissionGate;
+
   /// Holds [sync] and [clear] back while it is set.
   Completer<void>? gate;
 
@@ -195,7 +198,10 @@ class FakeReminderAlerts implements ReminderAlerts {
   Future<void> clear() => _call('clear');
 
   @override
-  Future<ReminderPermission> permission() async => current;
+  Future<ReminderPermission> permission() async {
+    await permissionGate?.future;
+    return current;
+  }
 
   @override
   Future<ReminderPermission> requestPermission() async {
@@ -214,8 +220,12 @@ List<Override> reminderOverrides(
   FakeRemindersRepository repository, {
   FakeReminderAlerts? alerts,
   DateTime Function()? clock,
+  ReminderAccount Function()? account,
 }) => [
   remindersRepositoryProvider.overrideWithValue(repository),
   reminderAlertsProvider.overrideWithValue(alerts ?? FakeReminderAlerts()),
   reminderClockProvider.overrideWithValue(clock ?? () => reminderToday),
+  reminderAccountProvider.overrideWith(
+    (ref) => account?.call() ?? const ReminderAccountSignedIn('me'),
+  ),
 ];

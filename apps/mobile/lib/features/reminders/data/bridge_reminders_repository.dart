@@ -55,10 +55,12 @@ class BridgeRemindersRepository implements RemindersRepository {
             final list = await _engine.runForAccount(_api.list);
             if (!out.isClosed) out.add([for (final row in list) _map(row)]);
           } on Object catch (error, stackTrace) {
+            // Only a change during the failed read asks for another one now.
+            final again = reload || dirty.isNotEmpty;
             // The next change reads everything again.
             reload = true;
             if (!out.isClosed) out.addError(error, stackTrace);
-            break;
+            if (!again) break;
           }
         }
       } finally {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/features/reminders/application/reminder_alerts.dart';
@@ -95,6 +97,23 @@ void main() {
     expect(alerts.asked, 1);
   });
 
+  testWidgets('adding asks nothing when the account changed meanwhile', (
+    tester,
+  ) async {
+    repository = FakeRemindersRepository();
+    alerts = FakeReminderAlerts(current: ReminderPermission.ask);
+    final permission = alerts.permissionGate = Completer<void>();
+    final app = await pump(tester);
+    await tester.tap(find.text('Add to my reminders'));
+    await tester.pumpAndSettle();
+    expect(repository.calls, ['accept milk']);
+    app.signIn(tester, 'other');
+    permission.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Let Relay alert you?'), findsNothing);
+    expect(find.textContaining('Reminder set'), findsNothing);
+  });
+
   testWidgets('No thanks hides the buttons and tells nobody', (tester) async {
     await pump(tester);
     await tapReminderText(tester, 'No thanks');
@@ -157,6 +176,15 @@ void main() {
     await pump(tester, sentByMe: true, peerHandle: null);
     expect(find.text('For both of you.'), findsOneWidget);
     semantics.dispose();
+  });
+
+  testWidgets('an offer has passed at once when the phone wakes up', (
+    tester,
+  ) async {
+    final app = await pump(tester);
+    await wakeReminders(tester, app, DateTime(2026, 12, 31, 18, 5));
+    expect(find.text('Today, 18:00'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
   });
 
   testWidgets('shows the time of my own list after I moved it', (tester) async {
