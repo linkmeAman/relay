@@ -648,6 +648,35 @@ fn queue_pick_checks_and_queues_in_one_transaction() {
 }
 
 #[test]
+fn a_failed_pick_still_counts_as_answered() {
+    let (_dir, _path, mut store) = new_store();
+    let own: UserId = id(0xa).parse().unwrap();
+    let mut send = pending(0x3010, "first");
+    assert_eq!(
+        store.queue_pick(own, "first", "second", &send).unwrap(),
+        PickQueued::Queued
+    );
+    store
+        .mark_failed(send.client_message_id, "forbidden")
+        .unwrap();
+    send.status = PendingStatus::Failed;
+    send.last_error = Some("forbidden".into());
+    assert_eq!(
+        store
+            .first_messages(chat(1), own, "first", "second")
+            .unwrap(),
+        (Some(BodyMatch::First), None)
+    );
+    assert_eq!(
+        store
+            .queue_pick(own, "first", "second", &pending(0x3011, "second"))
+            .unwrap(),
+        PickQueued::AlreadyAnswered
+    );
+    assert_eq!(store.list_in_creation_order().unwrap(), [send]);
+}
+
+#[test]
 fn simultaneous_picks_queue_only_one_answer() {
     let (_dir, path, store) = new_store();
     let other = Store::open(&path, &KEY).unwrap();
