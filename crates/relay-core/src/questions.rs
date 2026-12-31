@@ -175,6 +175,26 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn the_list_never_changes() {
+        let mut hash = 0xcbf29ce484222325_u64;
+        for (month, last_day) in [(1, 31), (2, 28), (3, 31), (4, 10)] {
+            for day in 1..=last_day {
+                let (first, second) = pair(Day::new(2026, month, day).unwrap());
+                for byte in first
+                    .bytes()
+                    .chain(*b"|")
+                    .chain(second.bytes())
+                    .chain(*b"\n")
+                {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        // If this fails, put the list back; don't change the number.
+        assert_eq!(hash, 0x8156db369991ac8e);
+    }
+
+    #[test]
     fn list_has_100_different_pairs_of_short_ascii_choices() {
         assert_eq!(PAIRS.len(), 100);
         let unique: HashSet<(&str, &str)> = PAIRS.iter().copied().collect();
