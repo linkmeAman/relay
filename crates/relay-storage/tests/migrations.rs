@@ -360,7 +360,7 @@ fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
 
 /// Every historical schema, with version 4 made from version 3: it was never released, so
 /// it has no fixture of its own (CE-026).
-fn historical() -> [(String, i64); 5] {
+fn historical() -> [(String, i64); 6] {
     let v3 = include_str!("fixtures/v3.sql");
     let draft = format!(
         "INSERT INTO drafts VALUES ('{BOB}', '{DAN}', X'6869', '00000000-0000-0000-0000-000000000401');"
@@ -374,6 +374,7 @@ fn historical() -> [(String, i64); 5] {
             4,
         ),
         (include_str!("fixtures/v5.sql").into(), 5),
+        (include_str!("fixtures/v9.sql").into(), 9),
     ]
 }
 
@@ -389,7 +390,7 @@ fn starts(path: &std::path::Path) -> Vec<Option<String>> {
 }
 
 /// The activity of a chat is known and is not its start: an upgrade must not guess, and a
-/// known start date in v5 survives 0006.
+/// start date that is known since v5 survives.
 #[test]
 fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
     for (sql, from) in historical() {
@@ -397,7 +398,7 @@ fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
         let path = dir.path().join("store.db");
         fixture(&path, &sql, from);
         let store = Store::open(&path, &KEY).unwrap();
-        let bob_start = (from == 5).then(|| "2026-05-03T08:00:00Z".to_owned());
+        let bob_start = (from >= 5).then(|| "2026-05-03T08:00:00Z".to_owned());
         let chats: Vec<_> = store
             .conversations()
             .unwrap()
@@ -492,7 +493,7 @@ fn a_sign_out_before_or_right_after_an_upgrade_still_counts() {
             );
             assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
             drop(store);
-            let bob_start = (from == 5).then(|| "2026-05-03T08:00:00Z".to_owned());
+            let bob_start = (from >= 5).then(|| "2026-05-03T08:00:00Z".to_owned());
             assert_eq!(starts(&path), [bob_start, None], "{case}");
         }
     }
@@ -663,4 +664,77 @@ fn v7_upgrade_adds_taste_without_losing_existing_data() {
         .save_taste_answer("membership", "card", "like", None)
         .unwrap();
     assert_eq!(store.taste_answers("membership", true).unwrap().len(), 1);
+}
+
+/// Every value of every table, by table name.
+fn all_rows(path: &std::path::Path) -> Vec<String> {
+    let conn = raw(path);
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rows = Vec::new();
+    for table in tables {
+        let mut query = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = query.column_count();
+        let mut found = query.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let values: Vec<rusqlite::types::Value> =
+                (0..columns).map(|i| row.get(i).unwrap()).collect();
+            rows.push(format!("{table} {values:?}"));
+        }
+    }
+    rows
+}
+
+#[test]
+fn v9_upgrade_keeps_every_row_and_adds_two_empty_tables() {
+    assert_eq!(SCHEMA_VERSION, 10);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v9.sql"), 9);
+    let before = all_rows(&path);
+    assert_eq!(before.len(), 17);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+    assert_eq!(store.reminders().unwrap(), []);
+    assert_eq!(
+        store.solved_days("d-2026-01-01", "d-2199-12-31").unwrap(),
+        [""; 0]
+    );
+    drop(store);
+    assert_eq!(version(&path), SCHEMA_VERSION);
+    // Both tables are empty, so the rows of all tables are exactly the ones from before.
+    assert_eq!(all_rows(&path), before);
+    drop(Store::open(&path, &KEY).unwrap());
+    assert_eq!(all_rows(&path), before);
+}
+
+/// The first table of step 0010 is already there when its second one fails.
+#[test]
+fn failed_v9_upgrade_leaves_the_old_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v9.sql"), 9);
+    raw(&path)
+        .execute_batch("CREATE TABLE reminders (other TEXT)")
+        .unwrap();
+    let before = all_rows(&path);
+    assert!(matches!(
+        Store::open(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(version(&path), 9);
+    assert_eq!(all_rows(&path), before);
+    let games: i64 = raw(&path)
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'puzzle_games'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(games, 0);
 }

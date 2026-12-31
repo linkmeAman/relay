@@ -2,7 +2,8 @@
 
 use relay_domain::EventSeq;
 use relay_storage::{
-    OpenOutcome, PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store, open_or_recover,
+    Game, OpenOutcome, PendingSend, PendingStatus, Reminder, ReminderAdded, SCHEMA_VERSION,
+    StorageError, Store, open_or_recover,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -541,4 +542,212 @@ fn recovery_makes_up_no_start_and_the_next_summary_brings_it() {
     assert_eq!(store.conversations().unwrap(), [undated]);
     store.upsert_conversation(&chat).unwrap();
     assert_eq!(store.conversations().unwrap(), [chat]);
+}
+
+fn game(number: u32, solved_at: Option<i64>) -> Game {
+    Game {
+        puzzle_id: format!("p-{number}-6"),
+        cells: format!("{}fx", ".".repeat(34)),
+        active_ms: 222_000,
+        hints: 1,
+        solved_at,
+        updated_at: 1_798_700_000,
+    }
+}
+
+fn reminder(id: &str, done_at: Option<i64>) -> Reminder {
+    Reminder {
+        id: id.into(),
+        text: "Buy milk".into(),
+        due_at: 1_798_720_200,
+        offset_minutes: 330,
+        conversation_id: Some("00000000-0000-0000-0000-000000000099".parse().unwrap()),
+        shared: true,
+        done_at,
+        created_at: 1_798_700_000,
+    }
+}
+
+fn games(store: &Store, numbers: std::ops::RangeInclusive<u32>) -> Vec<Game> {
+    numbers
+        .filter_map(|n| store.game(&format!("p-{n}-6")).unwrap())
+        .collect()
+}
+
+/// Two games and two reminders in a database that can't be migrated.
+fn broken_with_together(path: &Path) -> (Vec<PendingSend>, Vec<Game>, Vec<Reminder>) {
+    let saved = vec![game(1, None), game(2, Some(1_798_700_000))];
+    let mut own = reminder("bbbbbbbbbb", Some(1_798_730_000));
+    (own.conversation_id, own.shared) = (None, false);
+    let reminders = vec![reminder("aaaaaaaaaa", None), own];
+    let mut store = Store::open(path, &KEY).unwrap();
+    for game in &saved {
+        assert!(store.save_game(game).unwrap());
+    }
+    for reminder in &reminders {
+        assert_eq!(
+            store.add_reminder(reminder, None).unwrap(),
+            ReminderAdded::Stored
+        );
+    }
+    drop(store);
+    (broken_migration(path), saved, reminders)
+}
+
+/// All pending sends are back and the originals are gone, whatever else was damaged.
+fn recover_all_pending(path: &Path, rows: &[PendingSend]) -> Store {
+    let (store, outcome) = open_or_recover(path, &KEY).unwrap();
+    assert_eq!(
+        outcome,
+        OpenOutcome::Recovered {
+            pending_restored: rows.len(),
+            pending_lost: 0,
+        }
+    );
+    assert_eq!(store.list_in_creation_order().unwrap(), rows);
+    assert!(!path.with_extension("db.corrupt").exists());
+    store
+}
+
+#[test]
+fn recovery_keeps_puzzles_and_reminders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let (rows, saved, reminders) = broken_with_together(&path);
+    let store = recover_all_pending(&path, &rows);
+    assert_eq!(games(&store, 1..=2), saved);
+    assert_eq!(store.reminders().unwrap(), reminders);
+    drop(store);
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(games(&store, 1..=2), saved);
+    assert_eq!(store.reminders().unwrap(), reminders);
+}
+
+/// Damaged rows come first, so the good ones behind them show that nothing stops at them.
+#[test]
+fn recovery_skips_damaged_puzzles_and_reminders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let (rows, saved, reminders) = broken_with_together(&path);
+    connection(&path)
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             CREATE TEMP TABLE g AS SELECT * FROM puzzle_games;
+             CREATE TEMP TABLE r AS SELECT * FROM reminders;
+             DELETE FROM puzzle_games;
+             DELETE FROM reminders;
+             INSERT INTO puzzle_games VALUES ('p-3-6', CAST(X'FF' AS TEXT), 1, 0, NULL, 1);
+             INSERT INTO puzzle_games VALUES ('p-4-6', 'too short', 1, 0, NULL, 1);
+             INSERT INTO puzzle_games VALUES ('p-5-6', '....................................', 1, 256, NULL, 1);
+             INSERT INTO reminders VALUES ('cccccccccc', 'text', 1, 0, 'invalid', 1, NULL, 1);
+             INSERT INTO reminders VALUES ('dddddddddd', 'text', 1, 9999, NULL, 0, NULL, 1);
+             INSERT INTO reminders VALUES ('eeeeeeeeee', CAST(X'FF' AS TEXT), 1, 0, NULL, 0, NULL, 1);
+             INSERT INTO puzzle_games SELECT * FROM g;
+             INSERT INTO reminders SELECT * FROM r;",
+        )
+        .unwrap();
+    let store = recover_all_pending(&path, &rows);
+    assert_eq!(games(&store, 1..=5), saved);
+    assert_eq!(store.reminders().unwrap(), reminders);
+}
+
+/// A page that SQLCipher can't verify costs the rows of its own table only.
+#[test]
+fn recovery_with_an_unreadable_page_keeps_the_other_table_and_pending_sends() {
+    for table in ["puzzle_games", "reminders"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let (rows, saved, reminders) = broken_with_together(&path);
+        let conn = connection(&path);
+        let page: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // SQLCipher answers with a text.
+        let page_size: i64 = conn
+            .pragma_query_value(None, "cipher_page_size", |r| r.get::<_, String>(0))
+            .unwrap()
+            .parse()
+            .unwrap();
+        drop(conn);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[((page - 1) * page_size + page_size / 2) as usize] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(
+            connection(&path)
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} NOT INDEXED"),
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .is_err(),
+            "{table} is readable"
+        );
+
+        let store = recover_all_pending(&path, &rows);
+        let games_lost = table == "puzzle_games";
+        assert_eq!(
+            games(&store, 1..=2),
+            if games_lost { vec![] } else { saved },
+            "{table}"
+        );
+        assert_eq!(
+            store.reminders().unwrap(),
+            if games_lost { reminders } else { vec![] },
+            "{table}"
+        );
+    }
+}
+
+/// An older database has neither table, or something else in the place of one.
+#[test]
+fn recovery_without_the_new_tables_restores_pending_sends() {
+    for sql in [
+        "DROP TABLE puzzle_games; DROP TABLE reminders;",
+        "DROP TABLE puzzle_games; DROP TABLE reminders; CREATE TABLE reminders (other TEXT); INSERT INTO reminders VALUES ('x');",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let (rows, _, reminders) = broken_with_together(&path);
+        connection(&path).execute_batch(sql).unwrap();
+        let mut store = recover_all_pending(&path, &rows);
+        assert_eq!(store.reminders().unwrap(), []);
+        assert_eq!(
+            store.add_reminder(&reminders[0], None).unwrap(),
+            ReminderAdded::Stored
+        );
+    }
+}
+
+/// The kept original of a lost send stays, and the readable rows are in both files.
+#[test]
+fn a_lost_pending_send_still_decides_that_the_original_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let (_, saved, reminders) = broken_with_together(&path);
+    connection(&path)
+        .execute(
+            "UPDATE pending_sends SET client_message_id = 'invalid' WHERE attempts = 1",
+            [],
+        )
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(
+        outcome,
+        OpenOutcome::Recovered {
+            pending_restored: 1,
+            pending_lost: 1,
+        }
+    );
+    assert_eq!(games(&store, 1..=2), saved);
+    assert_eq!(store.reminders().unwrap(), reminders);
+    assert_eq!(
+        std::fs::read(dir.path().join("store.db.corrupt")).unwrap(),
+        original
+    );
 }

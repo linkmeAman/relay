@@ -1,4 +1,7 @@
-use crate::{PendingSend, PendingStatus, StorageError, Store, decode_id, open_keyed_connection};
+use crate::{
+    PendingSend, PendingStatus, StorageError, Store, decode_id, open_keyed_connection,
+    together::Salvaged,
+};
 use rusqlite::{OpenFlags, Row};
 use std::{
     fs,
@@ -30,6 +33,8 @@ pub enum OpenOutcome {
 /// Stale recovery staging and its SQLite sidecars are removed before opening.
 /// Partial salvage retains `.corrupt` originals; a later recovery replaces a retained
 /// backup only after scanning it and finding no pending rows, and otherwise refuses.
+/// Puzzle progress and reminders are carried over best effort; what is lost of them is not
+/// part of the outcome and never stops a recovery.
 pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcome), StorageError> {
     finish_reset(path)?;
     let backup = database_files(path).remove(0).1;
@@ -55,6 +60,11 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
         Ok(rows) => rows,
         Err(_) => return Err(original),
     };
+    let salvaged =
+        Salvaged::read(|| open_keyed_connection(path, Some(OpenFlags::SQLITE_OPEN_READ_ONLY), key));
+    // Only pending sends decide whether originals are kept or replaced, here and below, never
+    // puzzle progress or reminders: a backup kept for those would make the next recovery
+    // refuse, and with it the pending sends of that time would be out of reach.
     // A previous partial salvage may still own retained originals. They are discarded
     // only after a successful scan proves they hold no pending rows; an unreadable or
     // unscannable backup is kept byte for byte and this recovery is refused (CE-025).
@@ -65,7 +75,7 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
         }
     }
     let files = move_aside(path)?;
-    let rebuilt = replace_store(path, key, &pending);
+    let rebuilt = replace_store(path, key, &pending, &salvaged);
     let store = match rebuilt {
         Ok(store) => store,
         Err(error) => {
@@ -266,6 +276,7 @@ fn replace_store(
     path: &Path,
     key: &[u8; 32],
     pending: &[PendingSend],
+    salvaged: &Salvaged,
 ) -> Result<Store, StorageError> {
     let mut staging = path.as_os_str().to_os_string();
     staging.push(".recovering");
@@ -277,6 +288,7 @@ fn replace_store(
         .map_err(|_| StorageError::Database)?;
     let result = (|| {
         let store = rebuild(&staging, key, pending)?;
+        salvaged.write(&store);
         // Checkpoint and close before publishing so the main file contains every send.
         store.conn.pragma_update(None, "journal_mode", "DELETE")?;
         drop(store);

@@ -5,9 +5,11 @@
 mod drafts;
 mod recovery;
 mod taste;
+mod together;
 pub use drafts::*;
 pub use recovery::*;
 pub use taste::*;
+pub use together::*;
 
 use relay_domain::{
     ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, SessionId, UserId,
@@ -73,7 +75,7 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
@@ -83,6 +85,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("../migrations/0007_deleted_authors.sql"),
     include_str!("../migrations/0008_taste.sql"),
     include_str!("../migrations/0009_can_report.sql"),
+    include_str!("../migrations/0010_together.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -298,6 +301,9 @@ pub struct ConversationOverview {
     /// is unread, the newest item is not a failed send, and the chat is not blocked by me
     /// (`blocked_by_me` is not true). Otherwise `None` (ADR-061, ADR-063).
     pub draft_preview: Option<String>,
+    /// The whole text of the newest item when it can be a card (ADR-075): short, and its last
+    /// line starts with [`CARD_MARK`]. The caller has to parse it.
+    pub card_text: Option<String>,
 }
 impl fmt::Debug for ConversationOverview {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -312,6 +318,17 @@ impl fmt::Debug for ConversationOverview {
             .finish_non_exhaustive()
     }
 }
+/// Start of the last line of every card.
+const CARD_MARK: &str = "[relay ";
+/// No card is longer than this many bytes.
+const CARD_BYTES: usize = 1024;
+
+fn card_text(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let last = text.rsplit('\n').next()?;
+    (body.len() <= CARD_BYTES && last.starts_with(CARD_MARK)).then(|| text.to_owned())
+}
+
 /// Unread counts stop here (ADR-032 §2).
 pub const UNREAD_CAP: u32 = 999;
 /// Previews keep this many Unicode scalars before the ellipsis (ADR-032 §2).
@@ -641,7 +658,9 @@ impl Store {
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
                 let confirmed: Option<String> = r.get(8)?;
+                let mut card = None;
                 let (preview, kind, state) = if let Some(body) = pending {
+                    card = card_text(&body);
                     let state = match r.get::<_, String>(7)?.as_str() {
                         "pending" => PreviewState::Pending,
                         "failed" => PreviewState::Failed,
@@ -654,6 +673,7 @@ impl Store {
                         (None, PreviewKind::Parked, PreviewState::Sent)
                     } else {
                         let body: Vec<u8> = r.get(9)?;
+                        card = card_text(&body);
                         let kind = if sender == own {
                             PreviewKind::Own
                         } else {
@@ -685,6 +705,7 @@ impl Store {
                     state,
                     unread_count,
                     draft_preview: draft.as_deref().map(preview_text),
+                    card_text: card,
                 })
             },
         )?;
@@ -1590,4 +1611,21 @@ fn insert_message(conn: &Connection, m: &ConfirmedMessage) -> Result<usize, Stor
         conn.execute("UPDATE messages SET body = X'', parked = 1 WHERE id = ?1 AND conversation_id = ?2 AND sender_id = ?3", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string()])?;
     }
     Ok(inserted)
+}
+
+#[cfg(test)]
+mod card_text_tests {
+    use super::{CARD_BYTES, card_text};
+
+    #[test]
+    fn only_a_short_text_with_a_card_line_at_its_end_is_kept() {
+        let card = "Done: x\n[relay reminder-done 1 23456789ab]";
+        assert_eq!(card_text(card.as_bytes()).as_deref(), Some(card));
+        for other in ["hi", "[relay x]\nhi", "see [relay x]", ""] {
+            assert_eq!(card_text(other.as_bytes()), None);
+        }
+        let long = format!("{}\n[relay x]", "a".repeat(CARD_BYTES));
+        assert_eq!(card_text(long.as_bytes()), None);
+        assert_eq!(card_text(b"\xff\n[relay x]"), None);
+    }
 }
