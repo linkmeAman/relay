@@ -41,30 +41,56 @@ final reminderAlertLinkProvider = Provider<void>((ref) {
   ref.listen(reminderAlertSyncProvider, (_, _) {});
   final alarms = ref.watch(phone.reminderAlarmsProvider);
 
-  void open(String id) => unawaited(
-    ref
-        .read(appRouterProvider)
-        .pushNamed(
-          AppRoutes.remindersName,
-          queryParameters: {RemindersRoutes.openParam: id},
-        ),
-  );
+  void open(String id) {
+    final router = ref.read(appRouterProvider);
+    final query = {RemindersRoutes.openParam: id};
+    unawaited(
+      router.state.uri.path == AppRoutes.reminders
+          ? router.pushReplacementNamed(
+              AppRoutes.remindersName,
+              queryParameters: query,
+            )
+          : router.pushNamed(AppRoutes.remindersName, queryParameters: query),
+    );
+  }
 
   // A tap that started the app waits until somebody is signed in.
   StreamSubscription<String>? taps;
+  var generation = 0;
   ref.listen(
     sessionControllerProvider.select(
-      (session) => session.status == SessionStatus.signedIn,
+      (session) => (
+        session.status,
+        session.identity?.serverUrl,
+        session.identity?.userId,
+      ),
     ),
-    (_, signedIn) async {
-      if (!signedIn) {
+    (_, account) async {
+      final current = ++generation;
+      final (status, server, user) = account;
+      if (status != SessionStatus.signedIn || user == null) {
         unawaited(taps?.cancel());
         taps = null;
+        if (status == SessionStatus.signedOut) {
+          try {
+            await alarms.takeOpened();
+          } on Object catch (_) {}
+        }
         return;
       }
-      taps ??= alarms.opened.listen(open);
+      unawaited(taps?.cancel());
+      taps = alarms.opened.listen((id) {
+        if (ref.mounted && current == generation) open(id);
+      });
       final id = await alarms.takeOpened();
-      if (id != null && ref.mounted) open(id);
+      if (id != null && ref.mounted && current == generation) {
+        final session = ref.read(sessionControllerProvider);
+        if (session.status == SessionStatus.signedIn &&
+            session.identity?.serverUrl == server &&
+            session.identity?.userId == user) {
+          open(id);
+        }
+      }
     },
     fireImmediately: true,
   );

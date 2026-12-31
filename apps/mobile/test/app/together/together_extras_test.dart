@@ -178,4 +178,57 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final (name, contact, deleted, canShare) in [
+    (
+      'normal',
+      const ContactState(blockedByMe: false, endedByMe: false, canBlock: true),
+      false,
+      true,
+    ),
+    ('missing state', null, false, true),
+    (
+      'blocked',
+      const ContactState(blockedByMe: true, endedByMe: false, canBlock: true),
+      false,
+      false,
+    ),
+    (
+      'ended',
+      const ContactState(blockedByMe: false, endedByMe: true, canBlock: true),
+      false,
+      false,
+    ),
+    ('deleted', null, true, false),
+  ]) {
+    testWidgets('sharing a reminder in a $name chat', (tester) async {
+      final app = _Together();
+      app.chat.conversations = [
+        conversation(contact: contact, peerDeleted: deleted),
+      ];
+      await app.pump(tester);
+      const TogetherExtras().remindMe(
+        tester.element(find.byType(ConversationScreen)),
+        'c-1',
+        'Remember this',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(NewReminderSheet), findsOneWidget);
+      expect(
+        tester
+            .widget<NewReminderSheet>(find.byType(NewReminderSheet))
+            .chat
+            ?.canShare,
+        canShare,
+      );
+      expect(
+        find.text(l10n.remindersBothOfUs),
+        canShare ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text(l10n.remindersOnlyMe),
+        canShare ? findsOneWidget : findsNothing,
+      );
+    });
+  }
 }

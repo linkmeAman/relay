@@ -90,12 +90,18 @@ class TogetherExtras implements ChatExtras {
   }) {
     final chat = _read(context, (container) {
       final peer = container.read(chatPeerProvider(conversationId)).value;
-      final contact = container.read(chatContactProvider(conversationId));
+      final contact = container
+          .read(conversationSummaryProvider(conversationId))
+          .value
+          ?.contactState;
       if (peer == null) return null;
       return ReminderChat(
         conversationId: conversationId,
         peerHandle: peer.handle,
-        canShare: !peer.deleted && contact?.blockedByMe != true,
+        canShare:
+            !peer.deleted &&
+            contact?.blockedByMe != true &&
+            contact?.endedByMe != true,
       );
     });
     unawaited(NewReminderSheet.show(context, chat: chat, message: message));

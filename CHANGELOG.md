@@ -4,6 +4,14 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+An older version of the app can't open the chats on the phone afterwards. The server doesn't need an update for the new features.
+
+### Added
+- Reminders on Android: write down what to remember and when, with quick choices such as "In 1 hour". Relay alerts you at that time without a connection. Open the list at the top of Chats, mark a reminder as done, move it or delete it. The app asks for the permission to alert you only when you set your first reminder, and says why.
+- Share a reminder in a chat: "+" beside the message box, then "New reminder" and "Both of us". The other person gets a card and decides whether to add it to their own reminders. When one of you is done, the other one sees it.
+- "Remind me" on a message makes a reminder from its text, only for you.
+- An older version of the app and the terminal client show a shared reminder as a normal message with one technical line at the end.
+
 ## [0.3.0] - 2026-12-28
 
 Update the server first, then the app and the terminal client. An older version of the app can't open the chats on the phone afterwards. The file `relay-v0.3.0-android.apk` fits every supported phone; the smaller files are each for one processor type.
