@@ -7,6 +7,7 @@ use super::{
     Night, Puzzle, PuzzleId, Slope,
     logic::{Board, around, cells},
 };
+use crate::CoreError;
 
 /// How often a new board is tried, and how often one board is repaired.
 const BOARDS: u32 = 400;
@@ -128,7 +129,11 @@ fn seed(id: PuzzleId) -> u64 {
 }
 
 /// The puzzle of `id`. The same id gives the same board for ever.
-pub fn puzzle(id: PuzzleId) -> Puzzle {
+/// Refuses invalid dates, practice numbers and board sizes.
+pub fn puzzle(id: PuzzleId) -> Result<Puzzle, CoreError> {
+    if !id.valid() {
+        return Err(CoreError::InvalidInput);
+    }
     let size = size_of(id);
     let mut random = Random(seed(id));
     let kind = match id {
@@ -138,12 +143,12 @@ pub fn puzzle(id: PuzzleId) -> Puzzle {
     let (areas, night) = (0..BOARDS)
         .find_map(|_| attempt(u32::from(size), kind, &mut random))
         .unwrap_or_else(|| (spare(size, &mut random), Night::Clear));
-    Puzzle {
+    Ok(Puzzle {
         id,
         size,
         areas,
         night,
-    }
+    })
 }
 
 /// One try: places the fires, grows areas around them, picks the night's cells, then changes

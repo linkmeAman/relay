@@ -2,6 +2,44 @@ use super::*;
 use crate::campfire::{Hint, check, hint};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn puzzle(id: PuzzleId) -> Puzzle {
+    super::puzzle(id).unwrap()
+}
+
+#[test]
+fn rejects_invalid_puzzle_ids() {
+    for id in [
+        PuzzleId::Daily {
+            year: 0,
+            month: 1,
+            day: 1,
+        },
+        PuzzleId::Daily {
+            year: 2025,
+            month: 1,
+            day: 1,
+        },
+        PuzzleId::Daily {
+            year: 2200,
+            month: 1,
+            day: 1,
+        },
+        PuzzleId::Daily {
+            year: 2026,
+            month: 2,
+            day: 30,
+        },
+        PuzzleId::Practice { number: 0, size: 6 },
+        PuzzleId::Practice { number: 1, size: 5 },
+        PuzzleId::Practice { number: 1, size: 9 },
+    ] {
+        assert!(
+            matches!(super::puzzle(id), Err(CoreError::InvalidInput)),
+            "{id}"
+        );
+    }
+}
+
 fn letters(id: &str) -> String {
     let areas = puzzle(id.parse().unwrap()).areas;
     areas.iter().map(|area| char::from(b'a' + area)).collect()
