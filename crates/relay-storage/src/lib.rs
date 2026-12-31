@@ -4,10 +4,12 @@
 
 mod drafts;
 mod recovery;
+mod saved;
 mod taste;
 mod together;
 pub use drafts::*;
 pub use recovery::*;
+pub use saved::*;
 pub use taste::*;
 pub use together::*;
 
@@ -75,7 +77,7 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
@@ -86,6 +88,7 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("../migrations/0008_taste.sql"),
     include_str!("../migrations/0009_can_report.sql"),
     include_str!("../migrations/0010_together.sql"),
+    include_str!("../migrations/0011_saved_messages.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).

@@ -1,0 +1,7 @@
+CREATE TABLE saved_messages (
+    message_id TEXT NOT NULL CHECK (instr(CAST(message_id AS BLOB), X'00') = 0 AND length(message_id) = 36 AND substr(message_id, 9, 1) = '-' AND substr(message_id, 14, 1) = '-' AND substr(message_id, 19, 1) = '-' AND substr(message_id, 24, 1) = '-' AND length(replace(message_id, '-', '')) = 32 AND replace(message_id, '-', '') NOT GLOB '*[^0-9a-f]*'),
+    conversation_id TEXT NOT NULL CHECK (instr(CAST(conversation_id AS BLOB), X'00') = 0 AND length(conversation_id) = 36 AND substr(conversation_id, 9, 1) = '-' AND substr(conversation_id, 14, 1) = '-' AND substr(conversation_id, 19, 1) = '-' AND substr(conversation_id, 24, 1) = '-' AND length(replace(conversation_id, '-', '')) = 32 AND replace(conversation_id, '-', '') NOT GLOB '*[^0-9a-f]*'),
+    session_id TEXT NOT NULL CHECK (instr(CAST(session_id AS BLOB), X'00') = 0 AND length(session_id) = 36 AND substr(session_id, 9, 1) = '-' AND substr(session_id, 14, 1) = '-' AND substr(session_id, 19, 1) = '-' AND substr(session_id, 24, 1) = '-' AND length(replace(session_id, '-', '')) = 32 AND replace(session_id, '-', '') NOT GLOB '*[^0-9a-f]*'),
+    saved_at TEXT NOT NULL CHECK (instr(CAST(saved_at AS BLOB), X'00') = 0 AND length(saved_at) = 24 AND saved_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),
+    PRIMARY KEY (session_id, message_id)
+) STRICT;
