@@ -371,7 +371,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
   }
 
   @override
-  Future<void> loadOlder(String conversationId) async {
+  Future<void> loadOlder(String conversationId, {int? beforeSequence}) async {
     if (_exhausted.contains(conversationId)) return;
     final generation = _historyGeneration;
     await _ensureConfigured();
@@ -381,16 +381,27 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
       if (generation == _historyGeneration) _exhausted.add(conversationId);
       return;
     }
-    final older = await _fetchMessages(
-      conversationId,
-      before: shown.last.sequence,
-      limit: _pageSize,
-    );
-    if (older.length < _pageSize && generation == _historyGeneration) {
-      _exhausted.add(conversationId);
+    var oldest = shown.last.sequence;
+    var added = 0;
+    var reached =
+        beforeSequence == null || oldest <= BigInt.from(beforeSequence);
+    while (true) {
+      final older = await _fetchMessages(
+        conversationId,
+        before: oldest,
+        limit: _pageSize,
+      );
+      added += older.length;
+      if (older.length < _pageSize) {
+        if (generation == _historyGeneration) _exhausted.add(conversationId);
+        break;
+      }
+      oldest = older.last.sequence;
+      if (reached) break;
+      reached = oldest <= BigInt.from(beforeSequence!);
     }
-    if (older.isEmpty) return;
-    _windows[conversationId] = window + older.length;
+    if (added == 0) return;
+    _windows[conversationId] = window + added;
     _publish(_localMessages, conversationId);
   }
 

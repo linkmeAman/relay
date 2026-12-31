@@ -18,6 +18,7 @@ abstract final class AppRoutes {
   static const String newChatName = 'newChat';
   static const String conversationName = 'conversation';
   static const String chatInfoName = 'chatInfo';
+  static const String savedMessagesName = 'savedMessages';
   static const String reportSentName = 'reportSent';
   static const String youName = 'you';
   static const String devicesName = 'devices';
@@ -46,6 +47,8 @@ abstract final class AppRoutes {
 
   /// The path parameter of [conversation].
   static const String conversationIdParam = 'conversationId';
+  static const String messageIdParam = 'messageId';
+  static const String savedMessages = '/saved-messages';
 
   /// The query parameter the email-code auth routes read.
   static const String emailParam = 'email';

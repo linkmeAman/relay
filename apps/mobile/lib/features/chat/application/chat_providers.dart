@@ -249,6 +249,6 @@ class ChatActions {
 
   /// Loads one older page when the timeline is scrolled near its top
   /// (UIA-029).
-  Future<void> loadOlder(String conversationId) =>
-      _repository.loadOlder(conversationId);
+  Future<void> loadOlder(String conversationId, {int? beforeSequence}) =>
+      _repository.loadOlder(conversationId, beforeSequence: beforeSequence);
 }

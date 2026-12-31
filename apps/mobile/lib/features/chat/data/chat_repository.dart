@@ -60,8 +60,9 @@ abstract class ChatRepository {
   /// failure in [MessageWindow.historyFailure] (UID-017, ADR-010).
   Stream<MessageWindow> watchMessages(String conversationId);
 
-  /// Fetches one page older than the oldest message shown (UIA-029).
-  Future<void> loadOlder(String conversationId);
+  /// Fetches a page older than [beforeSequence], or the normal window when
+  /// no cursor is given (UIA-029).
+  Future<void> loadOlder(String conversationId, {int? beforeSequence});
 
   Future<void> send(String conversationId, String text);
 
@@ -167,7 +168,8 @@ class UnimplementedChatRepository implements ChatRepository {
   Stream<MessageWindow> watchMessages(String conversationId) => _unavailable();
 
   @override
-  Future<void> loadOlder(String conversationId) => _unavailable();
+  Future<void> loadOlder(String conversationId, {int? beforeSequence}) =>
+      _unavailable();
 
   @override
   Future<void> send(String conversationId, String text) => _unavailable();

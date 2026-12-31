@@ -30,11 +30,13 @@ class YouScreen extends ConsumerWidget {
     this.onSignOut,
     this.topBanner,
     this.tasteEnabled = false,
+    this.savedMessagesAvailable = false,
   });
 
   final VoidCallback? onSignOut;
   final Widget? topBanner;
   final bool tasteEnabled;
+  final bool savedMessagesAvailable;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -82,6 +84,13 @@ class YouScreen extends ConsumerWidget {
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
+              if (savedMessagesAvailable)
+                RelaySettingsRow(
+                  icon: Icons.bookmark_rounded,
+                  title: l10n.savedMessagesTitle,
+                  chevron: true,
+                  onTap: () => context.pushNamed(AppRoutes.savedMessagesName),
+                ),
               RelaySettingsRow(
                 icon: Icons.palette_rounded,
                 title: l10n.lookTitle,

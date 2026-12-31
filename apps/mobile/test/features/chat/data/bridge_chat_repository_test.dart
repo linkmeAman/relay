@@ -1114,6 +1114,62 @@ void main() {
     await subscription.cancel();
   });
 
+  test(
+    'opened history pages past its cursor and stops at the real start',
+    () async {
+      api.history = List<bridge_chat.ChatMessage>.generate(
+        300,
+        (index) => confirmed(id: 'm-${300 - index}', sequence: 300 - index),
+      );
+      final events = <List<ChatMessage>>[];
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
+      await pumpEventQueue();
+
+      await repository.loadOlder('c-1', beforeSequence: 130);
+      await pumpEventQueue();
+      expect(
+        events.last.map((message) => message.sequence),
+        List.generate(250, (index) => 300 - index),
+      );
+
+      await repository.loadOlder('c-1', beforeSequence: 51);
+      await pumpEventQueue();
+      expect(events.last.last.sequence, 1);
+      await repository.loadOlder('c-1', beforeSequence: 1);
+      final pages = api.pages.length;
+      await repository.loadOlder('c-1', beforeSequence: 1);
+      expect(api.pages.length, pages);
+      await subscription.cancel();
+    },
+  );
+
+  test('a failed catch-up can be retried without losing the cursor', () async {
+    api.history = List<bridge_chat.ChatMessage>.generate(
+      300,
+      (index) => confirmed(id: 'm-${300 - index}', sequence: 300 - index),
+    );
+    final events = <List<ChatMessage>>[];
+    final subscription = repository.watchMessageList('c-1').listen(events.add);
+    await pumpEventQueue();
+    api.onMessages = (before) {
+      if (before == BigInt.from(201)) {
+        throw const bridge.BridgeError(code: 'network', message: 'offline');
+      }
+    };
+    await expectLater(
+      repository.loadOlder('c-1', beforeSequence: 130),
+      throwsA(isA<RelayFailure>()),
+    );
+    expect(events.last.last.sequence, 251);
+    api.onMessages = null;
+    await repository.loadOlder('c-1', beforeSequence: 130);
+    await pumpEventQueue();
+    expect(events.last.last.sequence, 51);
+    await subscription.cancel();
+  });
+
   testWidgets('scrolling at exhausted history makes no more bridge loads', (
     tester,
   ) async {

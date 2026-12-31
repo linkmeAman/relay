@@ -135,6 +135,7 @@ class MessageItem {
     required this.state,
     this.text,
     this.parked = false,
+    this.saved = false,
     this.sequence,
     this.card,
   });
@@ -154,6 +155,7 @@ class MessageItem {
       },
       text: message.text,
       parked: message.parked,
+      saved: message.saved,
       sequence: message.sequence,
       card: message.card,
     );
@@ -166,6 +168,7 @@ class MessageItem {
   final MessageState state;
   final String? text;
   final bool parked;
+  final bool saved;
 
   /// The conversation sequence; null while the message is pending.
   final int? sequence;
@@ -183,6 +186,7 @@ class MessageItem {
       other.state == state &&
       other.text == text &&
       other.parked == parked &&
+      other.saved == saved &&
       other.sequence == sequence &&
       other.card == card;
 
@@ -195,6 +199,7 @@ class MessageItem {
     state,
     text,
     parked,
+    saved,
     sequence,
     card,
   );
