@@ -171,6 +171,46 @@ void main() {
     await watching.cancel();
   });
 
+  test('a change during a failing reading is read again', () async {
+    final events = <Object>[];
+    final gate = api.listGate = Completer<void>();
+    api.listError = const RelayFailure(RelayErrorCode.storage);
+    final watching = repository.watch().listen(
+      events.add,
+      onError: (Object error) {
+        events.add(error);
+        api.listError = null;
+      },
+    );
+    await pumpEventQueue();
+    await repository.done(_id);
+    api.listGate = null;
+    gate.complete();
+    await pumpEventQueue();
+    expect(events, [isA<RelayFailure>(), isA<List<Reminder>>()]);
+    await watching.cancel();
+  });
+
+  test('readings that keep failing stop until the next change', () async {
+    final events = <Object>[];
+    final gate = api.listGate = Completer<void>();
+    api.listError = const RelayFailure(RelayErrorCode.storage);
+    final watching = repository.watch().listen(
+      events.add,
+      onError: (Object error) => events.add(error),
+    );
+    await pumpEventQueue();
+    api.event('messages', 'c-1');
+    await pumpEventQueue();
+    api.listGate = null;
+    gate.complete();
+    await pumpEventQueue();
+    // One reading more for the change, and no third one.
+    expect(api.calls.where((call) => call == 'list'), hasLength(2));
+    expect(events, [isA<RelayFailure>(), isA<RelayFailure>()]);
+    await watching.cancel();
+  });
+
   test('the list ends with the account', () async {
     final done = expectLater(repository.watch(), emitsThrough(emitsDone));
     await pumpEventQueue();

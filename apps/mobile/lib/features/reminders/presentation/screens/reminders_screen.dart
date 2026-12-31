@@ -22,6 +22,7 @@ import '../../domain/reminder_models.dart';
 import '../../domain/reminder_sections.dart';
 import '../widgets/new_reminder_sheet.dart';
 import '../widgets/reminder_alerts_banner.dart';
+import '../widgets/reminder_now_on_resume.dart';
 import '../widgets/reminder_options_sheet.dart';
 import '../widgets/reminder_sections_view.dart';
 import '../widgets/reminder_time_sheet.dart';
@@ -152,7 +153,10 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ReminderNowOnResume(child: _page(context));
+
+  Widget _page(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final list = ref.watch(remindersProvider);
     final now = ref.watch(reminderNowProvider);

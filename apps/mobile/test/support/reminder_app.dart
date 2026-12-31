@@ -7,6 +7,7 @@ import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/features/reminders/application/reminder_alerts.dart';
 import 'package:relay/features/reminders/presentation/reminders_routes.dart';
 import 'package:relay/features/reminders/presentation/screens/reminders_screen.dart';
 
@@ -30,6 +31,16 @@ class ReminderApp {
 
   /// The time, [reminderToday] when null.
   DateTime? now;
+
+  /// Whose phone it is, changed by [signIn].
+  ReminderAccount _account = const ReminderAccountSignedIn('me');
+
+  /// Another account signs in while the page stays.
+  void signIn(WidgetTester tester, String id) {
+    _account = ReminderAccountSignedIn(id);
+    ProviderScope.containerOf(tester.element(find.byType(Navigator).first))
+        .invalidate(reminderAccountProvider);
+  }
 
   /// The chats that were opened.
   final List<String> opened = [];
@@ -83,6 +94,7 @@ class ReminderApp {
           repository,
           alerts: alerts,
           clock: () => now ?? reminderToday,
+          account: () => _account,
         ),
         child: MaterialApp.router(
           theme: AppTheme.forLook(look),
@@ -107,6 +119,27 @@ class ReminderApp {
     );
     settle ? await tester.pumpAndSettle() : await tester.pump();
   }
+}
+
+/// The phone sleeps until [now] and Relay is opened again. The timers of the
+/// app stood still meanwhile.
+Future<void> wakeReminders(
+  WidgetTester tester,
+  ReminderApp app,
+  DateTime now,
+) async {
+  const down = [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ];
+  down.forEach(tester.binding.handleAppLifecycleStateChanged);
+  app.now = now;
+  [
+    ...down.reversed.skip(1),
+    AppLifecycleState.resumed,
+  ].forEach(tester.binding.handleAppLifecycleStateChanged);
+  await tester.pumpAndSettle();
 }
 
 /// Taps the last widget with [text], scrolled into view.

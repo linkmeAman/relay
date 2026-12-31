@@ -83,4 +83,17 @@ void main() {
     await tester.tap(find.byType(RemindersTile));
     expect(taps(), 1);
   });
+
+  testWidgets('says what is due at once when the phone wakes up', (
+    tester,
+  ) async {
+    final app = ReminderApp(
+      FakeRemindersRepository([reminder('a', text: 'Buy milk')]),
+      home: Scaffold(body: RemindersTile(onTap: () {})),
+    );
+    await app.pump(tester);
+    expect(find.text('Buy milk · around 18:00'), findsOneWidget);
+    await wakeReminders(tester, app, DateTime(2026, 12, 31, 18, 5));
+    expect(find.text('1 is due'), findsOneWidget);
+  });
 }

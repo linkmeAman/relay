@@ -20,6 +20,7 @@ import '../../domain/reminder_text.dart';
 import '../../domain/reminder_times.dart';
 import 'reminder_alerts_question.dart';
 import 'reminder_for_choice.dart';
+import 'reminder_now_on_resume.dart';
 import 'reminder_time_grid.dart';
 import 'reminder_time_picker.dart';
 import 'reminder_words.dart';
@@ -43,6 +44,10 @@ class NewReminderSheet extends ConsumerStatefulWidget {
     ReminderChat? chat,
     String? message,
   }) async {
+    // The message it was opened from can leave the list meanwhile: the keyboard
+    // alone scrolls it away. Its page stays.
+    final page = ModalRoute.of(context)?.subtreeContext ?? context;
+    final here = reminderPageCheck(context);
     final clock = ProviderScope.containerOf(
       context,
       listen: false,
@@ -55,13 +60,14 @@ class NewReminderSheet extends ConsumerStatefulWidget {
       child: NewReminderSheet(chat: chat, message: message),
     );
     if (added == null) return null;
-    if (added.first && context.mounted) await askForReminderAlerts(context);
-    if (context.mounted) {
+    if (added.first && page.mounted && here()) {
+      await askForReminderAlerts(page, here);
+    }
+    if (page.mounted && here()) {
       RelaySnackbar.show(
-        context,
-        message: AppLocalizations.of(
-          context,
-        ).remindersSetFor(reminderWhen(context, added.reminder.dueAt, clock())),
+        page,
+        message: AppLocalizations.of(page)
+            .remindersSetFor(reminderWhen(page, added.reminder.dueAt, clock())),
       );
     }
     return added.reminder;
@@ -183,7 +189,14 @@ class _NewReminderSheetState extends ConsumerState<NewReminderSheet> {
           .add(text: _text.text, dueAt: at, chat: widget.chat, shared: _shared);
       if (!mounted) return;
       final first = isFirstReminder(ref, reminder.id);
-      Navigator.of(context).pop((reminder: reminder, first: first));
+      final result = (reminder: reminder, first: first);
+      final sheet = ModalRoute.of(context);
+      if (sheet == null || sheet.isCurrent) {
+        Navigator.of(context).pop(result);
+      } else if (sheet.isActive) {
+        // Another page came over it: only the sheet goes.
+        Navigator.of(context).removeRoute(sheet, result);
+      }
     } on Object catch (error) {
       if (!mounted) return;
       final text = reminderErrorText(l10n, error);
@@ -224,7 +237,10 @@ class _NewReminderSheetState extends ConsumerState<NewReminderSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ReminderNowOnResume(child: _sheet(context));
+
+  Widget _sheet(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final now = ref.watch(reminderNowProvider);
     // Keeps both open: the list for [isFirstReminder], and the change.

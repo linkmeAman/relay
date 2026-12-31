@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_choice.dart';
 import 'package:relay/features/reminders/application/reminder_alerts.dart';
@@ -28,6 +29,14 @@ Future<void> _type(WidgetTester tester, String text) async {
   await tester.enterText(find.byType(EditableText), text);
   await tester.pumpAndSettle();
 }
+
+/// Opens a chat with [open], the go or push of the router.
+void _toChat(
+  void Function(String name, {Map<String, String> pathParameters}) open,
+) => open(
+  AppRoutes.conversationName,
+  pathParameters: {AppRoutes.conversationIdParam: 'c-sam'},
+);
 
 void main() {
   late FakeRemindersRepository repository;
@@ -176,6 +185,16 @@ void main() {
     await tapReminderText(tester, 'Pick a time');
     await tapReminderText(tester, 'Cancel');
     expect(find.text('Today, around 18:00'), findsOneWidget);
+  });
+
+  testWidgets('the times are right at once when the phone wakes up', (
+    tester,
+  ) async {
+    final app = await open(tester);
+    expect(find.text('This evening'), findsOneWidget);
+    await wakeReminders(tester, app, DateTime(2026, 12, 31, 17));
+    expect(find.text('This evening'), findsNothing);
+    expect(find.text('Tonight 21:00'), findsOneWidget);
   });
 
   testWidgets('a time that passed while the sheet was open', (tester) async {
@@ -412,6 +431,110 @@ void main() {
       await tapReminderText(tester, 'Not now');
       expect(alerts.asked, 0);
       expect(find.text('Reminder set: Today, around 16:00'), findsOneWidget);
+    });
+
+    /// Taps Set reminder; it saves until the gate opens.
+    Future<(ReminderApp, Completer<void>)> saving(WidgetTester tester) async {
+      final app = await open(tester);
+      await _type(tester, 'Buy milk');
+      await tapReminderText(tester, 'In 1 hour');
+      final gate = repository.gate = Completer<void>();
+      await tester.ensureVisible(find.text('Set reminder'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Set reminder'));
+      await tester.pump();
+      return (app, gate);
+    }
+
+    void saysNothing() {
+      expect(repository.calls, ['add']);
+      expect(find.text('Let Relay alert you?'), findsNothing);
+      expect(find.textContaining('Reminder set'), findsNothing);
+    }
+
+    testWidgets('says nothing to another account', (tester) async {
+      final (app, gate) = await saving(tester);
+      app.signIn(tester, 'other');
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(NewReminderSheet), findsNothing);
+      saysNothing();
+    });
+
+    testWidgets('says nothing after the account changed at the question', (
+      tester,
+    ) async {
+      final (app, gate) = await saving(tester);
+      gate.complete();
+      await tester.pumpAndSettle();
+      app.signIn(tester, 'other');
+      await tapReminderText(tester, 'Not now');
+      saysNothing();
+    });
+
+    testWidgets('Continue asks nothing after the account changed', (
+      tester,
+    ) async {
+      final (app, gate) = await saving(tester);
+      gate.complete();
+      await tester.pumpAndSettle();
+      app.signIn(tester, 'other');
+      await tapReminderText(tester, 'Continue');
+      expect(alerts.asked, 0);
+      saysNothing();
+    });
+
+    for (final (name, leave)
+        in <(String, void Function(WidgetTester, ReminderApp))>[
+          ('the account changed', (tester, app) => app.signIn(tester, 'other')),
+          ('the page was closed', (_, app) => _toChat(app.router.goNamed)),
+          (
+            'another page was opened',
+            (_, app) => _toChat(app.router.pushNamed),
+          ),
+        ]) {
+      testWidgets('asks nothing when $name while the permission was read', (
+        tester,
+      ) async {
+        final permission = alerts.permissionGate = Completer<void>();
+        final (app, gate) = await saving(tester);
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(find.byType(NewReminderSheet), findsNothing);
+        leave(tester, app);
+        await tester.pumpAndSettle();
+        permission.complete();
+        await tester.pumpAndSettle();
+        expect(alerts.asked, 0);
+        saysNothing();
+      });
+    }
+
+    testWidgets('says nothing over a page that was opened while it saved', (
+      tester,
+    ) async {
+      final (app, gate) = await saving(tester);
+      _toChat(app.router.pushNamed);
+      await tester.pumpAndSettle();
+      gate.complete();
+      await tester.pumpAndSettle();
+      saysNothing();
+      // That page stays, and the sheet under it is gone.
+      expect(find.text('open'), findsNothing);
+      app.router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(NewReminderSheet), findsNothing);
+      expect(find.text('open'), findsOneWidget);
+    });
+
+    testWidgets('says nothing when its page was closed', (tester) async {
+      final (app, gate) = await saving(tester);
+      _toChat(app.router.goNamed);
+      await tester.pumpAndSettle();
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(app.opened, ['c-sam']);
+      saysNothing();
     });
   });
 }

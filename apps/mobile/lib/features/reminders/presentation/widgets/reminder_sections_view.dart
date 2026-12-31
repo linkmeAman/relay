@@ -93,7 +93,13 @@ class ReminderSectionsView extends StatelessWidget {
                     key: each.id == markedId ? markedKey : ValueKey(each.id),
                     title: each.text,
                     subtitle: l10n.remindersDoneAt(
-                      reminderWhen(context, each.doneAt!, now),
+                      // [now] is the start of the minute: what was done just
+                      // now is never still to come.
+                      reminderWhen(
+                        context,
+                        each.doneAt!,
+                        each.doneAt!.isAfter(now) ? each.doneAt! : now,
+                      ),
                     ),
                     onTap: busy.contains(each.id)
                         ? null

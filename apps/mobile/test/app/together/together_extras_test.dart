@@ -29,6 +29,7 @@ import 'package:relay/features/chat/domain/message_card.dart';
 import 'package:relay/features/chat/presentation/chat_extras.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
+import 'package:relay/features/reminders/application/reminder_alerts.dart';
 import 'package:relay/features/reminders/presentation/widgets/new_reminder_sheet.dart';
 import 'package:relay/features/reminders/presentation/widgets/reminder_card.dart';
 import 'package:relay/features/reminders/presentation/widgets/reminders_tile.dart';
@@ -36,7 +37,7 @@ import 'package:relay/features/reminders/presentation/widgets/reminders_tile.dar
 import '../../support/campfire_fakes.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/fireside_fakes.dart';
-import '../../support/reminder_fakes.dart';
+import '../../support/reminder_app.dart';
 
 /// Its single chats wait for [gate], and can't be read while it [fails].
 class _SlowChats extends FakeChatRepository {
@@ -62,6 +63,7 @@ class _Together {
   final campfire = FakeCampfireRepository();
   final fireside = FakeFiresideRepository();
   final list = FakeRemindersRepository();
+  final alerts = FakeReminderAlerts();
 
   late final GoRouter router = GoRouter(
     initialLocation: '/chat',
@@ -103,7 +105,7 @@ class _Together {
           chatRepositoryProvider.overrideWithValue(chat),
           ...campfireOverrides(campfire, picker: picker, clock: clock),
           ...firesideOverrides(fireside, includeClock: false),
-          ...reminderOverrides(list),
+          ...reminderOverrides(list, alerts: alerts),
           chatExtrasProvider.overrideWithValue(
             TogetherExtras(reminders: reminders),
           ),
@@ -801,4 +803,39 @@ void main() {
       );
     });
   }
+
+  testWidgets('the first reminder from a message that the keyboard pushed out '
+      'of sight asks for the alerts', (tester) async {
+    final app = _Together()..alerts.current = ReminderPermission.ask;
+    app.chat.setMessages('c-1', [
+      for (var i = 0; i < 30; i += 1)
+        message(id: 'm-$i', text: 'Message $i', sequence: 100 - i),
+    ]);
+    await app.pump(tester);
+    final shown = [
+      for (var i = 0; i < 30; i += 1)
+        if (find.text('Message $i').hitTestable().evaluate().isNotEmpty) i,
+    ];
+    final top = find.text('Message ${shown.last}', skipOffstage: false);
+    await tester.longPress(top);
+    await tester.pumpAndSettle();
+    await tapReminderText(tester, l10n.chatRemindMe);
+    final field = find.descendant(
+      of: find.byType(NewReminderSheet),
+      matching: find.byType(TextField),
+    );
+    await tester.tap(field);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 400);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'Answer this');
+    expect(top, findsNothing, reason: 'the list let go of it');
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    await tapReminderText(tester, 'In 1 hour');
+    await tapReminderText(tester, l10n.remindersActionSet);
+    expect(find.text(l10n.remindersAlertsTitle), findsOneWidget);
+    await tapReminderText(tester, l10n.remindersAlertsContinue);
+    expect(app.alerts.asked, 1);
+    expect(find.textContaining('Reminder set: Today'), findsOneWidget);
+  });
 }

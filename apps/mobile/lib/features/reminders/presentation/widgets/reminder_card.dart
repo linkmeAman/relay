@@ -14,6 +14,7 @@ import '../../application/reminders_providers.dart';
 import '../../domain/reminder_card_state.dart';
 import '../../domain/reminder_models.dart';
 import 'reminder_alerts_question.dart';
+import 'reminder_now_on_resume.dart';
 import 'reminder_words.dart';
 
 /// A reminder in a chat, in place of its message text. The chat gives it its
@@ -46,21 +47,27 @@ class ReminderCard extends ConsumerWidget {
     bool adds = false,
   }) async {
     final l10n = AppLocalizations.of(context);
+    final here = reminderPageCheck(context);
     String message;
     try {
       if (!await change(ref.read(reminderActionsProvider.notifier))) return;
       message = said;
-      if (adds && context.mounted && isFirstReminder(ref, offer.id)) {
-        await askForReminderAlerts(context);
+      if (adds && context.mounted && here() && isFirstReminder(ref, offer.id)) {
+        await askForReminderAlerts(context, here);
       }
     } on Object catch (error) {
       message = reminderErrorText(l10n, error);
     }
-    if (context.mounted) RelaySnackbar.show(context, message: message);
+    if (context.mounted && (!adds || here())) {
+      RelaySnackbar.show(context, message: message);
+    }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) =>
+      ReminderNowOnResume(child: _card(context, ref));
+
+  Widget _card(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final now = ref.watch(reminderNowProvider);
     final matchingId = ref.watch(
