@@ -120,9 +120,9 @@ async fn puzzle(id: PuzzleId) -> Result<Arc<Puzzle>, CoreError> {
     if let Some(known) = last().as_ref().filter(|puzzle| puzzle.id == id) {
         return Ok(known.clone());
     }
-    let made = tokio::task::spawn_blocking(move || Arc::new(campfire::puzzle(id)))
+    let made = tokio::task::spawn_blocking(move || campfire::puzzle(id).map(Arc::new))
         .await
-        .map_err(|_| CoreError::Internal)?;
+        .map_err(|_| CoreError::Internal)??;
     *last() = Some(made.clone());
     Ok(made)
 }

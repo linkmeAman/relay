@@ -140,6 +140,15 @@ impl Day {
     pub const fn day(self) -> u8 {
         self.day
     }
+
+    pub(crate) fn valid(self) -> bool {
+        PuzzleId::Daily {
+            year: self.year,
+            month: self.month,
+            day: self.day,
+        }
+        .valid()
+    }
 }
 
 impl fmt::Display for Day {
