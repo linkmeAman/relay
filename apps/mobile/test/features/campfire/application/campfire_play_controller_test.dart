@@ -12,6 +12,19 @@ import 'package:relay/features/campfire/domain/campfire_game.dart';
 
 import '../../../support/campfire_fakes.dart';
 
+class _WeekRepository extends FakeCampfireRepository {
+  @override
+  Future<CampfireGame> save(
+    String puzzleId,
+    List<FireCell> cells,
+    Duration active,
+  ) async {
+    final game = await super.save(puzzleId, cells, active);
+    if (game.isSolved) solved = [DateTime(2026, 12, 31)];
+    return game;
+  }
+}
+
 /// One open puzzle whose clock the test moves.
 class _Play {
   _Play(this.async, {FakeCampfireRepository? repository})
@@ -391,6 +404,20 @@ void main() {
       [for (final day in week) day.solved],
       [true, false, false, false, true, false, false],
     );
+  });
+
+  _test('a watched week refreshes when a daily puzzle is solved', (async) {
+    final page = _Play(async, repository: _WeekRepository());
+    final week = campfireWeekProvider(DateTime(2027));
+    page.container.listen(week, (_, _) {});
+    async.flushMicrotasks();
+    expect(page.container.read(week).value![3].solved, isFalse);
+
+    solutionOf(7).forEach(page.controller.setFire);
+    async.elapse(const Duration(milliseconds: 10));
+    expect(page.game.isSolved, isTrue);
+    expect(page.container.read(week).value![3].solved, isTrue);
+    page.container.dispose();
   });
 
   group('How to play opens by itself', () {

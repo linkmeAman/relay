@@ -317,6 +317,7 @@ class CampfirePlayController extends Notifier<CampfireState> {
     _holdTime();
     _boardWaits = _hintWaits = false;
     _undo.clear();
+    ref.invalidate(campfireWeekProvider);
     state = CampfirePlay(solved);
     return false;
   }
