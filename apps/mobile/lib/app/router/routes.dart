@@ -1,5 +1,5 @@
-import '../../features/reminders/presentation/reminders_routes.dart';
 import '../../features/taste/presentation/taste_routes.dart';
+import '../../features/reminders/presentation/reminders_routes.dart';
 import '../../features/settings/presentation/look_routes.dart';
 
 /// Named route constants (UIA-031, `design/12` §2). Features navigate by name

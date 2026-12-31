@@ -6,6 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../features/auth/application/session_controller.dart';
 import '../features/auth/data/auth_repository.dart';
 import '../features/auth/data/bridge_auth_repository.dart';
+import '../features/campfire/application/campfire_share.dart';
+import '../features/campfire/application/fireside_providers.dart';
+import '../features/campfire/data/bridge_campfire_repository.dart';
+import '../features/campfire/data/campfire_repository.dart';
+import '../features/campfire/data/fireside_bridge_repository.dart';
+import '../features/campfire/data/fireside_repository.dart';
 import '../features/chat/data/bridge_chat_repository.dart';
 import '../features/chat/data/bridge_contacts_repository.dart';
 import '../features/chat/data/chat_repository.dart';
@@ -28,6 +34,7 @@ import '../services/reminders/reminder_alarms.dart';
 import '../services/secure_storage/database_key_store.dart';
 import '../services/secure_storage/session_store.dart';
 import 'taste_switch.dart';
+import 'together/chat_campfire_picker.dart';
 import 'together/phone_reminder_alerts.dart';
 import 'together/reminder_alert_link.dart';
 import 'together/together_extras.dart';
@@ -123,6 +130,31 @@ class AppServices {
         }
         return BridgeTasteRepository(ref.watch(_accountChatsProvider));
       }),
+      // Campfire and the reminders lie in the same store (ADR-076, ADR-077).
+      campfireRepositoryProvider.overrideWith(
+        (ref) => BridgeCampfireRepository(ref.watch(_accountChatsProvider)),
+      ),
+      firesideRepositoryProvider.overrideWith((ref) {
+        final repository = FiresideBridgeRepository(
+          ref.watch(_accountChatsProvider),
+        );
+        ref.onDispose(() => unawaited(repository.dispose()));
+        return repository;
+      }),
+      firesideAccountProvider.overrideWith(
+        (ref) => ref.watch(
+          sessionControllerProvider.select(
+            (session) =>
+                (session.identity?.serverUrl, session.identity?.userId),
+          ),
+        ),
+      ),
+      campfireChatPickerProvider.overrideWith(
+        (ref) => ChatCampfirePicker(
+          repository: ref.watch(chatRepositoryProvider),
+          games: ref.watch(campfireRepositoryProvider),
+        ),
+      ),
       remindersRepositoryProvider.overrideWith((ref) {
         final repository = BridgeRemindersRepository(
           ref.watch(_accountChatsProvider),
@@ -141,7 +173,7 @@ class AppServices {
             ref.watch(reminderAlarmsProvider) is! UnavailableReminderAlarms,
       ),
       chatExtrasProvider.overrideWith(
-        (ref) => ref.watch(remindersOnProvider) ? const TogetherExtras() : null,
+        (ref) => TogetherExtras(reminders: ref.watch(remindersOnProvider)),
       ),
     ],
     child: child,

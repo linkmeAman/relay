@@ -275,6 +275,11 @@ void main() {
     final repository = FakeChatRepository()
       ..conversations = [
         row(
+          'c-1',
+          'alice',
+          const PuzzleCard(puzzleId: 'd-2026-12-31', seconds: 222, hints: 0),
+        ),
+        row(
           'c-2',
           'bob',
           SharedReminderCard(
@@ -288,8 +293,15 @@ void main() {
           'cleo',
           const ReminderFinishedCard(reminderId: '23456789ab', text: 'Call'),
         ),
+        row(
+          'c-4',
+          'mika',
+          const PickCard(day: '2026-12-31', choice: PickChoice.second),
+        ),
       ];
     await _pump(tester, repository, const ChatsScreen(), extras: FakeExtras());
+    expect(find.text('Campfire puzzle solved'), findsOneWidget);
+    expect(find.text('Fireside question'), findsOneWidget);
     expect(find.text('Reminder: Buy milk'), findsOneWidget);
     expect(find.text('Done: Call'), findsOneWidget);
     expect(find.textContaining('Raw text'), findsNothing);

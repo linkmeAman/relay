@@ -457,8 +457,10 @@ class _ChatRowItem extends ConsumerWidget {
   static String? _cardLine(AppLocalizations l10n, MessageCard? card) =>
       switch (card) {
         null => null,
+        PuzzleCard() => l10n.chatCardPuzzle,
         SharedReminderCard(:final text) => l10n.chatCardReminder(text),
         ReminderFinishedCard(:final text) => l10n.chatCardReminderDone(text),
+        PickCard() => l10n.firesideTitle,
       };
 
   /// A draft is there only when the engine wants it shown (ADR-061). A failed

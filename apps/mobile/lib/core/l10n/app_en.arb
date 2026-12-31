@@ -2288,6 +2288,10 @@
     "description": "Chat list: the newest message says that a shared reminder is done.",
     "placeholders": { "text": { "type": "String" } }
   },
+  "chatCardPuzzle": "Campfire puzzle solved",
+  "@chatCardPuzzle": {
+    "description": "Chat list: the newest message says that its sender solved a puzzle."
+  },
   "remindersTitle": "Reminders",
   "@remindersTitle": {
     "description": "Title of the reminders page and its tile on Chats."
@@ -3217,5 +3221,13 @@
   "campfireNightTomorrow": "Tomorrow is another night.",
   "@campfireNightTomorrow": {
     "description": "Line under the week dots after solving today's puzzle."
+  },
+  "togetherPlayToday": "Today's puzzle",
+  "@togetherPlayToday": {
+    "description": "Choice of the + button in a chat: play the puzzle of the day."
+  },
+  "togetherShareToday": "Share today's puzzle",
+  "@togetherShareToday": {
+    "description": "Choice of the + button in a chat: send the solved puzzle of the day to this chat."
   }
 }
