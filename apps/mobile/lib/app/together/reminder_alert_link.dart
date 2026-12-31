@@ -57,6 +57,7 @@ final reminderAlertLinkProvider = Provider<void>((ref) {
   // A tap that started the app waits until somebody is signed in.
   StreamSubscription<String>? taps;
   var generation = 0;
+  var signedOutSinceSignIn = false;
   ref.listen(
     sessionControllerProvider.select(
       (session) => (
@@ -72,6 +73,7 @@ final reminderAlertLinkProvider = Provider<void>((ref) {
         unawaited(taps?.cancel());
         taps = null;
         if (status == SessionStatus.signedOut) {
+          signedOutSinceSignIn = true;
           try {
             await alarms.takeOpened();
           } on Object catch (_) {}
@@ -79,10 +81,19 @@ final reminderAlertLinkProvider = Provider<void>((ref) {
         return;
       }
       unawaited(taps?.cancel());
+      final discard = signedOutSinceSignIn;
+      signedOutSinceSignIn = false;
+      final waiting = alarms.takeOpened();
       taps = alarms.opened.listen((id) {
         if (ref.mounted && current == generation) open(id);
       });
-      final id = await alarms.takeOpened();
+      if (discard) {
+        try {
+          await waiting;
+        } on Object catch (_) {}
+        return;
+      }
+      final id = await waiting;
       if (id != null && ref.mounted && current == generation) {
         final session = ref.read(sessionControllerProvider);
         if (session.status == SessionStatus.signedIn &&

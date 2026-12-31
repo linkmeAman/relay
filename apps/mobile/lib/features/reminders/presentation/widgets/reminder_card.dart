@@ -66,7 +66,8 @@ class ReminderCard extends ConsumerWidget {
     );
     final mismatch =
         matchingId != null &&
-        (matchingId.conversationId != offer.conversationId ||
+        (!matchingId.shared ||
+            matchingId.conversationId != offer.conversationId ||
             matchingId.text != offer.text);
     final mine = mismatch ? null : matchingId;
     // A list that can't be read doesn't stand in the way: adding twice is

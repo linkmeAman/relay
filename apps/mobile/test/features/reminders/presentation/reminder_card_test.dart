@@ -130,9 +130,10 @@ void main() {
       peer: 'alex',
       dueAt: DateTime(2027, 1, 1, 9),
     ),
+    reminder('milk', text: 'Buy milk', peer: 'sam', shared: false),
   ]) {
-    testWidgets('a matching ID with different text or chat is unknown: '
-        '${own.peerHandle} ${own.text}', (tester) async {
+    testWidgets('a mismatched reminder is unknown: '
+        '${own.peerHandle} ${own.text} shared=${own.shared}', (tester) async {
       repository = FakeRemindersRepository([own]);
       await pump(tester);
       expect(find.text('Buy milk'), findsOneWidget);

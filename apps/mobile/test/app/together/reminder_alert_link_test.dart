@@ -211,6 +211,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final restoreFailed in [false, true]) {
+    testWidgets('a tap queued after sign-out is discarded on sign-in '
+        '(restore failed: $restoreFailed)', (tester) async {
+      final session = await start(tester);
+      session.signOut();
+      await tester.pumpAndSettle();
+      alarms.waiting = 'a';
+      if (restoreFailed) {
+        session.fail();
+        await tester.pumpAndSettle();
+      }
+      session.signIn('u-2');
+      await tester.pumpAndSettle();
+      expect(alarms.waiting, isNull);
+      expect(find.text('home'), findsOneWidget);
+      expect(find.text('open {open: a}'), findsNothing);
+
+      alarms.tap('a');
+      await tester.pumpAndSettle();
+      expect(find.text('open {open: a}'), findsOneWidget);
+    });
+  }
+
   testWidgets('sign-out during take prevents opening the tap', (tester) async {
     alarms.waiting = 'a';
     final session = await start(tester);
