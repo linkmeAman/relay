@@ -1746,4 +1746,288 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get lookTryAgain => 'Try again';
+
+  @override
+  String get remindersTitle => 'Reminders';
+
+  @override
+  String get remindersLoading => 'Loading your reminders';
+
+  @override
+  String get remindersNowHeader => 'Now';
+
+  @override
+  String get remindersComingUpHeader => 'Coming up';
+
+  @override
+  String get remindersDoneHeader => 'Done';
+
+  @override
+  String remindersDoneCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count done',
+      one: '1 done',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get remindersEmptyTitle => 'Nothing planned';
+
+  @override
+  String get remindersEmptyBody =>
+      'Write down what you don\'t want to forget, and Relay alerts you when it\'s time. In a chat you can also set a reminder for both of you.';
+
+  @override
+  String get remindersNew => 'New reminder';
+
+  @override
+  String get remindersLateNote =>
+      'Alerts can come some minutes late. Don\'t use them for medicine or other urgent things.';
+
+  @override
+  String get remindersActionDone => 'Done';
+
+  @override
+  String get remindersActionLater => 'Later';
+
+  @override
+  String get remindersLaterTitle => 'Remind me later';
+
+  @override
+  String get remindersActionChangeTime => 'Change time';
+
+  @override
+  String get remindersActionOpenChat => 'Open the chat';
+
+  @override
+  String get remindersActionDelete => 'Delete';
+
+  @override
+  String get remindersOptionsTitle => 'Reminder';
+
+  @override
+  String get remindersOptionsHint => 'Shows what you can do';
+
+  @override
+  String get remindersDeleteTitle => 'Delete this reminder?';
+
+  @override
+  String get remindersDeleteBody => 'You can\'t undo this.';
+
+  @override
+  String get remindersDeleteSharedBody =>
+      'It\'s only taken off your own list. You can\'t undo this.';
+
+  @override
+  String get remindersDeleted => 'Reminder deleted';
+
+  @override
+  String remindersMoved(String when) {
+    return 'New time: $when';
+  }
+
+  @override
+  String remindersSetFor(String when) {
+    return 'Reminder set: $when';
+  }
+
+  @override
+  String remindersMarkedDone(String text) {
+    return 'Done: $text';
+  }
+
+  @override
+  String get remindersOnlyYou => 'only you';
+
+  @override
+  String remindersWithPerson(String name) {
+    return 'with $name';
+  }
+
+  @override
+  String get remindersFromAlert => 'From your alert';
+
+  @override
+  String remindersDoneAt(String when) {
+    return 'Done: $when';
+  }
+
+  @override
+  String get remindersTomorrow => 'Tomorrow';
+
+  @override
+  String remindersWhenAround(String day, String time) {
+    return '$day, around $time';
+  }
+
+  @override
+  String remindersWhenPast(String day, String time) {
+    return '$day, $time';
+  }
+
+  @override
+  String get remindersInOneHour => 'In 1 hour';
+
+  @override
+  String get remindersThisEvening => 'This evening';
+
+  @override
+  String remindersTonight(String time) {
+    return 'Tonight $time';
+  }
+
+  @override
+  String get remindersTomorrowMorning => 'Tomorrow morning';
+
+  @override
+  String get remindersPickTime => 'Pick a time';
+
+  @override
+  String get remindersTextLabel => 'What should we remember?';
+
+  @override
+  String get remindersWhenLabel => 'When';
+
+  @override
+  String get remindersForLabel => 'For';
+
+  @override
+  String get remindersOnlyMe => 'Only me';
+
+  @override
+  String get remindersBothOfUs => 'Both of us';
+
+  @override
+  String get remindersOnlyMeNote => 'Only you see it.';
+
+  @override
+  String remindersBothNote(String name) {
+    return '$name gets a card in this chat and can add it.';
+  }
+
+  @override
+  String get remindersActionSet => 'Set reminder';
+
+  @override
+  String get remindersErrorNoTime => 'Choose a time.';
+
+  @override
+  String get remindersErrorNoText => 'Write what you want to remember.';
+
+  @override
+  String remindersErrorTextTooLong(int limit) {
+    return 'That\'s too long. Use at most $limit characters.';
+  }
+
+  @override
+  String get remindersErrorTimePast =>
+      'That time has passed. Choose a later one.';
+
+  @override
+  String remindersErrorFull(int limit) {
+    return 'You have $limit open reminders. Finish or delete one first.';
+  }
+
+  @override
+  String get remindersErrorCannotShare =>
+      'You can\'t send a card to this chat. Set it only for you.';
+
+  @override
+  String get remindersErrorOther => 'That didn\'t work. Try again.';
+
+  @override
+  String get remindersAlertsTitle => 'Let Relay alert you?';
+
+  @override
+  String get remindersAlertsBody =>
+      'Relay needs your permission to alert you when it\'s time.';
+
+  @override
+  String get remindersAlertsContinue => 'Continue';
+
+  @override
+  String get remindersAlertsNotNow => 'Not now';
+
+  @override
+  String get remindersAlertsOff =>
+      'Relay can\'t alert you. The list still works.';
+
+  @override
+  String get remindersAlertsTurnOn => 'Turn on';
+
+  @override
+  String get remindersAlertsSettings => 'Open settings';
+
+  @override
+  String remindersTileDue(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count are due',
+      one: '1 is due',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String remindersTileAround(String time) {
+    return 'around $time';
+  }
+
+  @override
+  String remindersTileNext(String text, String when) {
+    return '$text · $when';
+  }
+
+  @override
+  String get remindersTileError => 'Open to try again';
+
+  @override
+  String remindersCardFrom(String name) {
+    return 'Reminder from $name';
+  }
+
+  @override
+  String get remindersCardYours => 'Your reminder';
+
+  @override
+  String get remindersCardForBoth => 'For both of you.';
+
+  @override
+  String remindersCardSent(String name) {
+    return 'For both of you. $name can add it.';
+  }
+
+  @override
+  String get remindersCardMine => 'It\'s on your list.';
+
+  @override
+  String get remindersCardRefused => 'Not added. Nobody is told.';
+
+  @override
+  String get remindersCardPassed => 'This time has passed.';
+
+  @override
+  String get remindersCardDone => 'Done';
+
+  @override
+  String get remindersCardAdd => 'Add to my reminders';
+
+  @override
+  String get remindersCardNoThanks => 'No thanks';
+
+  @override
+  String get remindersDiscardTitle => 'Discard this reminder?';
+
+  @override
+  String get remindersDiscardBody => 'What you wrote is lost.';
+
+  @override
+  String get remindersDiscardConfirm => 'Discard';
+
+  @override
+  String get remindersDiscardKeep => 'Keep writing';
 }

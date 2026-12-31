@@ -2269,5 +2269,407 @@
   "lookTryAgain": "Try again",
   "@lookTryAgain": {
     "description": "Retry saving the appearance."
+  },
+  "remindersTitle": "Reminders",
+  "@remindersTitle": {
+    "description": "Title of the reminders page and its tile on Chats."
+  },
+  "remindersLoading": "Loading your reminders",
+  "@remindersLoading": {
+    "description": "Spoken and shown while the reminders are read."
+  },
+  "remindersNowHeader": "Now",
+  "@remindersNowHeader": {
+    "description": "Heading over the reminders that are due or overdue."
+  },
+  "remindersComingUpHeader": "Coming up",
+  "@remindersComingUpHeader": {
+    "description": "Heading over the reminders that are still to come."
+  },
+  "remindersDoneHeader": "Done",
+  "@remindersDoneHeader": {
+    "description": "Heading over the reminders that are done."
+  },
+  "remindersDoneCount": "{count, plural, one{1 done} other{{count} done}}",
+  "@remindersDoneCount": {
+    "description": "Row that opens and folds the done reminders.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remindersEmptyTitle": "Nothing planned",
+  "@remindersEmptyTitle": {
+    "description": "Title when there is no reminder at all."
+  },
+  "remindersEmptyBody": "Write down what you don't want to forget, and Relay alerts you when it's time. In a chat you can also set a reminder for both of you.",
+  "@remindersEmptyBody": {
+    "description": "Two sentences that explain reminders when there is none."
+  },
+  "remindersNew": "New reminder",
+  "@remindersNew": {
+    "description": "Button and sheet title for a new reminder."
+  },
+  "remindersLateNote": "Alerts can come some minutes late. Don't use them for medicine or other urgent things.",
+  "@remindersLateNote": {
+    "description": "Quiet line under the list of reminders."
+  },
+  "remindersActionDone": "Done",
+  "@remindersActionDone": {
+    "description": "Button that marks a reminder as done."
+  },
+  "remindersActionLater": "Later",
+  "@remindersActionLater": {
+    "description": "Button that moves a due reminder to a later time."
+  },
+  "remindersLaterTitle": "Remind me later",
+  "@remindersLaterTitle": {
+    "description": "Title of the sheet with later times."
+  },
+  "remindersActionChangeTime": "Change time",
+  "@remindersActionChangeTime": {
+    "description": "Row and sheet title for another time."
+  },
+  "remindersActionOpenChat": "Open the chat",
+  "@remindersActionOpenChat": {
+    "description": "Row that opens the chat a reminder came from."
+  },
+  "remindersActionDelete": "Delete",
+  "@remindersActionDelete": {
+    "description": "Row and button that delete a reminder."
+  },
+  "remindersOptionsTitle": "Reminder",
+  "@remindersOptionsTitle": {
+    "description": "Title of the sheet with what can be done with a reminder."
+  },
+  "remindersOptionsHint": "Shows what you can do",
+  "@remindersOptionsHint": {
+    "description": "Spoken hint on a reminder in the list."
+  },
+  "remindersDeleteTitle": "Delete this reminder?",
+  "@remindersDeleteTitle": {
+    "description": "Title of the question before a reminder is deleted."
+  },
+  "remindersDeleteBody": "You can't undo this.",
+  "@remindersDeleteBody": {
+    "description": "Body of the question before a private reminder is deleted."
+  },
+  "remindersDeleteSharedBody": "It's only taken off your own list. You can't undo this.",
+  "@remindersDeleteSharedBody": {
+    "description": "Body of the question before a shared reminder is deleted."
+  },
+  "remindersDeleted": "Reminder deleted",
+  "@remindersDeleted": {
+    "description": "Short notice after a reminder was deleted."
+  },
+  "remindersMoved": "New time: {when}",
+  "@remindersMoved": {
+    "description": "Short notice after the time was changed.",
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersSetFor": "Reminder set: {when}",
+  "@remindersSetFor": {
+    "description": "Short notice after a reminder was set.",
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersMarkedDone": "Done: {text}",
+  "@remindersMarkedDone": {
+    "description": "Short notice after a reminder was marked done, and the card in a chat that tells it.",
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersOnlyYou": "only you",
+  "@remindersOnlyYou": {
+    "description": "Who a reminder in the list is for."
+  },
+  "remindersWithPerson": "with {name}",
+  "@remindersWithPerson": {
+    "description": "Who a shared reminder in the list is for.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersFromAlert": "From your alert",
+  "@remindersFromAlert": {
+    "description": "Mark on the reminder whose alert was tapped."
+  },
+  "remindersDoneAt": "Done: {when}",
+  "@remindersDoneAt": {
+    "description": "When a reminder was done.",
+    "placeholders": {
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersTomorrow": "Tomorrow",
+  "@remindersTomorrow": {
+    "description": "The day after today, in front of a time."
+  },
+  "remindersWhenAround": "{day}, around {time}",
+  "@remindersWhenAround": {
+    "description": "A time to come. Alerts may be some minutes late, so it says around.",
+    "placeholders": {
+      "day": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersWhenPast": "{day}, {time}",
+  "@remindersWhenPast": {
+    "description": "A time that is over.",
+    "placeholders": {
+      "day": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersInOneHour": "In 1 hour",
+  "@remindersInOneHour": {
+    "description": "Quick time."
+  },
+  "remindersThisEvening": "This evening",
+  "@remindersThisEvening": {
+    "description": "Quick time, 18:00."
+  },
+  "remindersTonight": "Tonight {time}",
+  "@remindersTonight": {
+    "description": "Quick time after 17:00, 21:00.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersTomorrowMorning": "Tomorrow morning",
+  "@remindersTomorrowMorning": {
+    "description": "Quick time, 9:00 on the next day."
+  },
+  "remindersPickTime": "Pick a time",
+  "@remindersPickTime": {
+    "description": "Opens the calendar and then the clock."
+  },
+  "remindersTextLabel": "What should we remember?",
+  "@remindersTextLabel": {
+    "description": "Label of the text field of a new reminder."
+  },
+  "remindersWhenLabel": "When",
+  "@remindersWhenLabel": {
+    "description": "Heading over the times of a new reminder."
+  },
+  "remindersForLabel": "For",
+  "@remindersForLabel": {
+    "description": "Heading over the choice who a new reminder is for."
+  },
+  "remindersOnlyMe": "Only me",
+  "@remindersOnlyMe": {
+    "description": "Choice: the reminder is private."
+  },
+  "remindersBothOfUs": "Both of us",
+  "@remindersBothOfUs": {
+    "description": "Choice: the other person of the chat can add the reminder."
+  },
+  "remindersOnlyMeNote": "Only you see it.",
+  "@remindersOnlyMeNote": {
+    "description": "Explains the choice Only me."
+  },
+  "remindersBothNote": "{name} gets a card in this chat and can add it.",
+  "@remindersBothNote": {
+    "description": "Explains the choice Both of us.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersActionSet": "Set reminder",
+  "@remindersActionSet": {
+    "description": "Button that saves a new reminder."
+  },
+  "remindersErrorNoTime": "Choose a time.",
+  "@remindersErrorNoTime": {
+    "description": "Shown when no time was chosen."
+  },
+  "remindersErrorNoText": "Write what you want to remember.",
+  "@remindersErrorNoText": {
+    "description": "Shown when the text is empty."
+  },
+  "remindersErrorTextTooLong": "That's too long. Use at most {limit} characters.",
+  "@remindersErrorTextTooLong": {
+    "description": "Shown when the text is too long.",
+    "placeholders": {
+      "limit": {
+        "type": "int"
+      }
+    }
+  },
+  "remindersErrorTimePast": "That time has passed. Choose a later one.",
+  "@remindersErrorTimePast": {
+    "description": "Shown when the chosen time is over."
+  },
+  "remindersErrorFull": "You have {limit} open reminders. Finish or delete one first.",
+  "@remindersErrorFull": {
+    "description": "Shown when no more reminders can be added.",
+    "placeholders": {
+      "limit": {
+        "type": "int"
+      }
+    }
+  },
+  "remindersErrorCannotShare": "You can't send a card to this chat. Set it only for you.",
+  "@remindersErrorCannotShare": {
+    "description": "Shown when the chat takes no message."
+  },
+  "remindersErrorOther": "That didn't work. Try again.",
+  "@remindersErrorOther": {
+    "description": "Shown when a reminder could not be changed for another reason."
+  },
+  "remindersAlertsTitle": "Let Relay alert you?",
+  "@remindersAlertsTitle": {
+    "description": "Title of the question before the one of the system."
+  },
+  "remindersAlertsBody": "Relay needs your permission to alert you when it's time.",
+  "@remindersAlertsBody": {
+    "description": "The one sentence before the question of the system."
+  },
+  "remindersAlertsContinue": "Continue",
+  "@remindersAlertsContinue": {
+    "description": "Goes on to the question of the system."
+  },
+  "remindersAlertsNotNow": "Not now",
+  "@remindersAlertsNotNow": {
+    "description": "Closes the question without asking the system."
+  },
+  "remindersAlertsOff": "Relay can't alert you. The list still works.",
+  "@remindersAlertsOff": {
+    "description": "Banner while alerts are not allowed."
+  },
+  "remindersAlertsTurnOn": "Turn on",
+  "@remindersAlertsTurnOn": {
+    "description": "Button on the banner that asks the system."
+  },
+  "remindersAlertsSettings": "Open settings",
+  "@remindersAlertsSettings": {
+    "description": "Button on the banner that opens the settings of the phone."
+  },
+  "remindersTileDue": "{count, plural, one{1 is due} other{{count} are due}}",
+  "@remindersTileDue": {
+    "description": "Reminders tile on Chats when something is due.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remindersTileAround": "around {time}",
+  "@remindersTileAround": {
+    "description": "Time of the next reminder on the tile, today.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersTileNext": "{text} · {when}",
+  "@remindersTileNext": {
+    "description": "Reminders tile on Chats: the next reminder.",
+    "placeholders": {
+      "text": {
+        "type": "String"
+      },
+      "when": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersTileError": "Open to try again",
+  "@remindersTileError": {
+    "description": "Reminders tile on Chats when the list could not be read."
+  },
+  "remindersCardFrom": "Reminder from {name}",
+  "@remindersCardFrom": {
+    "description": "Spoken before a reminder card somebody sent.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersCardYours": "Your reminder",
+  "@remindersCardYours": {
+    "description": "Spoken before a reminder card the person sent."
+  },
+  "remindersCardForBoth": "For both of you.",
+  "@remindersCardForBoth": {
+    "description": "On a reminder card that can be added."
+  },
+  "remindersCardSent": "For both of you. {name} can add it.",
+  "@remindersCardSent": {
+    "description": "On a reminder card the person sent.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remindersCardMine": "It's on your list.",
+  "@remindersCardMine": {
+    "description": "On a reminder card that was added."
+  },
+  "remindersCardRefused": "Not added. Nobody is told.",
+  "@remindersCardRefused": {
+    "description": "On a reminder card after No thanks."
+  },
+  "remindersCardPassed": "This time has passed.",
+  "@remindersCardPassed": {
+    "description": "On a reminder card that was never added and is over."
+  },
+  "remindersCardDone": "Done",
+  "@remindersCardDone": {
+    "description": "On a reminder card that is done."
+  },
+  "remindersCardAdd": "Add to my reminders",
+  "@remindersCardAdd": {
+    "description": "Button on a reminder card."
+  },
+  "remindersCardNoThanks": "No thanks",
+  "@remindersCardNoThanks": {
+    "description": "Button on a reminder card that hides its buttons."
+  },
+  "remindersDiscardTitle": "Discard this reminder?",
+  "@remindersDiscardTitle": {
+    "description": "Title of the question when closing a half-written new reminder."
+  },
+  "remindersDiscardBody": "What you wrote is lost.",
+  "@remindersDiscardBody": {
+    "description": "Body of the question when closing a half-written new reminder."
+  },
+  "remindersDiscardConfirm": "Discard",
+  "@remindersDiscardConfirm": {
+    "description": "Button that closes the new reminder sheet and drops what was written."
+  },
+  "remindersDiscardKeep": "Keep writing",
+  "@remindersDiscardKeep": {
+    "description": "Button that closes the question and returns to writing the reminder."
   }
 }

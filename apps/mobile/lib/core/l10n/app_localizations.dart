@@ -2999,6 +2999,468 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Try again'**
   String get lookTryAgain;
+
+  /// Title of the reminders page and its tile on Chats.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminders'**
+  String get remindersTitle;
+
+  /// Spoken and shown while the reminders are read.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your reminders'**
+  String get remindersLoading;
+
+  /// Heading over the reminders that are due or overdue.
+  ///
+  /// In en, this message translates to:
+  /// **'Now'**
+  String get remindersNowHeader;
+
+  /// Heading over the reminders that are still to come.
+  ///
+  /// In en, this message translates to:
+  /// **'Coming up'**
+  String get remindersComingUpHeader;
+
+  /// Heading over the reminders that are done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get remindersDoneHeader;
+
+  /// Row that opens and folds the done reminders.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 done} other{{count} done}}'**
+  String remindersDoneCount(int count);
+
+  /// Title when there is no reminder at all.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing planned'**
+  String get remindersEmptyTitle;
+
+  /// Two sentences that explain reminders when there is none.
+  ///
+  /// In en, this message translates to:
+  /// **'Write down what you don\'t want to forget, and Relay alerts you when it\'s time. In a chat you can also set a reminder for both of you.'**
+  String get remindersEmptyBody;
+
+  /// Button and sheet title for a new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'New reminder'**
+  String get remindersNew;
+
+  /// Quiet line under the list of reminders.
+  ///
+  /// In en, this message translates to:
+  /// **'Alerts can come some minutes late. Don\'t use them for medicine or other urgent things.'**
+  String get remindersLateNote;
+
+  /// Button that marks a reminder as done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get remindersActionDone;
+
+  /// Button that moves a due reminder to a later time.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get remindersActionLater;
+
+  /// Title of the sheet with later times.
+  ///
+  /// In en, this message translates to:
+  /// **'Remind me later'**
+  String get remindersLaterTitle;
+
+  /// Row and sheet title for another time.
+  ///
+  /// In en, this message translates to:
+  /// **'Change time'**
+  String get remindersActionChangeTime;
+
+  /// Row that opens the chat a reminder came from.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the chat'**
+  String get remindersActionOpenChat;
+
+  /// Row and button that delete a reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get remindersActionDelete;
+
+  /// Title of the sheet with what can be done with a reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder'**
+  String get remindersOptionsTitle;
+
+  /// Spoken hint on a reminder in the list.
+  ///
+  /// In en, this message translates to:
+  /// **'Shows what you can do'**
+  String get remindersOptionsHint;
+
+  /// Title of the question before a reminder is deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this reminder?'**
+  String get remindersDeleteTitle;
+
+  /// Body of the question before a private reminder is deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'You can\'t undo this.'**
+  String get remindersDeleteBody;
+
+  /// Body of the question before a shared reminder is deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'It\'s only taken off your own list. You can\'t undo this.'**
+  String get remindersDeleteSharedBody;
+
+  /// Short notice after a reminder was deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder deleted'**
+  String get remindersDeleted;
+
+  /// Short notice after the time was changed.
+  ///
+  /// In en, this message translates to:
+  /// **'New time: {when}'**
+  String remindersMoved(String when);
+
+  /// Short notice after a reminder was set.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder set: {when}'**
+  String remindersSetFor(String when);
+
+  /// Short notice after a reminder was marked done, and the card in a chat that tells it.
+  ///
+  /// In en, this message translates to:
+  /// **'Done: {text}'**
+  String remindersMarkedDone(String text);
+
+  /// Who a reminder in the list is for.
+  ///
+  /// In en, this message translates to:
+  /// **'only you'**
+  String get remindersOnlyYou;
+
+  /// Who a shared reminder in the list is for.
+  ///
+  /// In en, this message translates to:
+  /// **'with {name}'**
+  String remindersWithPerson(String name);
+
+  /// Mark on the reminder whose alert was tapped.
+  ///
+  /// In en, this message translates to:
+  /// **'From your alert'**
+  String get remindersFromAlert;
+
+  /// When a reminder was done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done: {when}'**
+  String remindersDoneAt(String when);
+
+  /// The day after today, in front of a time.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow'**
+  String get remindersTomorrow;
+
+  /// A time to come. Alerts may be some minutes late, so it says around.
+  ///
+  /// In en, this message translates to:
+  /// **'{day}, around {time}'**
+  String remindersWhenAround(String day, String time);
+
+  /// A time that is over.
+  ///
+  /// In en, this message translates to:
+  /// **'{day}, {time}'**
+  String remindersWhenPast(String day, String time);
+
+  /// Quick time.
+  ///
+  /// In en, this message translates to:
+  /// **'In 1 hour'**
+  String get remindersInOneHour;
+
+  /// Quick time, 18:00.
+  ///
+  /// In en, this message translates to:
+  /// **'This evening'**
+  String get remindersThisEvening;
+
+  /// Quick time after 17:00, 21:00.
+  ///
+  /// In en, this message translates to:
+  /// **'Tonight {time}'**
+  String remindersTonight(String time);
+
+  /// Quick time, 9:00 on the next day.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow morning'**
+  String get remindersTomorrowMorning;
+
+  /// Opens the calendar and then the clock.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a time'**
+  String get remindersPickTime;
+
+  /// Label of the text field of a new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'What should we remember?'**
+  String get remindersTextLabel;
+
+  /// Heading over the times of a new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'When'**
+  String get remindersWhenLabel;
+
+  /// Heading over the choice who a new reminder is for.
+  ///
+  /// In en, this message translates to:
+  /// **'For'**
+  String get remindersForLabel;
+
+  /// Choice: the reminder is private.
+  ///
+  /// In en, this message translates to:
+  /// **'Only me'**
+  String get remindersOnlyMe;
+
+  /// Choice: the other person of the chat can add the reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Both of us'**
+  String get remindersBothOfUs;
+
+  /// Explains the choice Only me.
+  ///
+  /// In en, this message translates to:
+  /// **'Only you see it.'**
+  String get remindersOnlyMeNote;
+
+  /// Explains the choice Both of us.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} gets a card in this chat and can add it.'**
+  String remindersBothNote(String name);
+
+  /// Button that saves a new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Set reminder'**
+  String get remindersActionSet;
+
+  /// Shown when no time was chosen.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a time.'**
+  String get remindersErrorNoTime;
+
+  /// Shown when the text is empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Write what you want to remember.'**
+  String get remindersErrorNoText;
+
+  /// Shown when the text is too long.
+  ///
+  /// In en, this message translates to:
+  /// **'That\'s too long. Use at most {limit} characters.'**
+  String remindersErrorTextTooLong(int limit);
+
+  /// Shown when the chosen time is over.
+  ///
+  /// In en, this message translates to:
+  /// **'That time has passed. Choose a later one.'**
+  String get remindersErrorTimePast;
+
+  /// Shown when no more reminders can be added.
+  ///
+  /// In en, this message translates to:
+  /// **'You have {limit} open reminders. Finish or delete one first.'**
+  String remindersErrorFull(int limit);
+
+  /// Shown when the chat takes no message.
+  ///
+  /// In en, this message translates to:
+  /// **'You can\'t send a card to this chat. Set it only for you.'**
+  String get remindersErrorCannotShare;
+
+  /// Shown when a reminder could not be changed for another reason.
+  ///
+  /// In en, this message translates to:
+  /// **'That didn\'t work. Try again.'**
+  String get remindersErrorOther;
+
+  /// Title of the question before the one of the system.
+  ///
+  /// In en, this message translates to:
+  /// **'Let Relay alert you?'**
+  String get remindersAlertsTitle;
+
+  /// The one sentence before the question of the system.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay needs your permission to alert you when it\'s time.'**
+  String get remindersAlertsBody;
+
+  /// Goes on to the question of the system.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get remindersAlertsContinue;
+
+  /// Closes the question without asking the system.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get remindersAlertsNotNow;
+
+  /// Banner while alerts are not allowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay can\'t alert you. The list still works.'**
+  String get remindersAlertsOff;
+
+  /// Button on the banner that asks the system.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on'**
+  String get remindersAlertsTurnOn;
+
+  /// Button on the banner that opens the settings of the phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Open settings'**
+  String get remindersAlertsSettings;
+
+  /// Reminders tile on Chats when something is due.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 is due} other{{count} are due}}'**
+  String remindersTileDue(int count);
+
+  /// Time of the next reminder on the tile, today.
+  ///
+  /// In en, this message translates to:
+  /// **'around {time}'**
+  String remindersTileAround(String time);
+
+  /// Reminders tile on Chats: the next reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'{text} · {when}'**
+  String remindersTileNext(String text, String when);
+
+  /// Reminders tile on Chats when the list could not be read.
+  ///
+  /// In en, this message translates to:
+  /// **'Open to try again'**
+  String get remindersTileError;
+
+  /// Spoken before a reminder card somebody sent.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder from {name}'**
+  String remindersCardFrom(String name);
+
+  /// Spoken before a reminder card the person sent.
+  ///
+  /// In en, this message translates to:
+  /// **'Your reminder'**
+  String get remindersCardYours;
+
+  /// On a reminder card that can be added.
+  ///
+  /// In en, this message translates to:
+  /// **'For both of you.'**
+  String get remindersCardForBoth;
+
+  /// On a reminder card the person sent.
+  ///
+  /// In en, this message translates to:
+  /// **'For both of you. {name} can add it.'**
+  String remindersCardSent(String name);
+
+  /// On a reminder card that was added.
+  ///
+  /// In en, this message translates to:
+  /// **'It\'s on your list.'**
+  String get remindersCardMine;
+
+  /// On a reminder card after No thanks.
+  ///
+  /// In en, this message translates to:
+  /// **'Not added. Nobody is told.'**
+  String get remindersCardRefused;
+
+  /// On a reminder card that was never added and is over.
+  ///
+  /// In en, this message translates to:
+  /// **'This time has passed.'**
+  String get remindersCardPassed;
+
+  /// On a reminder card that is done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get remindersCardDone;
+
+  /// Button on a reminder card.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to my reminders'**
+  String get remindersCardAdd;
+
+  /// Button on a reminder card that hides its buttons.
+  ///
+  /// In en, this message translates to:
+  /// **'No thanks'**
+  String get remindersCardNoThanks;
+
+  /// Title of the question when closing a half-written new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard this reminder?'**
+  String get remindersDiscardTitle;
+
+  /// Body of the question when closing a half-written new reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'What you wrote is lost.'**
+  String get remindersDiscardBody;
+
+  /// Button that closes the new reminder sheet and drops what was written.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard'**
+  String get remindersDiscardConfirm;
+
+  /// Button that closes the question and returns to writing the reminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep writing'**
+  String get remindersDiscardKeep;
 }
 
 class _AppLocalizationsDelegate
