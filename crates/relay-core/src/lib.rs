@@ -7,6 +7,8 @@ extern crate self as relay_core;
 
 /// Account use cases, transport port, and memory-only session management.
 pub mod account;
+/// Shared message cards.
+pub mod cards;
 pub mod chat;
 mod chat_runtime;
 mod error;
