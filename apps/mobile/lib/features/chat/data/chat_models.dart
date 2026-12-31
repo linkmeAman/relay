@@ -1,4 +1,5 @@
 import '../../../core/errors/relay_failure.dart';
+import '../domain/message_card.dart';
 
 /// Who sent the newest item a chat-list row previews (ADR-032 §2).
 enum PreviewKind {
@@ -63,6 +64,7 @@ class ConversationSummary {
     this.lastReadSequence = 0,
     this.draftPreview,
     this.contactState,
+    this.lastMessageCard,
   });
 
   final String id;
@@ -99,6 +101,10 @@ class ConversationSummary {
   /// Contact-stop state confirmed by the server; null when the server predates
   /// contact stops (ADR-063).
   final ContactState? contactState;
+
+  /// The card the newest item stands for (ADR-075); [lastMessagePreview] then
+  /// holds its text.
+  final MessageCard? lastMessageCard;
 }
 
 /// Delivery state of a message, matching the receipt model (UID-019, UID-020).
@@ -116,6 +122,7 @@ class ChatMessage {
     this.sequence,
     this.status = ChatMessageStatus.pending,
     this.parked = false,
+    this.card,
   });
 
   final String id;
@@ -134,6 +141,9 @@ class ChatMessage {
   /// True when the sender deleted the message; everyone sees a placeholder.
   final bool parked;
 
+  /// The card this message is shown as; null for ordinary text (ADR-075).
+  final MessageCard? card;
+
   ChatMessage copyWith({ChatMessageStatus? status, int? sequence}) {
     return ChatMessage(
       id: id,
@@ -145,6 +155,7 @@ class ChatMessage {
       sequence: sequence ?? this.sequence,
       status: status ?? this.status,
       parked: parked,
+      card: card,
     );
   }
 }

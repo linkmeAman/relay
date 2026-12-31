@@ -1,5 +1,6 @@
 import '../../../core/errors/relay_failure.dart';
 import '../data/chat_models.dart';
+import '../domain/message_card.dart';
 
 /// Who sent the newest item a chat row previews (`design/14` §1, ADR-032 §2).
 enum ChatPreviewKind { none, self, peer, parked }
@@ -24,6 +25,7 @@ class ConversationItem {
     this.lastReadSequence = 0,
     this.draftPreview,
     this.contactState,
+    this.lastMessageCard,
   });
 
   factory ConversationItem.fromData(ConversationSummary summary) {
@@ -51,6 +53,7 @@ class ConversationItem {
       lastReadSequence: summary.lastReadSequence,
       draftPreview: summary.draftPreview,
       contactState: summary.contactState,
+      lastMessageCard: summary.lastMessageCard,
     );
   }
 
@@ -78,6 +81,9 @@ class ConversationItem {
   /// Server-confirmed contact-stop state, or null for older servers (ADR-063).
   final ContactState? contactState;
 
+  /// The card the newest item stands for; null for ordinary text (ADR-075).
+  final MessageCard? lastMessageCard;
+
   @override
   bool operator ==(Object other) =>
       other is ConversationItem &&
@@ -93,7 +99,8 @@ class ConversationItem {
       other.unreadCount == unreadCount &&
       other.lastReadSequence == lastReadSequence &&
       other.draftPreview == draftPreview &&
-      other.contactState == contactState;
+      other.contactState == contactState &&
+      other.lastMessageCard == lastMessageCard;
 
   @override
   int get hashCode => Object.hash(
@@ -110,6 +117,7 @@ class ConversationItem {
     lastReadSequence,
     draftPreview,
     contactState,
+    lastMessageCard,
   );
 }
 
@@ -128,6 +136,7 @@ class MessageItem {
     this.text,
     this.parked = false,
     this.sequence,
+    this.card,
   });
 
   factory MessageItem.fromData(ChatMessage message) {
@@ -146,6 +155,7 @@ class MessageItem {
       text: message.text,
       parked: message.parked,
       sequence: message.sequence,
+      card: message.card,
     );
   }
 
@@ -160,6 +170,9 @@ class MessageItem {
   /// The conversation sequence; null while the message is pending.
   final int? sequence;
 
+  /// The card this message is shown as; null for ordinary text (ADR-075).
+  final MessageCard? card;
+
   @override
   bool operator ==(Object other) =>
       other is MessageItem &&
@@ -170,7 +183,8 @@ class MessageItem {
       other.state == state &&
       other.text == text &&
       other.parked == parked &&
-      other.sequence == sequence;
+      other.sequence == sequence &&
+      other.card == card;
 
   @override
   int get hashCode => Object.hash(
@@ -182,6 +196,7 @@ class MessageItem {
     text,
     parked,
     sequence,
+    card,
   );
 }
 

@@ -34,6 +34,7 @@ import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
+import 'package:relay/features/reminders/presentation/screens/reminders_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/features/settings/presentation/screens/delete_account_screen.dart';
 import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
@@ -46,6 +47,7 @@ import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/chat_info_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/reminder_fakes.dart';
 
 const _signedOutRoutes = [
   AppRoutes.welcome,
@@ -68,6 +70,8 @@ const _signedInRoutes = [
   AppRoutes.blockedPeople,
   AppRoutes.deleteAccount,
   AppRoutes.licenses,
+  AppRoutes.reminders,
+  '/reminders?open=r-1',
 ];
 
 String? _redirect(
@@ -99,6 +103,7 @@ class _App {
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
+        ...reminderOverrides(FakeRemindersRepository()),
         if (engine != null) engineServiceProvider.overrideWithValue(engine),
       ],
     );
@@ -555,6 +560,8 @@ void main() {
         AppRoutes.blockedPeople: BlockedPeopleScreen,
         AppRoutes.deleteAccount: DeleteAccountScreen,
         AppRoutes.licenses: LicensesScreen,
+        AppRoutes.reminders: RemindersScreen,
+        '/reminders?open=r-1': RemindersScreen,
       };
       for (final entry in screens.entries) {
         app.router.go(entry.key);

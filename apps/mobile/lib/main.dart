@@ -11,6 +11,7 @@ import 'core/errors/relay_failure.dart';
 import 'core/ui/theme/look_controller.dart';
 import 'core/ui/theme/relay_font_licenses.dart';
 import 'core/ui/theme/relay_look.dart';
+import 'services/reminders/reminder_alarms.dart';
 import 'services/secure_storage/look_store.dart';
 import 'services/mail_app/mail_app_launcher.dart';
 import 'services/secure_storage/secure_key_value_store.dart';
@@ -54,6 +55,7 @@ Future<void> main() async {
       bootstrap: start,
       appUpdater: MethodChannelAppUpdater(),
       mailAppLauncher: MethodChannelMailAppLauncher(),
+      reminderAlarms: reminderAlarmsFor(defaultTargetPlatform),
     ),
   );
 }
@@ -72,6 +74,7 @@ class RelayRoot extends StatelessWidget {
     required this.bootstrap,
     required this.appUpdater,
     required this.mailAppLauncher,
+    this.reminderAlarms = const UnavailableReminderAlarms(),
   });
 
   final RelayLook look;
@@ -79,6 +82,7 @@ class RelayRoot extends StatelessWidget {
   final Future<AppServices> Function() bootstrap;
   final AppUpdater appUpdater;
   final MailAppLauncher mailAppLauncher;
+  final ReminderAlarms reminderAlarms;
 
   @override
   Widget build(BuildContext context) => StartupGate(
@@ -93,6 +97,7 @@ class RelayRoot extends StatelessWidget {
           ...scope.overrides,
           appUpdaterProvider.overrideWithValue(appUpdater),
           mailAppLauncherProvider.overrideWithValue(mailAppLauncher),
+          reminderAlarmsProvider.overrideWithValue(reminderAlarms),
         ],
         child: scope.child,
       );

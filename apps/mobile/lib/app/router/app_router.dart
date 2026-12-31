@@ -24,6 +24,8 @@ import '../../features/chat/presentation/screens/report_sent_screen.dart';
 import '../../features/chat/presentation/widgets/credentials_unsaved_banner.dart';
 import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
+import '../../features/reminders/presentation/reminders_routes.dart';
+import '../../features/reminders/presentation/screens/reminders_screen.dart';
 import '../../features/settings/presentation/screens/licenses_screen.dart';
 import '../../features/settings/presentation/screens/look_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
@@ -65,6 +67,7 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.deleteAccount,
   AppRoutes.licenses,
   AppRoutes.look,
+  AppRoutes.reminders,
 };
 
 /// A chat, one conversation-ID segment, its info page or the page after a
@@ -399,6 +402,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         chatsRoute(),
         youRoute(),
       ],
+      GoRoute(
+        path: AppRoutes.reminders,
+        name: AppRoutes.remindersName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          RemindersScreen(
+            openId: state.uri.queryParameters[RemindersRoutes.openParam],
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+          ),
+        ),
+      ),
       GoRoute(
         path: AppRoutes.conversation,
         name: AppRoutes.conversationName,

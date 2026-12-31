@@ -10,19 +10,27 @@ import '../features/chat/data/bridge_chat_repository.dart';
 import '../features/chat/data/bridge_contacts_repository.dart';
 import '../features/chat/data/chat_repository.dart';
 import '../features/chat/data/contacts_repository.dart';
+import '../features/chat/presentation/chat_extras.dart';
 import '../features/devices/data/bridge_devices_repository.dart';
 import '../features/devices/data/devices_repository.dart';
 import '../features/profile/data/bridge_profile_repository.dart';
 import '../features/profile/data/profile_repository.dart';
+import '../features/reminders/application/reminder_alerts.dart';
+import '../features/reminders/data/bridge_reminders_repository.dart';
+import '../features/reminders/data/reminders_repository.dart';
 import '../features/settings/data/bridge_settings_repository.dart';
 import '../features/settings/data/settings_repository.dart';
 import '../features/taste/application/taste_unsaved.dart';
 import '../features/taste/data/bridge_taste_repository.dart';
 import '../features/taste/data/taste_repository.dart';
 import '../services/engine/engine_service.dart';
+import '../services/reminders/reminder_alarms.dart';
 import '../services/secure_storage/database_key_store.dart';
 import '../services/secure_storage/session_store.dart';
 import 'taste_switch.dart';
+import 'together/phone_reminder_alerts.dart';
+import 'together/reminder_alert_link.dart';
+import 'together/together_extras.dart';
 
 /// The one chat repository of the signed-in account. The contacts share it, so
 /// the engine's chat service is configured in one place (CE-020).
@@ -115,6 +123,26 @@ class AppServices {
         }
         return BridgeTasteRepository(ref.watch(_accountChatsProvider));
       }),
+      remindersRepositoryProvider.overrideWith((ref) {
+        final repository = BridgeRemindersRepository(
+          ref.watch(_accountChatsProvider),
+        );
+        ref.onDispose(() => unawaited(repository.dispose()));
+        return repository;
+      }),
+      reminderAccountProvider.overrideWith(
+        (ref) => ref.watch(sessionReminderAccountProvider),
+      ),
+      reminderAlertsProvider.overrideWith(
+        (ref) => PhoneReminderAlerts(ref.watch(reminderAlarmsProvider)),
+      ),
+      remindersOnProvider.overrideWith(
+        (ref) =>
+            ref.watch(reminderAlarmsProvider) is! UnavailableReminderAlarms,
+      ),
+      chatExtrasProvider.overrideWith(
+        (ref) => ref.watch(remindersOnProvider) ? const TogetherExtras() : null,
+      ),
     ],
     child: child,
   );

@@ -29,6 +29,8 @@ import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
+import '../../domain/message_card.dart';
+import '../chat_extras.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../../../../core/ui/feedback/copy_username.dart';
 import '../widgets/credentials_unsaved_banner.dart';
@@ -138,34 +140,49 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
   }
 }
 
-class _NoChats extends StatelessWidget {
+class _NoChats extends ConsumerWidget {
   const _NoChats({required this.myHandle});
 
   final String? myHandle;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final handle = myHandle;
+    final today = ref.watch(chatExtrasProvider)?.today(context);
+    final empty = RelayEmptyView(
+      illustration: RelayIllustrationKind.emptyChats,
+      title: handle == null
+          ? l10n.chatsEmptyTitle
+          : l10n.chatsEmptyTitleNamed(handle),
+      message: l10n.chatsEmptyBody,
+      action: RelayButton(
+        label: l10n.actionStartChat,
+        icon: Icons.add_comment_rounded,
+        size: RelayButtonSize.large,
+        onPressed: () => context.pushNamed(AppRoutes.newChatName),
+      ),
+    );
     return Center(
       child: SingleChildScrollView(
         child: ConstrainedBox(
           constraints: const BoxConstraints(
             maxWidth: RelayLayout.maxContentWidth,
           ),
-          child: RelayEmptyView(
-            illustration: RelayIllustrationKind.emptyChats,
-            title: handle == null
-                ? l10n.chatsEmptyTitle
-                : l10n.chatsEmptyTitleNamed(handle),
-            message: l10n.chatsEmptyBody,
-            action: RelayButton(
-              label: l10n.actionStartChat,
-              icon: Icons.add_comment_rounded,
-              size: RelayButtonSize.large,
-              onPressed: () => context.pushNamed(AppRoutes.newChatName),
-            ),
-          ),
+          child: today == null
+              ? empty
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: RelaySpacing.lg,
+                      ),
+                      child: today,
+                    ),
+                    empty,
+                  ],
+                ),
         ),
       ),
     );
@@ -327,13 +344,15 @@ class _ChatsErrorState extends ConsumerState<_ChatsError> {
   }
 }
 
-class _ConversationList extends StatelessWidget {
+class _ConversationList extends ConsumerWidget {
   const _ConversationList({required this.length});
 
   final int length;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final today = ref.watch(chatExtrasProvider)?.today(context);
+    final before = today == null ? 0 : 1;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
@@ -348,12 +367,21 @@ class _ConversationList extends StatelessWidget {
                 RelaySize.fab +
                 RelaySpacing.xl,
           ),
-          itemCount: length,
-          itemBuilder: (context, index) => RelayCardSlice(
-            index: index,
-            length: length,
-            child: _ChatRowItem(index: index),
-          ),
+          itemCount: length + before,
+          itemBuilder: (context, row) {
+            if (row < before) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: RelaySpacing.lg),
+                child: today,
+              );
+            }
+            final index = row - before;
+            return RelayCardSlice(
+              index: index,
+              length: length,
+              child: _ChatRowItem(index: index),
+            );
+          },
         ),
       ),
     );
@@ -384,7 +412,11 @@ class _ChatRowItem extends ConsumerWidget {
       yesterdayLabel: l10n.uiYesterday,
     );
     final kind = _kindOf(item);
-    final preview = item.draftPreview ?? item.lastMessagePreview ?? '';
+    final preview =
+        item.draftPreview ??
+        _cardLine(l10n, item.lastMessageCard) ??
+        item.lastMessagePreview ??
+        '';
     final spokenPreview = switch (kind) {
       RelayPreviewKind.self => l10n.uiPreviewSelf(preview),
       RelayPreviewKind.parked => l10n.uiMessageRemoved,
@@ -420,6 +452,14 @@ class _ChatRowItem extends ConsumerWidget {
       onLongPress: item.peerDeleted ? null : () => _showActions(context, item),
     );
   }
+
+  /// A card in a few words; its text has a line for the app only (ADR-075).
+  static String? _cardLine(AppLocalizations l10n, MessageCard? card) =>
+      switch (card) {
+        null => null,
+        SharedReminderCard(:final text) => l10n.chatCardReminder(text),
+        ReminderFinishedCard(:final text) => l10n.chatCardReminderDone(text),
+      };
 
   /// A draft is there only when the engine wants it shown (ADR-061). A failed
   /// send replaces the preview, whoever's message it previews.

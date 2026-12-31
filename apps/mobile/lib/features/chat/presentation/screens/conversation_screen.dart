@@ -20,6 +20,7 @@ import '../../../../core/ui/components/relay_error_view.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_message_bubble.dart';
+import '../../../../core/ui/components/relay_message_card.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
@@ -35,6 +36,7 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
+import '../chat_extras.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/chat_header.dart';
 import '../widgets/composer_area.dart';
@@ -386,6 +388,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       _keepReadingPlace(before?.value, after.value);
       _scheduleMeasure();
     });
+    ref.watch(chatExtrasProvider)?.watchChat(ref, widget.conversationId);
     final router = GoRouter.maybeOf(context);
     // Built here, so that a keyboard that moves lays them out but doesn't build
     // the messages again.
@@ -851,61 +854,122 @@ class _Bubble extends ConsumerWidget {
     final peer = ref.watch(
       chatPeerProvider(conversationId).select((peer) => peer.value),
     );
+    final time = relayClockLabel(
+      item.sentAt,
+      locale: locale,
+      use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    final status = switch (item.state) {
+      MessageState.pending => RelayMessageStatus.pending,
+      MessageState.sent => RelayMessageStatus.sent,
+      MessageState.delivered => RelayMessageStatus.delivered,
+      MessageState.read => RelayMessageStatus.read,
+      MessageState.failed => RelayMessageStatus.failed,
+    };
+    final statusLabel = switch (item.state) {
+      MessageState.pending => l10n.messageStatusPending,
+      MessageState.sent => l10n.messageStatusSent,
+      MessageState.delivered => l10n.messageStatusDelivered,
+      MessageState.read => l10n.messageStatusRead,
+      MessageState.failed => l10n.messageStatusFailed,
+    };
+    final senderLabel = item.senderIsMe
+        ? l10n.messageSenderYou
+        : (peer == null
+              ? null
+              : peerName(l10n, peer.handle, deleted: peer.deleted));
+    final ownFailed = item.senderIsMe && failed;
+    final extras = ref.watch(chatExtrasProvider);
+    final card = item.card;
+    final shownAsCard =
+        extras != null && card != null && !item.parked && extras.shows(card);
+    final canCopy =
+        !item.parked &&
+        item.text != null &&
+        (!shownAsCard ||
+            extras.canCopy(
+              ref,
+              conversationId: conversationId,
+              card: card,
+              senderIsMe: item.senderIsMe,
+            ));
+    final canRemind =
+        extras != null &&
+        extras.canRemind &&
+        item.text != null &&
+        card == null &&
+        !ownFailed;
+    final hasOptions = canCopy || canRemind || ownFailed;
+    void openOptions() => _showOptions(
+      context,
+      ref,
+      canCopy: canCopy,
+      canRemind: canRemind,
+      failed: ownFailed,
+    );
+
+    final onRetry = ownFailed ? openOptions : null;
+    final onLongPress = hasOptions
+        ? () {
+            RelayHaptics.selection();
+            openOptions();
+          }
+        : null;
+
     return RelayEnter(
       key: ValueKey(item.clientMessageId),
       animate:
           item.senderIsMe &&
           item.state == MessageState.pending &&
           !item.sentAt.isBefore(openedAt),
-      child: RelayMessageBubble(
-        text: item.text,
-        time: relayClockLabel(
-          item.sentAt,
-          locale: locale,
-          use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-        ),
-        outgoing: item.senderIsMe,
-        parked: item.parked,
-        position: _relayPosition(position),
-        status: switch (item.state) {
-          MessageState.pending => RelayMessageStatus.pending,
-          MessageState.sent => RelayMessageStatus.sent,
-          MessageState.delivered => RelayMessageStatus.delivered,
-          MessageState.read => RelayMessageStatus.read,
-          MessageState.failed => RelayMessageStatus.failed,
-        },
-        statusLabel: switch (item.state) {
-          MessageState.pending => l10n.messageStatusPending,
-          MessageState.sent => l10n.messageStatusSent,
-          MessageState.delivered => l10n.messageStatusDelivered,
-          MessageState.read => l10n.messageStatusRead,
-          MessageState.failed => l10n.messageStatusFailed,
-        },
-        retryLabel: l10n.messageFailedOptions,
-        removedLabel: l10n.uiMessageRemoved,
-        senderLabel: item.senderIsMe
-            ? l10n.messageSenderYou
-            : (peer == null
-                  ? null
-                  : peerName(l10n, peer.handle, deleted: peer.deleted)),
-        onRetry: failed ? () => _showOptions(context, ref) : null,
-        onLongPress: item.parked
-            ? null
-            : () {
-                RelayHaptics.selection();
-                _showOptions(context, ref);
-              },
-      ),
+      child: shownAsCard
+          ? RelayMessageCard(
+              outgoing: item.senderIsMe,
+              time: time,
+              status: status,
+              statusLabel: statusLabel,
+              failedLabel: l10n.messageFailedOptions,
+              senderLabel: senderLabel,
+              onRetry: onRetry,
+              onLongPress: onLongPress,
+              longPressHint: hasOptions ? l10n.messageOptionsTitle : null,
+              child: extras.card(
+                context,
+                conversationId: conversationId,
+                card: card,
+                senderIsMe: item.senderIsMe,
+              ),
+            )
+          : RelayMessageBubble(
+              text: item.text,
+              time: time,
+              outgoing: item.senderIsMe,
+              parked: item.parked,
+              position: _relayPosition(position),
+              status: status,
+              statusLabel: statusLabel,
+              retryLabel: l10n.messageFailedOptions,
+              removedLabel: l10n.uiMessageRemoved,
+              senderLabel: senderLabel,
+              onRetry: onRetry,
+              onLongPress: onLongPress,
+            ),
     );
   }
 
-  /// Copy for any message with text; Try again and Delete for your own
-  /// failed sends (`design/14` §3.2, UID-020).
-  void _showOptions(BuildContext context, WidgetRef ref) {
+  /// Copy for any message whose text may be copied; Try again and Delete for
+  /// your own failed sends (`design/14` §3.2, UID-020).
+  void _showOptions(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool canCopy,
+    required bool canRemind,
+    required bool failed,
+  }) {
+    if (!canCopy && !canRemind && !failed) return;
     final l10n = AppLocalizations.of(context);
     final text = item.text;
-    final failed = item.senderIsMe && item.state == MessageState.failed;
-    if (item.parked && !failed) return;
+    final extras = ref.read(chatExtrasProvider);
     RelaySheet.show<void>(
       context,
       title: l10n.messageOptionsTitle,
@@ -913,7 +977,7 @@ class _Bubble extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!item.parked && text != null)
+          if (canCopy && text != null)
             RelaySettingsRow(
               title: l10n.actionCopyText,
               icon: Icons.content_copy_rounded,
@@ -922,6 +986,15 @@ class _Bubble extends ConsumerWidget {
                 await Clipboard.setData(ClipboardData(text: text));
                 if (!context.mounted) return;
                 RelaySnackbar.show(context, message: l10n.textCopied);
+              },
+            ),
+          if (canRemind && extras != null && text != null)
+            RelaySettingsRow(
+              title: l10n.chatRemindMe,
+              icon: Icons.notifications_none_rounded,
+              onTap: () {
+                Navigator.of(context).pop();
+                extras.remindMe(context, conversationId, text);
               },
             ),
           if (failed) ...[

@@ -3000,6 +3000,30 @@ abstract class AppLocalizations {
   /// **'Try again'**
   String get lookTryAgain;
 
+  /// Button next to the message box, and the title of its choices.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get chatAdd;
+
+  /// Choice for a message: make a reminder from its text.
+  ///
+  /// In en, this message translates to:
+  /// **'Remind me'**
+  String get chatRemindMe;
+
+  /// Chat list: the newest message is a reminder for both people.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder: {text}'**
+  String chatCardReminder(String text);
+
+  /// Chat list: the newest message says that a shared reminder is done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done: {text}'**
+  String chatCardReminderDone(String text);
+
   /// Title of the reminders page and its tile on Chats.
   ///
   /// In en, this message translates to:

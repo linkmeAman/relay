@@ -1748,6 +1748,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get lookTryAgain => 'Try again';
 
   @override
+  String get chatAdd => 'Add';
+
+  @override
+  String get chatRemindMe => 'Remind me';
+
+  @override
+  String chatCardReminder(String text) {
+    return 'Reminder: $text';
+  }
+
+  @override
+  String chatCardReminderDone(String text) {
+    return 'Done: $text';
+  }
+
+  @override
   String get remindersTitle => 'Reminders';
 
   @override
