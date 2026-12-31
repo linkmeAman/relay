@@ -54,6 +54,11 @@ impl fmt::Debug for Card {
 /// One day before the year 2200, so that no offset shows a later year.
 const LAST_DUE: i64 = 7_258_118_400 - 86_400;
 
+/// Whether a card can show this time and offset.
+pub(crate) fn valid_time(due_at: i64, offset_minutes: i32) -> bool {
+    (0..=LAST_DUE).contains(&due_at) && (-1080..=1080).contains(&offset_minutes)
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() == 10
         && id
@@ -116,10 +121,7 @@ impl Card {
                 due_at,
                 offset_minutes,
             } => {
-                if !valid_id(id)
-                    || !(0..=LAST_DUE).contains(due_at)
-                    || !(-1080..=1080).contains(offset_minutes)
-                {
+                if !valid_id(id) || !valid_time(*due_at, *offset_minutes) {
                     return Err(CoreError::InvalidInput);
                 }
                 let text = clean_text(text)?;
