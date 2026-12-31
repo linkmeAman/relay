@@ -23,7 +23,7 @@ static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 /// The unsent text of one session. A service without it refuses every draft command.
 pub(crate) struct Drafts {
-    pub(super) session: SessionStamp,
+    pub(in crate::chat) session: SessionStamp,
     /// Held while the clean-up is repeated, because a sign-out writes its mark under it.
     pub(super) opening: Arc<Mutex<()>>,
     pub(super) state: Arc<Mutex<State>>,

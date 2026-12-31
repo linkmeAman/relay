@@ -1079,6 +1079,10 @@ mod tests {
         assert!(dto.sender_is_self);
         assert_eq!(dto.body, "a\u{fffd}");
         assert!(!dto.parked);
+        let saved = ChatMessageV2::from_row(row.clone(), ID.parse().unwrap(), None, true);
+        assert!(saved.saved);
+        assert_eq!(saved.body, "a\u{fffd}");
+        assert!(!format!("{saved:?}").contains("a\u{fffd}"));
         assert!(!ChatMessage::from_row(row.clone(), OTHER.parse().unwrap(), None).sender_is_self);
         let dto = ChatMessage::from_row(
             ConfirmedMessage {
@@ -1244,4 +1248,276 @@ mod tests {
         .into();
         assert_eq!(dto.created_at, "2025-12-01T10:00:04.000Z");
     }
+}
+
+/// A confirmed message with its saved marker.
+pub struct ChatMessageV2 {
+    /// Server message UUID.
+    pub id: String,
+    /// Client-generated idempotency key.
+    pub client_message_id: String,
+    /// Per-conversation sequence number.
+    pub sequence: u64,
+    /// Whether the signed-in user sent this message.
+    pub sender_is_self: bool,
+    /// Confirmed outgoing status, absent for incoming messages.
+    pub status: Option<String>,
+    /// Message text, empty when parked.
+    pub body: String,
+    /// Server acceptance time.
+    pub created_at: String,
+    /// Whether the message is parked.
+    pub parked: bool,
+    /// The card represented by the text, if any.
+    pub card: Option<MessageCard>,
+    /// Whether this message is saved on this phone.
+    pub saved: bool,
+}
+
+impl std::fmt::Debug for ChatMessageV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatMessageV2")
+            .field("id", &self.id)
+            .field("sequence", &self.sequence)
+            .field("sender_is_self", &self.sender_is_self)
+            .field("parked", &self.parked)
+            .field("saved", &self.saved)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChatMessageV2 {
+    #[frb(ignore)]
+    fn from_row(
+        row: ConfirmedMessage,
+        own: UserId,
+        cursors: Option<ReceiptCursors>,
+        saved: bool,
+    ) -> Self {
+        let message = ChatMessage::from_row(row, own, cursors);
+        Self {
+            id: message.id,
+            client_message_id: message.client_message_id,
+            sequence: message.sequence,
+            sender_is_self: message.sender_is_self,
+            status: message.status,
+            body: message.body,
+            created_at: message.created_at,
+            parked: message.parked,
+            card: message.card,
+            saved,
+        }
+    }
+}
+
+/// Reads a history page with saved markers.
+pub async fn chat_messages_v2(
+    conversation_id: String,
+    before: Option<u64>,
+    limit: u32,
+) -> Result<Vec<ChatMessageV2>, BridgeError> {
+    guard_async(with_chat(|chat, own| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let (rows, cursors) = chat
+            .messages_with_receipts(id, before.map(SequenceNumber), limit)
+            .await?;
+        let saved = chat.saved_message_ids().await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let is_saved = saved.contains(&row.id);
+                ChatMessageV2::from_row(row, own, cursors, is_saved)
+            })
+            .collect())
+    }))
+    .await
+}
+
+/// Result of saving a message on this phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMessageOutcome {
+    /// The message is saved, including when it was already saved.
+    Saved,
+    /// There are already 500 saved entries.
+    Full,
+    /// The message is unknown or cannot currently be shown.
+    NotAvailable,
+}
+
+/// Result of loading the history containing a saved message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadSavedMessageOutcome {
+    /// The message is available locally.
+    Loaded,
+    /// The message is parked or was not found.
+    Gone,
+}
+
+/// Loads older history up to a saved message.
+pub async fn load_saved_message(
+    conversation_id: String,
+    message_id: String,
+) -> Result<LoadSavedMessageOutcome, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let message = message_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        use relay_core::chat::saved::LoadSavedMessageResult;
+        Ok(
+            match chat.load_saved_message(conversation, message).await? {
+                LoadSavedMessageResult::Loaded => LoadSavedMessageOutcome::Loaded,
+                LoadSavedMessageResult::Gone => LoadSavedMessageOutcome::Gone,
+            },
+        )
+    }))
+    .await
+}
+
+/// A readable saved message, with text omitted from `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedMessageItem {
+    /// Message UUID.
+    pub message_id: String,
+    /// Conversation UUID.
+    pub conversation_id: String,
+    /// The chat-list name, if known.
+    pub peer_name: Option<String>,
+    /// Whether the signed-in user sent it.
+    pub sender_is_me: bool,
+    /// Up to 500 characters of message text.
+    pub text: String,
+    /// Time sent.
+    pub sent_at: String,
+    /// Time first saved.
+    pub saved_at: String,
+}
+
+impl std::fmt::Debug for SavedMessageItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedMessageItem")
+            .field("message_id", &self.message_id)
+            .field("conversation_id", &self.conversation_id)
+            .field("sender_is_me", &self.sender_is_me)
+            .field("sent_at", &self.sent_at)
+            .field("saved_at", &self.saved_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A saved entry whose message is missing or parked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnavailableSavedMessage {
+    /// Message UUID.
+    pub message_id: String,
+    /// Conversation UUID.
+    pub conversation_id: String,
+    /// Time first saved.
+    pub saved_at: String,
+}
+
+/// Saved messages and entries that cannot currently be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedMessages {
+    /// Readable messages matching the search.
+    pub items: Vec<SavedMessageItem>,
+    /// Entries whose messages are unavailable.
+    pub unavailable: Vec<UnavailableSavedMessage>,
+}
+
+/// Saves a readable, confirmed message locally.
+pub async fn save_message(
+    conversation_id: String,
+    message_id: String,
+) -> Result<SaveMessageOutcome, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let message = message_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        use relay_core::chat::saved::SaveMessageResult;
+        Ok(match chat.save_message(conversation, message).await? {
+            SaveMessageResult::Saved => SaveMessageOutcome::Saved,
+            SaveMessageResult::Full => SaveMessageOutcome::Full,
+            SaveMessageResult::NotAvailable => SaveMessageOutcome::NotAvailable,
+        })
+    }))
+    .await
+}
+
+/// Removes a saved entry, even when it is unavailable.
+pub async fn unsave_message(message_id: String) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let message = message_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.unsave_message(message).await?)
+    }))
+    .await
+}
+
+/// Reads the saved page and its unavailable entries.
+pub async fn saved_messages(
+    conversation_id: Option<String>,
+    query: Option<String>,
+) -> Result<SavedMessages, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation = conversation_id
+            .map(|id| id.parse().map_err(|_| CoreError::InvalidInput))
+            .transpose()?;
+        let rows = chat.saved_messages(conversation, query).await?;
+        let mut result = SavedMessages {
+            items: Vec::new(),
+            unavailable: Vec::new(),
+        };
+        for row in rows.items.into_iter().chain(rows.unavailable) {
+            let message_id = row.message_id.to_string();
+            let conversation_id = row.conversation_id.to_string();
+            if let Some(content) = row.available {
+                result.items.push(SavedMessageItem {
+                    message_id,
+                    conversation_id,
+                    peer_name: content.peer_name,
+                    sender_is_me: content.sender_is_me,
+                    text: content.text,
+                    sent_at: content.sent_at,
+                    saved_at: row.saved_at,
+                });
+            } else {
+                result.unavailable.push(UnavailableSavedMessage {
+                    message_id,
+                    conversation_id,
+                    saved_at: row.saved_at,
+                });
+            }
+        }
+        Ok(result)
+    }))
+    .await
+}
+
+/// Reads local history back to a particular readable message; absent when it is unavailable.
+pub async fn messages_back_to(
+    conversation_id: String,
+    message_id: String,
+) -> Result<Option<Vec<ChatMessageV2>>, BridgeError> {
+    guard_async(with_chat(|chat, own| async move {
+        let conversation = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let message = message_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        let (rows, cursors) = chat
+            .messages_back_to_with_receipts(conversation, message)
+            .await?;
+        let saved = chat.saved_message_ids().await?;
+        Ok(rows.map(|rows| {
+            rows.into_iter()
+                .map(|row| {
+                    let is_saved = saved.contains(&row.id);
+                    ChatMessageV2::from_row(row, own, cursors, is_saved)
+                })
+                .collect()
+        }))
+    }))
+    .await
 }

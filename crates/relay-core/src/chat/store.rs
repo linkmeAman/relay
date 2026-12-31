@@ -65,6 +65,11 @@ pub struct StoreHandle {
     pub(crate) taste_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) taste_send: Arc<tokio::sync::Mutex<()>>,
     pub(crate) taste_epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) saved_loads: Arc<
+        Mutex<
+            std::collections::HashMap<relay_domain::ConversationId, Weak<tokio::sync::Mutex<()>>>,
+        >,
+    >,
     #[cfg(test)]
     pub(crate) hooks: StoreHooks,
 }
@@ -117,6 +122,7 @@ impl StoreHandle {
             taste_gate: Arc::new(tokio::sync::Mutex::new(())),
             taste_send: Arc::new(tokio::sync::Mutex::new(())),
             taste_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            saved_loads: Arc::new(Mutex::new(std::collections::HashMap::new())),
             #[cfg(test)]
             hooks: StoreHooks::default(),
         }

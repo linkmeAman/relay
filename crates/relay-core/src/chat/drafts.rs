@@ -98,6 +98,37 @@ pub enum DraftSendOutcome {
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+    pub(super) async fn session_store<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut relay_storage::Store, SessionId) -> Result<T, StorageError>
+        + Send
+        + 'static,
+    ) -> Result<T, CoreError> {
+        let drafts = self.drafts.as_ref().ok_or(CoreError::NotSignedIn)?;
+        let session = drafts.session;
+        let mut state = drafts.state.clone().lock_owned().await;
+        let exclusive = if state.begun {
+            None
+        } else {
+            Some(drafts.opening.clone().lock_owned().await)
+        };
+        let account = self.account.clone();
+        self.store
+            .run(move |store| {
+                let _exclusive = exclusive;
+                if !account.may_begin(session) {
+                    return Ok(None);
+                }
+                let id = session.identity.session_id;
+                if !state.begun {
+                    store.begin_session(id)?;
+                    state.begun = true;
+                }
+                operation(store, id).map(Some)
+            })
+            .await?
+            .ok_or(CoreError::NotSignedIn)
+    }
     /// Makes the caller the only owner of this chat's unsent text and hands it the text.
     /// It waits for the commands before it, so their result is in the answer, and refuses
     /// those that come later with an older ticket.

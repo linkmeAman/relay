@@ -1560,3 +1560,72 @@ fn a_service_without_a_session_refuses_drafts() {
         assert_eq!(saved.await, refused_save(DraftRefused::SessionEnded));
     });
 }
+
+#[test]
+fn saved_messages_follow_the_session_and_announce_changes() {
+    limited(async {
+        use crate::chat::saved::SaveMessageResult;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, service) = app(dir.path()).await;
+        let message = ConfirmedMessage {
+            id: "00000000-0000-0000-0000-000000000101".parse().unwrap(),
+            conversation_id: conversation(),
+            sender_id: stored("").user_id,
+            client_message_id: "00000000-0000-0000-0000-000000000102".parse().unwrap(),
+            sequence_number: SequenceNumber(1),
+            body: b"private text".to_vec(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            parked: false,
+        };
+        let copy = message.clone();
+        service
+            .store
+            .run(move |store| store.upsert_confirmed(&copy, stored("").user_id))
+            .await
+            .unwrap();
+        let mut changes = service.subscribe_changes();
+        assert_eq!(
+            service
+                .save_message(conversation(), message.id)
+                .await
+                .unwrap(),
+            SaveMessageResult::Saved
+        );
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            ChatChange::MessagesChanged(conversation())
+        );
+        assert!(changes.try_recv().is_err());
+        let rows = service
+            .saved_messages(Some(conversation()), Some("PRIVATE".into()))
+            .await
+            .unwrap();
+        assert_eq!(rows.items.len(), 1);
+        assert!(rows.unavailable.is_empty());
+        assert!(!format!("{rows:?}").contains("private text"));
+        assert!(
+            service
+                .saved_message_ids()
+                .await
+                .unwrap()
+                .contains(&message.id)
+        );
+        assert_eq!(
+            service
+                .messages_back_to(conversation(), message.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+        service.unsave_message(message.id).await.unwrap();
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            ChatChange::MessagesChanged(conversation())
+        );
+        assert!(changes.try_recv().is_err());
+        assert!(service.saved_message_ids().await.unwrap().is_empty());
+        drop(app);
+    });
+}

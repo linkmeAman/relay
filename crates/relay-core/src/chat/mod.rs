@@ -9,6 +9,8 @@ pub(crate) mod local_drafts;
 pub mod network;
 /// Chat ports the use cases depend on.
 pub mod ports;
+/// Session-local saved messages.
+pub mod saved;
 mod snapshot;
 /// Local SQLite access used by the use cases.
 pub mod store;
@@ -406,11 +408,19 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                     created_at: message.created_at,
                     parked: message.parked,
                 };
+                let session = self.shown_drafts();
+                let changes = self.changes.clone();
                 self.store
-                    .run(move |s| s.upsert_confirmed(&row, own))
+                    .run(move |s| {
+                        if s.upsert_confirmed_saved(&row, own, session())? {
+                            let _ = changes.send(ChatChange::MessagesChanged(id));
+                        }
+                        Ok(())
+                    })
                     .await?;
             }
-            local = self.store.run(move |s| s.page(id, before, limit)).await?;
+            let updated = self.store.run(move |s| s.page(id, before, limit)).await?;
+            local = updated;
         }
         Ok(local)
     }
