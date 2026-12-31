@@ -94,6 +94,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatMessage dco_decode_chat_message(dynamic raw);
 
+@protected ChatMessageV2 dco_decode_chat_message_v_2(dynamic raw);
+
 @protected ChatOpenOutcome dco_decode_chat_open_outcome(dynamic raw);
 
 @protected ChatReportReason dco_decode_chat_report_reason(dynamic raw);
@@ -138,6 +140,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected List<ChatMessage> dco_decode_list_chat_message(dynamic raw);
 
+@protected List<ChatMessageV2> dco_decode_list_chat_message_v_2(dynamic raw);
+
 @protected List<ChatSummary> dco_decode_list_chat_summary(dynamic raw);
 
 @protected List<Device> dco_decode_list_device(dynamic raw);
@@ -150,9 +154,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected List<ReminderEntry> dco_decode_list_reminder_entry(dynamic raw);
 
+@protected List<SavedMessageItem> dco_decode_list_saved_message_item(dynamic raw);
+
 @protected List<TasteAnswerRow> dco_decode_list_taste_answer_row(dynamic raw);
 
 @protected List<TasteCardRow> dco_decode_list_taste_card_row(dynamic raw);
+
+@protected List<UnavailableSavedMessage> dco_decode_list_unavailable_saved_message(dynamic raw);
+
+@protected LoadSavedMessageOutcome dco_decode_load_saved_message_outcome(dynamic raw);
 
 @protected Me dco_decode_me(dynamic raw);
 
@@ -188,6 +198,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected UpdateOffer? dco_decode_opt_box_autoadd_update_offer(dynamic raw);
 
+@protected List<ChatMessageV2>? dco_decode_opt_list_chat_message_v_2(dynamic raw);
+
 @protected PendingMessage dco_decode_pending_message(dynamic raw);
 
 @protected ReminderAddResult dco_decode_reminder_add_result(dynamic raw);
@@ -195,6 +207,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected ReminderEntry dco_decode_reminder_entry(dynamic raw);
 
 @protected ReminderResult dco_decode_reminder_result(dynamic raw);
+
+@protected SaveMessageOutcome dco_decode_save_message_outcome(dynamic raw);
+
+@protected SavedMessageItem dco_decode_saved_message_item(dynamic raw);
+
+@protected SavedMessages dco_decode_saved_messages(dynamic raw);
 
 @protected SessionEvent dco_decode_session_event(dynamic raw);
 
@@ -225,6 +243,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected BigInt dco_decode_u_64(dynamic raw);
 
 @protected int dco_decode_u_8(dynamic raw);
+
+@protected UnavailableSavedMessage dco_decode_unavailable_saved_message(dynamic raw);
 
 @protected void dco_decode_unit(dynamic raw);
 
@@ -300,6 +320,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer);
 
+@protected ChatMessageV2 sse_decode_chat_message_v_2(SseDeserializer deserializer);
+
 @protected ChatOpenOutcome sse_decode_chat_open_outcome(SseDeserializer deserializer);
 
 @protected ChatReportReason sse_decode_chat_report_reason(SseDeserializer deserializer);
@@ -344,6 +366,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected List<ChatMessage> sse_decode_list_chat_message(SseDeserializer deserializer);
 
+@protected List<ChatMessageV2> sse_decode_list_chat_message_v_2(SseDeserializer deserializer);
+
 @protected List<ChatSummary> sse_decode_list_chat_summary(SseDeserializer deserializer);
 
 @protected List<Device> sse_decode_list_device(SseDeserializer deserializer);
@@ -356,9 +380,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected List<ReminderEntry> sse_decode_list_reminder_entry(SseDeserializer deserializer);
 
+@protected List<SavedMessageItem> sse_decode_list_saved_message_item(SseDeserializer deserializer);
+
 @protected List<TasteAnswerRow> sse_decode_list_taste_answer_row(SseDeserializer deserializer);
 
 @protected List<TasteCardRow> sse_decode_list_taste_card_row(SseDeserializer deserializer);
+
+@protected List<UnavailableSavedMessage> sse_decode_list_unavailable_saved_message(SseDeserializer deserializer);
+
+@protected LoadSavedMessageOutcome sse_decode_load_saved_message_outcome(SseDeserializer deserializer);
 
 @protected Me sse_decode_me(SseDeserializer deserializer);
 
@@ -394,6 +424,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected UpdateOffer? sse_decode_opt_box_autoadd_update_offer(SseDeserializer deserializer);
 
+@protected List<ChatMessageV2>? sse_decode_opt_list_chat_message_v_2(SseDeserializer deserializer);
+
 @protected PendingMessage sse_decode_pending_message(SseDeserializer deserializer);
 
 @protected ReminderAddResult sse_decode_reminder_add_result(SseDeserializer deserializer);
@@ -401,6 +433,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected ReminderEntry sse_decode_reminder_entry(SseDeserializer deserializer);
 
 @protected ReminderResult sse_decode_reminder_result(SseDeserializer deserializer);
+
+@protected SaveMessageOutcome sse_decode_save_message_outcome(SseDeserializer deserializer);
+
+@protected SavedMessageItem sse_decode_saved_message_item(SseDeserializer deserializer);
+
+@protected SavedMessages sse_decode_saved_messages(SseDeserializer deserializer);
 
 @protected SessionEvent sse_decode_session_event(SseDeserializer deserializer);
 
@@ -431,6 +469,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected BigInt sse_decode_u_64(SseDeserializer deserializer);
 
 @protected int sse_decode_u_8(SseDeserializer deserializer);
+
+@protected UnavailableSavedMessage sse_decode_unavailable_saved_message(SseDeserializer deserializer);
 
 @protected void sse_decode_unit(SseDeserializer deserializer);
 
@@ -506,6 +546,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
 
+@protected void sse_encode_chat_message_v_2(ChatMessageV2 self, SseSerializer serializer);
+
 @protected void sse_encode_chat_open_outcome(ChatOpenOutcome self, SseSerializer serializer);
 
 @protected void sse_encode_chat_report_reason(ChatReportReason self, SseSerializer serializer);
@@ -550,6 +592,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_list_chat_message(List<ChatMessage> self, SseSerializer serializer);
 
+@protected void sse_encode_list_chat_message_v_2(List<ChatMessageV2> self, SseSerializer serializer);
+
 @protected void sse_encode_list_chat_summary(List<ChatSummary> self, SseSerializer serializer);
 
 @protected void sse_encode_list_device(List<Device> self, SseSerializer serializer);
@@ -562,9 +606,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_list_reminder_entry(List<ReminderEntry> self, SseSerializer serializer);
 
+@protected void sse_encode_list_saved_message_item(List<SavedMessageItem> self, SseSerializer serializer);
+
 @protected void sse_encode_list_taste_answer_row(List<TasteAnswerRow> self, SseSerializer serializer);
 
 @protected void sse_encode_list_taste_card_row(List<TasteCardRow> self, SseSerializer serializer);
+
+@protected void sse_encode_list_unavailable_saved_message(List<UnavailableSavedMessage> self, SseSerializer serializer);
+
+@protected void sse_encode_load_saved_message_outcome(LoadSavedMessageOutcome self, SseSerializer serializer);
 
 @protected void sse_encode_me(Me self, SseSerializer serializer);
 
@@ -600,6 +650,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_opt_box_autoadd_update_offer(UpdateOffer? self, SseSerializer serializer);
 
+@protected void sse_encode_opt_list_chat_message_v_2(List<ChatMessageV2>? self, SseSerializer serializer);
+
 @protected void sse_encode_pending_message(PendingMessage self, SseSerializer serializer);
 
 @protected void sse_encode_reminder_add_result(ReminderAddResult self, SseSerializer serializer);
@@ -607,6 +659,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_reminder_entry(ReminderEntry self, SseSerializer serializer);
 
 @protected void sse_encode_reminder_result(ReminderResult self, SseSerializer serializer);
+
+@protected void sse_encode_save_message_outcome(SaveMessageOutcome self, SseSerializer serializer);
+
+@protected void sse_encode_saved_message_item(SavedMessageItem self, SseSerializer serializer);
+
+@protected void sse_encode_saved_messages(SavedMessages self, SseSerializer serializer);
 
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
 
@@ -637,6 +695,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
 @protected void sse_encode_u_8(int self, SseSerializer serializer);
+
+@protected void sse_encode_unavailable_saved_message(UnavailableSavedMessage self, SseSerializer serializer);
 
 @protected void sse_encode_unit(void self, SseSerializer serializer);
 

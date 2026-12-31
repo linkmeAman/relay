@@ -9,9 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'together.dart';
 
 
-            // These functions are ignored because they are not marked as `pub`: `from_row`, `next_change`, `signed_in_chat`, `with_chat`
+            // These functions are ignored because they are not marked as `pub`: `from_row`, `from_row`, `next_change`, `signed_in_chat`, `with_chat`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SignedInChat`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 
             /// Subscribe to bounded chat invalidations until shutdown or listener disposal.
@@ -75,6 +75,24 @@ Future<void>  chatRetry({required String conversationId , required String client
 /// Delete a failed send. Queued sends and confirmed messages are refused with
 /// `invalid_input` and stay unchanged; local only (ADR-032 §3, UID-020).
 Future<void>  chatDiscard({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatDiscard(conversationId: conversationId, clientMessageId: clientMessageId);
+
+/// Reads a history page with saved markers.
+Future<List<ChatMessageV2>>  chatMessagesV2({required String conversationId , BigInt? before , required int limit }) => RustLib.instance.api.crateApiChatChatMessagesV2(conversationId: conversationId, before: before, limit: limit);
+
+/// Loads older history up to a saved message.
+Future<LoadSavedMessageOutcome>  loadSavedMessage({required String conversationId , required String messageId }) => RustLib.instance.api.crateApiChatLoadSavedMessage(conversationId: conversationId, messageId: messageId);
+
+/// Saves a readable, confirmed message locally.
+Future<SaveMessageOutcome>  saveMessage({required String conversationId , required String messageId }) => RustLib.instance.api.crateApiChatSaveMessage(conversationId: conversationId, messageId: messageId);
+
+/// Removes a saved entry, even when it is unavailable.
+Future<void>  unsaveMessage({required String messageId }) => RustLib.instance.api.crateApiChatUnsaveMessage(messageId: messageId);
+
+/// Reads the saved page and its unavailable entries.
+Future<SavedMessages>  savedMessages({String? conversationId , String? query }) => RustLib.instance.api.crateApiChatSavedMessages(conversationId: conversationId, query: query);
+
+/// Reads local history back to a particular readable message; absent when it is unavailable.
+Future<List<ChatMessageV2>?>  messagesBackTo({required String conversationId , required String messageId }) => RustLib.instance.api.crateApiChatMessagesBackTo(conversationId: conversationId, messageId: messageId);
 
             /// One page of blocked people.
 class BlockedPeoplePage  {
@@ -287,6 +305,49 @@ final MessageCard? card;
 
             }
 
+/// A confirmed message with its saved marker.
+class ChatMessageV2  {
+                /// Server message UUID.
+final String id;
+/// Client-generated idempotency key.
+final String clientMessageId;
+/// Per-conversation sequence number.
+final BigInt sequence;
+/// Whether the signed-in user sent this message.
+final bool senderIsSelf;
+/// Confirmed outgoing status, absent for incoming messages.
+final String? status;
+/// Message text, empty when parked.
+final String body;
+/// Server acceptance time.
+final String createdAt;
+/// Whether the message is parked.
+final bool parked;
+/// The card represented by the text, if any.
+final MessageCard? card;
+/// Whether this message is saved on this phone.
+final bool saved;
+
+                const ChatMessageV2({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,this.status ,required this.body ,required this.createdAt ,required this.parked ,this.card ,required this.saved ,});
+
+
+
+
+
+        @override
+        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^status.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode^card.hashCode^saved.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatMessageV2 &&
+                runtimeType == other.runtimeType
+                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& status == other.status&& body == other.body&& createdAt == other.createdAt&& parked == other.parked&& card == other.card&& saved == other.saved;
+
+            }
+
 /// Result of opening or recovering the local encrypted chat store (CE-025).
 class ChatOpenOutcome  {
                 /// Whether opening had to rebuild the local store from a damaged database.
@@ -467,6 +528,16 @@ final BigInt? retryInMs;
 
             }
 
+/// Result of loading the history containing a saved message.
+enum LoadSavedMessageOutcome {
+                    /// The message is available locally.
+loaded,
+/// The message is parked or was not found.
+gone,
+                    ;
+                    
+                }
+
 /// Durable outbound row; status is exactly `pending` or `failed`.
 class PendingMessage  {
                 /// Client-generated idempotency key chosen when the send was queued.
@@ -501,6 +572,111 @@ final MessageCard? card;
             other is PendingMessage &&
                 runtimeType == other.runtimeType
                 && clientMessageId == other.clientMessageId&& conversationId == other.conversationId&& body == other.body&& createdAt == other.createdAt&& status == other.status&& lastError == other.lastError&& card == other.card;
+
+            }
+
+/// Result of saving a message on this phone.
+enum SaveMessageOutcome {
+                    /// The message is saved, including when it was already saved.
+saved,
+/// There are already 500 saved entries.
+full,
+/// The message is unknown or cannot currently be shown.
+notAvailable,
+                    ;
+                    
+                }
+
+/// A readable saved message, with text omitted from `Debug`.
+class SavedMessageItem  {
+                /// Message UUID.
+final String messageId;
+/// Conversation UUID.
+final String conversationId;
+/// The chat-list name, if known.
+final String? peerName;
+/// Whether the signed-in user sent it.
+final bool senderIsMe;
+/// Up to 500 characters of message text.
+final String text;
+/// Time sent.
+final String sentAt;
+/// Time first saved.
+final String savedAt;
+
+                const SavedMessageItem({required this.messageId ,required this.conversationId ,this.peerName ,required this.senderIsMe ,required this.text ,required this.sentAt ,required this.savedAt ,});
+
+
+
+
+
+        @override
+        int get hashCode => messageId.hashCode^conversationId.hashCode^peerName.hashCode^senderIsMe.hashCode^text.hashCode^sentAt.hashCode^savedAt.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is SavedMessageItem &&
+                runtimeType == other.runtimeType
+                && messageId == other.messageId&& conversationId == other.conversationId&& peerName == other.peerName&& senderIsMe == other.senderIsMe&& text == other.text&& sentAt == other.sentAt&& savedAt == other.savedAt;
+
+            }
+
+/// Saved messages and entries that cannot currently be shown.
+class SavedMessages  {
+                /// Readable messages matching the search.
+final List<SavedMessageItem> items;
+/// Entries whose messages are unavailable.
+final List<UnavailableSavedMessage> unavailable;
+
+                const SavedMessages({required this.items ,required this.unavailable ,});
+
+
+
+
+
+        @override
+        int get hashCode => items.hashCode^unavailable.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is SavedMessages &&
+                runtimeType == other.runtimeType
+                && items == other.items&& unavailable == other.unavailable;
+
+            }
+
+/// A saved entry whose message is missing or parked.
+class UnavailableSavedMessage  {
+                /// Message UUID.
+final String messageId;
+/// Conversation UUID.
+final String conversationId;
+/// Time first saved.
+final String savedAt;
+
+                const UnavailableSavedMessage({required this.messageId ,required this.conversationId ,required this.savedAt ,});
+
+
+
+
+
+        @override
+        int get hashCode => messageId.hashCode^conversationId.hashCode^savedAt.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is UnavailableSavedMessage &&
+                runtimeType == other.runtimeType
+                && messageId == other.messageId&& conversationId == other.conversationId&& savedAt == other.savedAt;
 
             }
             
