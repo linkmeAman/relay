@@ -2046,4 +2046,335 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remindersDiscardKeep => 'Keep writing';
+
+  @override
+  String get campfireTitle => 'Campfire';
+
+  @override
+  String get campfireLoading => 'Loading the puzzle…';
+
+  @override
+  String get campfireLoadFailed => 'This puzzle didn\'t open';
+
+  @override
+  String get campfireToday => 'Today\'s puzzle';
+
+  @override
+  String get campfirePractice => 'Practice';
+
+  @override
+  String campfireInfo(String puzzle, String camps) {
+    return '$puzzle · $camps';
+  }
+
+  @override
+  String campfireCamps(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count camps',
+      one: '1 camp',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String campfireTimeSpoken(int minutes, int seconds) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: '$minutes minutes ',
+      one: '1 minute ',
+      zero: '',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      seconds,
+      locale: localeName,
+      other: '$seconds seconds',
+      one: '1 second',
+    );
+    return '$_temp0$_temp1';
+  }
+
+  @override
+  String campfireTimer(String time) {
+    return 'Time: $time';
+  }
+
+  @override
+  String get campfireRule =>
+      'One fire in each row, column and camp. Fires never touch.';
+
+  @override
+  String get campfireWrongRow => 'Two fires are in the same row.';
+
+  @override
+  String get campfireWrongColumn => 'Two fires are in the same column.';
+
+  @override
+  String get campfireWrongCamp => 'Two fires are in the same camp.';
+
+  @override
+  String get campfireWrongTouch => 'Two fires touch.';
+
+  @override
+  String campfireHintPlaced(int row, int column) {
+    return 'Hint: a fire goes in row $row, column $column.';
+  }
+
+  @override
+  String campfireHintRemoved(int row, int column) {
+    return 'Hint: the fire in row $row, column $column was wrong.';
+  }
+
+  @override
+  String get campfireSaveFailed => 'Your last change isn\'t saved.';
+
+  @override
+  String get campfireHintFailed => 'No hint this time.';
+
+  @override
+  String campfireBoard(int count) {
+    return 'Board with $count rows and $count columns';
+  }
+
+  @override
+  String campfireCell(int row, int column, int camp) {
+    return 'Row $row, column $column, camp $camp';
+  }
+
+  @override
+  String get campfireCellEmpty => 'Empty';
+
+  @override
+  String get campfireCellMark => 'Cross';
+
+  @override
+  String get campfireCellFire => 'Fire';
+
+  @override
+  String get campfireCellWrong => 'Fire, breaks a rule';
+
+  @override
+  String get campfireCellTap => 'change it';
+
+  @override
+  String get campfireCellHold => 'set a fire';
+
+  @override
+  String get campfireUndo => 'Undo';
+
+  @override
+  String get campfireHint => 'Hint';
+
+  @override
+  String get campfireClear => 'Clear';
+
+  @override
+  String get campfireClearTitle => 'Clear the board?';
+
+  @override
+  String get campfireClearBody =>
+      'Undo brings it back while the puzzle is open.';
+
+  @override
+  String get campfireHelp => 'How to play';
+
+  @override
+  String get campfireHelpGoal =>
+      'Put one fire in each row, each column and each camp. A camp is an area with a thick edge.';
+
+  @override
+  String get campfireHelpTouch => 'Fires never touch, not even at a corner.';
+
+  @override
+  String get campfireHelpTap =>
+      'Tap a square for a cross, where no fire can be. Tap again for a fire. Hold it to set a fire at once.';
+
+  @override
+  String get campfireHelpHint =>
+      'Stuck? A hint sets the next fire or takes a wrong one away.';
+
+  @override
+  String get campfireHelpExample =>
+      'Example: a board with four camps and one fire in each row, column and camp.';
+
+  @override
+  String get campfireHelpDone => 'Got it';
+
+  @override
+  String get campfireSolved => 'Solved!';
+
+  @override
+  String campfireHints(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count hints',
+      one: '1 hint',
+      zero: 'no hints',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String campfireWeek(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count days this week',
+      one: '1 day this week',
+      zero: 'No daily puzzle this week yet',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String campfireWeekSpoken(String week, String days) {
+    return '$week: $days';
+  }
+
+  @override
+  String get campfireShare => 'Share in a chat';
+
+  @override
+  String get campfireAnother => 'Play another one';
+
+  @override
+  String get campfirePracticeTitle => 'Practice puzzle';
+
+  @override
+  String get campfireSmall => 'Small';
+
+  @override
+  String get campfireMedium => 'Medium';
+
+  @override
+  String get campfireLarge => 'Large';
+
+  @override
+  String get campfireChatsLoading => 'Loading your chats…';
+
+  @override
+  String get campfireChatsEmpty => 'You have no chats yet.';
+
+  @override
+  String campfireShared(String name) {
+    return 'Sent to $name';
+  }
+
+  @override
+  String get campfireTileReady => 'Today\'s puzzle is ready';
+
+  @override
+  String campfireTileGoing(String time) {
+    return 'Keep going, $time';
+  }
+
+  @override
+  String campfireTileSolved(String time) {
+    return 'Solved in $time';
+  }
+
+  @override
+  String campfireCardTitle(String puzzle) {
+    return 'Campfire · $puzzle';
+  }
+
+  @override
+  String campfireCardMine(String time) {
+    return 'You solved it in $time';
+  }
+
+  @override
+  String campfireCardTheirs(String name) {
+    return '$name solved it. Solve it too to compare.';
+  }
+
+  @override
+  String get campfireCardBoth => 'You both solved it';
+
+  @override
+  String get campfireCardYou => 'You';
+
+  @override
+  String campfireCardResult(String time, String hints) {
+    return '$time · $hints';
+  }
+
+  @override
+  String get campfireCardPlay => 'Play';
+
+  @override
+  String get campfireNightClearTitle => 'Clear night';
+
+  @override
+  String get campfireNightClearBody => 'Nothing extra tonight.';
+
+  @override
+  String get campfireNightRainTitle => 'Rainy night';
+
+  @override
+  String get campfireNightRainBody => 'No fire burns on a wet square.';
+
+  @override
+  String get campfireNightWindTitle => 'Windy night';
+
+  @override
+  String get campfireNightWindFalling =>
+      'No two fires on one line of the wind. It blows from top left to bottom right.';
+
+  @override
+  String get campfireNightWindRising =>
+      'No two fires on one line of the wind. It blows from top right to bottom left.';
+
+  @override
+  String get campfireNightSmokeTitle => 'Smoky night';
+
+  @override
+  String get campfireNightSmokeBody =>
+      'One fire next to each smoking square (corners count), none on it.';
+
+  @override
+  String get campfireNightWrongWet => 'A fire is on a wet square.';
+
+  @override
+  String get campfireNightWrongWind => 'Two fires are on one line of the wind.';
+
+  @override
+  String get campfireNightWrongSmokeSquare => 'A fire is on a smoking square.';
+
+  @override
+  String get campfireNightWrongSmoke =>
+      'More than one fire is next to a smoking square.';
+
+  @override
+  String get campfireNightWrongSmokeMissing =>
+      'A smoking square has no fire next to it.';
+
+  @override
+  String campfireNightCellWet(String cell) {
+    return '$cell, wet';
+  }
+
+  @override
+  String campfireNightCellSmoking(String cell) {
+    return '$cell, smoking';
+  }
+
+  @override
+  String get campfireNightHelpTitle => 'Every day is another night';
+
+  @override
+  String get campfireNightHelpClear => 'Nothing extra.';
+
+  @override
+  String get campfireNightHelpWind => 'No two fires on one line of the wind.';
+
+  @override
+  String get campfireNightHelpSmoke =>
+      'Exactly one fire next to each smoking square (corners count), none on it.';
+
+  @override
+  String get campfireNightTomorrow => 'Tomorrow is another night.';
 }

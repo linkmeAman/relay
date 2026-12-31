@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/campfire/application/campfire_providers.dart';
+import 'package:relay/features/campfire/application/campfire_share.dart';
 import 'package:relay/features/campfire/data/campfire_repository.dart';
 import 'package:relay/features/campfire/domain/campfire_game.dart';
 import 'package:relay/features/campfire/domain/campfire_puzzle.dart';
@@ -300,13 +301,39 @@ class FakeCampfireRepository implements CampfireRepository {
   }
 }
 
+class FakeCampfireChatPicker implements CampfireChatPicker {
+  List<CampfireChat> list = [
+    (id: 'c-1', name: '@sam'),
+    (id: 'c-2', name: '@river'),
+  ];
+  Object? listFailure;
+  Object? sendFailure;
+  Completer<void>? sendGate;
+  final List<(String, String)> shared = [];
+
+  @override
+  Future<List<CampfireChat>> chats() async {
+    if (listFailure case final failure?) throw failure;
+    return list;
+  }
+
+  @override
+  Future<void> share(String chatId, String puzzleId) async {
+    if (sendFailure case final failure?) throw failure;
+    shared.add((chatId, puzzleId));
+    if (sendGate case final gate?) await gate.future;
+  }
+}
+
 /// What the Campfire pages need. [elapsed] drives the timer.
 List<Override> campfireOverrides(
   FakeCampfireRepository repository, {
+  CampfireChatPicker? picker,
   DateTime Function()? clock,
   Duration Function()? elapsed,
 }) => [
   campfireRepositoryProvider.overrideWithValue(repository),
+  campfireChatPickerProvider.overrideWithValue(picker),
   campfireClockProvider.overrideWithValue(clock ?? () => campfireDay),
   if (elapsed != null) campfireElapsedProvider.overrideWithValue(elapsed),
 ];

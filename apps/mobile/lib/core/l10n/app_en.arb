@@ -2689,5 +2689,457 @@
   "remindersDiscardKeep": "Keep writing",
   "@remindersDiscardKeep": {
     "description": "Button that closes the question and returns to writing the reminder."
+  },
+  "campfireTitle": "Campfire",
+  "@campfireTitle": {
+    "description": "Name of the small daily puzzle; title of its page, tile and card."
+  },
+  "campfireLoading": "Loading the puzzle…",
+  "@campfireLoading": {
+    "description": "Shown while a puzzle is opened."
+  },
+  "campfireLoadFailed": "This puzzle didn't open",
+  "@campfireLoadFailed": {
+    "description": "Title of the error page of a puzzle."
+  },
+  "campfireToday": "Today's puzzle",
+  "@campfireToday": {
+    "description": "The puzzle of today, without a word about how far it is."
+  },
+  "campfirePractice": "Practice",
+  "@campfirePractice": {
+    "description": "Marks a puzzle that is not a daily one."
+  },
+  "campfireInfo": "{puzzle} · {camps}",
+  "@campfireInfo": {
+    "description": "Line above the board: which puzzle, and how many camps it has.",
+    "placeholders": {
+      "puzzle": {
+        "type": "String"
+      },
+      "camps": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCamps": "{count, plural, =1{1 camp} other{{count} camps}}",
+  "@campfireCamps": {
+    "description": "How many camps a board has.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireTimeSpoken": "{minutes, plural, =0{} =1{1 minute } other{{minutes} minutes }}{seconds, plural, =1{1 second} other{{seconds} seconds}}",
+  "@campfireTimeSpoken": {
+    "description": "A time for screen readers, such as 1 minute 24 seconds.",
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      },
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireTimer": "Time: {time}",
+  "@campfireTimer": {
+    "description": "Screen reader label of the running timer.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireRule": "One fire in each row, column and camp. Fires never touch.",
+  "@campfireRule": {
+    "description": "The rules in one line under the board."
+  },
+  "campfireWrongRow": "Two fires are in the same row.",
+  "@campfireWrongRow": {
+    "description": "Shown when fires break this rule."
+  },
+  "campfireWrongColumn": "Two fires are in the same column.",
+  "@campfireWrongColumn": {
+    "description": "Shown when fires break this rule."
+  },
+  "campfireWrongCamp": "Two fires are in the same camp.",
+  "@campfireWrongCamp": {
+    "description": "Shown when fires break this rule."
+  },
+  "campfireWrongTouch": "Two fires touch.",
+  "@campfireWrongTouch": {
+    "description": "Shown when fires stand on neighbouring squares, also at a corner."
+  },
+  "campfireHintPlaced": "Hint: a fire goes in row {row}, column {column}.",
+  "@campfireHintPlaced": {
+    "description": "What a hint did.",
+    "placeholders": {
+      "row": {
+        "type": "int"
+      },
+      "column": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireHintRemoved": "Hint: the fire in row {row}, column {column} was wrong.",
+  "@campfireHintRemoved": {
+    "description": "What a hint did: it took the fire away.",
+    "placeholders": {
+      "row": {
+        "type": "int"
+      },
+      "column": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireSaveFailed": "Your last change isn't saved.",
+  "@campfireSaveFailed": {
+    "description": "Shown when the phone could not keep the board."
+  },
+  "campfireHintFailed": "No hint this time.",
+  "@campfireHintFailed": {
+    "description": "Shown when a hint could not be given because of an error."
+  },
+  "campfireBoard": "Board with {count} rows and {count} columns",
+  "@campfireBoard": {
+    "description": "Screen reader name of the board.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireCell": "Row {row}, column {column}, camp {camp}",
+  "@campfireCell": {
+    "description": "Screen reader label of a square.",
+    "placeholders": {
+      "row": {
+        "type": "int"
+      },
+      "column": {
+        "type": "int"
+      },
+      "camp": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireCellEmpty": "Empty",
+  "@campfireCellEmpty": {
+    "description": "A square with nothing on it."
+  },
+  "campfireCellMark": "Cross",
+  "@campfireCellMark": {
+    "description": "A square marked with a cross."
+  },
+  "campfireCellFire": "Fire",
+  "@campfireCellFire": {
+    "description": "A square with a fire."
+  },
+  "campfireCellWrong": "Fire, breaks a rule",
+  "@campfireCellWrong": {
+    "description": "A square with a fire that breaks a rule."
+  },
+  "campfireCellTap": "change it",
+  "@campfireCellTap": {
+    "description": "Follows Double tap to… in a screen reader."
+  },
+  "campfireCellHold": "set a fire",
+  "@campfireCellHold": {
+    "description": "Follows Double tap and hold to… in a screen reader."
+  },
+  "campfireUndo": "Undo",
+  "@campfireUndo": {
+    "description": "Takes the last change back."
+  },
+  "campfireHint": "Hint",
+  "@campfireHint": {
+    "description": "Asks for help with the puzzle."
+  },
+  "campfireClear": "Clear",
+  "@campfireClear": {
+    "description": "Empties the board."
+  },
+  "campfireClearTitle": "Clear the board?",
+  "@campfireClearTitle": {
+    "description": "Question before a board with several filled squares is emptied."
+  },
+  "campfireClearBody": "Undo brings it back while the puzzle is open.",
+  "@campfireClearBody": {
+    "description": "Explains what Clear does."
+  },
+  "campfireHelp": "How to play",
+  "@campfireHelp": {
+    "description": "Title of the rules, and the button that opens them."
+  },
+  "campfireHelpGoal": "Put one fire in each row, each column and each camp. A camp is an area with a thick edge.",
+  "@campfireHelpGoal": {
+    "description": "First rule."
+  },
+  "campfireHelpTouch": "Fires never touch, not even at a corner.",
+  "@campfireHelpTouch": {
+    "description": "Second rule."
+  },
+  "campfireHelpTap": "Tap a square for a cross, where no fire can be. Tap again for a fire. Hold it to set a fire at once.",
+  "@campfireHelpTap": {
+    "description": "How to use the board."
+  },
+  "campfireHelpHint": "Stuck? A hint sets the next fire or takes a wrong one away.",
+  "@campfireHelpHint": {
+    "description": "What a hint does."
+  },
+  "campfireHelpExample": "Example: a board with four camps and one fire in each row, column and camp.",
+  "@campfireHelpExample": {
+    "description": "Screen reader label of the picture in the rules."
+  },
+  "campfireHelpDone": "Got it",
+  "@campfireHelpDone": {
+    "description": "Closes the rules."
+  },
+  "campfireSolved": "Solved!",
+  "@campfireSolved": {
+    "description": "Title when a puzzle is solved."
+  },
+  "campfireHints": "{count, plural, =0{no hints} =1{1 hint} other{{count} hints}}",
+  "@campfireHints": {
+    "description": "How many hints were used.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireWeek": "{count, plural, =0{No daily puzzle this week yet} =1{1 day this week} other{{count} days this week}}",
+  "@campfireWeek": {
+    "description": "On how many days of this week the daily puzzle was solved.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "campfireWeekSpoken": "{week}: {days}",
+  "@campfireWeekSpoken": {
+    "description": "Screen reader sentence for the seven dots: the number of days, then their names.",
+    "placeholders": {
+      "week": {
+        "type": "String"
+      },
+      "days": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireShare": "Share in a chat",
+  "@campfireShare": {
+    "description": "Sends the solved puzzle to a chat."
+  },
+  "campfireAnother": "Play another one",
+  "@campfireAnother": {
+    "description": "Opens the choice of practice puzzles."
+  },
+  "campfirePracticeTitle": "Practice puzzle",
+  "@campfirePracticeTitle": {
+    "description": "Title of the choice of practice puzzles."
+  },
+  "campfireSmall": "Small",
+  "@campfireSmall": {
+    "description": "Practice puzzle with 6 camps."
+  },
+  "campfireMedium": "Medium",
+  "@campfireMedium": {
+    "description": "Practice puzzle with 7 camps."
+  },
+  "campfireLarge": "Large",
+  "@campfireLarge": {
+    "description": "Practice puzzle with 8 camps."
+  },
+  "campfireChatsLoading": "Loading your chats…",
+  "@campfireChatsLoading": {
+    "description": "Shown in the choice of a chat to share in."
+  },
+  "campfireChatsEmpty": "You have no chats yet.",
+  "@campfireChatsEmpty": {
+    "description": "Shown when there is no chat to share in."
+  },
+  "campfireShared": "Sent to {name}",
+  "@campfireShared": {
+    "description": "Shown after a solved puzzle was sent to a chat.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireTileReady": "Today's puzzle is ready",
+  "@campfireTileReady": {
+    "description": "Tile on Chats: not started."
+  },
+  "campfireTileGoing": "Keep going, {time}",
+  "@campfireTileGoing": {
+    "description": "Tile on Chats: started, with the time so far.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireTileSolved": "Solved in {time}",
+  "@campfireTileSolved": {
+    "description": "Tile on Chats: solved, with the time.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCardTitle": "Campfire · {puzzle}",
+  "@campfireCardTitle": {
+    "description": "Title of a card in a chat: a date, or Practice.",
+    "placeholders": {
+      "puzzle": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCardMine": "You solved it in {time}",
+  "@campfireCardMine": {
+    "description": "Your own card in a chat.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCardTheirs": "{name} solved it. Solve it too to compare.",
+  "@campfireCardTheirs": {
+    "description": "Card of somebody else while you have not solved it. Never says the time.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCardBoth": "You both solved it",
+  "@campfireCardBoth": {
+    "description": "Card of somebody else after you solved it, above both times."
+  },
+  "campfireCardYou": "You",
+  "@campfireCardYou": {
+    "description": "Your line in the comparison of times."
+  },
+  "campfireCardResult": "{time} · {hints}",
+  "@campfireCardResult": {
+    "description": "A time and the number of hints.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      },
+      "hints": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireCardPlay": "Play",
+  "@campfireCardPlay": {
+    "description": "Opens the puzzle of a card."
+  },
+  "campfireNightClearTitle": "Clear night",
+  "@campfireNightClearTitle": {
+    "description": "Name of a night with no extra rule."
+  },
+  "campfireNightClearBody": "Nothing extra tonight.",
+  "@campfireNightClearBody": {
+    "description": "Rule sentence in the strip for a clear night."
+  },
+  "campfireNightRainTitle": "Rainy night",
+  "@campfireNightRainTitle": {
+    "description": "Name of a night with wet squares."
+  },
+  "campfireNightRainBody": "No fire burns on a wet square.",
+  "@campfireNightRainBody": {
+    "description": "Rule sentence for a rainy night."
+  },
+  "campfireNightWindTitle": "Windy night",
+  "@campfireNightWindTitle": {
+    "description": "Name of a night with diagonal wind."
+  },
+  "campfireNightWindFalling": "No two fires on one line of the wind. It blows from top left to bottom right.",
+  "@campfireNightWindFalling": {
+    "description": "Rule sentence in the strip when wind blows from top left to bottom right."
+  },
+  "campfireNightWindRising": "No two fires on one line of the wind. It blows from top right to bottom left.",
+  "@campfireNightWindRising": {
+    "description": "Rule sentence in the strip when wind blows from top right to bottom left."
+  },
+  "campfireNightSmokeTitle": "Smoky night",
+  "@campfireNightSmokeTitle": {
+    "description": "Name of a night with smoking squares."
+  },
+  "campfireNightSmokeBody": "One fire next to each smoking square (corners count), none on it.",
+  "@campfireNightSmokeBody": {
+    "description": "Rule sentence in the strip for a smoky night."
+  },
+  "campfireNightWrongWet": "A fire is on a wet square.",
+  "@campfireNightWrongWet": {
+    "description": "Shown when a fire stands on a wet square."
+  },
+  "campfireNightWrongWind": "Two fires are on one line of the wind.",
+  "@campfireNightWrongWind": {
+    "description": "Shown when two fires share a line of the wind."
+  },
+  "campfireNightWrongSmokeSquare": "A fire is on a smoking square.",
+  "@campfireNightWrongSmokeSquare": {
+    "description": "Shown when a fire stands on a smoking square."
+  },
+  "campfireNightWrongSmoke": "More than one fire is next to a smoking square.",
+  "@campfireNightWrongSmoke": {
+    "description": "Shown when too many fires sit next to a smoking square."
+  },
+  "campfireNightWrongSmokeMissing": "A smoking square has no fire next to it.",
+  "@campfireNightWrongSmokeMissing": {
+    "description": "Shown once every row has a fire and a smoking square still has no fire next to it."
+  },
+  "campfireNightCellWet": "{cell}, wet",
+  "@campfireNightCellWet": {
+    "description": "Adds wet to a square's screen reader label.",
+    "placeholders": {
+      "cell": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireNightCellSmoking": "{cell}, smoking",
+  "@campfireNightCellSmoking": {
+    "description": "Adds smoking to a square's screen reader label.",
+    "placeholders": {
+      "cell": {
+        "type": "String"
+      }
+    }
+  },
+  "campfireNightHelpTitle": "Every day is another night",
+  "@campfireNightHelpTitle": {
+    "description": "Heading of the nights section in How to play."
+  },
+  "campfireNightHelpClear": "Nothing extra.",
+  "@campfireNightHelpClear": {
+    "description": "Short rule for clear night in How to play."
+  },
+  "campfireNightHelpWind": "No two fires on one line of the wind.",
+  "@campfireNightHelpWind": {
+    "description": "Short rule for windy night in How to play."
+  },
+  "campfireNightHelpSmoke": "Exactly one fire next to each smoking square (corners count), none on it.",
+  "@campfireNightHelpSmoke": {
+    "description": "Short rule for smoky night in How to play."
+  },
+  "campfireNightTomorrow": "Tomorrow is another night.",
+  "@campfireNightTomorrow": {
+    "description": "Line under the week dots after solving today's puzzle."
   }
 }
