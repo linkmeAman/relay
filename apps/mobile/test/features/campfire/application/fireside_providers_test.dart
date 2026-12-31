@@ -120,6 +120,28 @@ void main() {
     },
   );
 
+  test('a result is read out once per question and account', () {
+    var account = ('https://chat.example', 'u-1');
+    final container = ProviderContainer.test(
+      overrides: [firesideAccountProvider.overrideWith((ref) => account)],
+    );
+    bool claim(String chat, String day) {
+      final provider = firesideSpokenProvider((conversationId: chat, day: day));
+      container.listen(provider, (_, _) {});
+      return container.read(provider.notifier).claim();
+    }
+
+    expect(claim('c-1', firesideTodayId), isTrue);
+    expect(claim('c-1', firesideTodayId), isFalse);
+    expect(claim('c-2', firesideTodayId), isTrue);
+    expect(claim('c-1', '2026-12-30'), isTrue);
+
+    account = ('https://chat.example', 'u-2');
+    container.invalidate(firesideAccountProvider);
+    expect(claim('c-1', firesideTodayId), isTrue);
+    expect(claim('c-1', firesideTodayId), isFalse);
+  });
+
   test('firesideTodayProvider rolls over at midnight', () {
     fakeAsync((async) {
       var now = DateTime(2026, 12, 31, 23, 59, 30);

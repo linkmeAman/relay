@@ -110,6 +110,28 @@ final firesideAnswersProvider = Provider.autoDispose
       );
     });
 
+/// Whether the result of a question was already read out, by the card or by
+/// the sheet over it. Both watch it, so it lasts while one of them is there.
+final firesideSpokenProvider = NotifierProvider.autoDispose
+    .family<FiresideSpoken, void, FiresideKey>((key) => FiresideSpoken());
+
+class FiresideSpoken extends Notifier<void> {
+  bool _spoken = false;
+
+  @override
+  void build() {
+    ref.watch(firesideAccountProvider);
+    _spoken = false;
+  }
+
+  /// True for the first caller only. It changes no state, so a widget can ask
+  /// while it builds.
+  bool claim() {
+    if (_spoken) return false;
+    return _spoken = true;
+  }
+}
+
 /// Reloads the answers stream of [key] for the current account.
 void retryFiresideAnswers(WidgetRef ref, FiresideKey key) {
   final account = ref.read(firesideAccountProvider);

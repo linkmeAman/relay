@@ -148,6 +148,22 @@ final _shared = SharedReminderCard(
   dueAt: DateTime(2026, 12, 31, 18),
 );
 
+/// The live regions of the page: what a screen reader speaks by itself.
+Map<int, String> _liveRegions(WidgetTester tester) {
+  final found = <int, String>{};
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(find.byType(MaterialApp)));
+  return found;
+}
+
 void main() {
   late AppLocalizations l10n;
   setUpAll(
@@ -696,25 +712,255 @@ void main() {
     },
   );
 
+  group('the result of the fireside question is read out once', () {
+    Future<_Together> chatWithCard(WidgetTester tester) async {
+      final app = _Together()
+        ..show(const PickCard(day: firesideTodayId, choice: PickChoice.second));
+      app.fireside.setAnswers(
+        'c-1',
+        firesideTodayId,
+        theirs: FiresidePick.second,
+      );
+      await app.pump(tester);
+      expect(find.byType(FiresideCard), findsOneWidget);
+      return app;
+    }
+
+    Future<void> openSheet(WidgetTester tester) async {
+      await openMenu(tester);
+      await tester.tap(find.text(l10n.firesideTitle).last);
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideSheet), findsOneWidget);
+    }
+
+    Future<void> closeSheet(WidgetTester tester) async {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideSheet), findsNothing);
+      expect(find.byType(FiresideComparison), findsOneWidget);
+    }
+
+    void answerElsewhere(_Together app) => app.fireside.setAnswers(
+      'c-1',
+      firesideTodayId,
+      mine: FiresidePick.first,
+      theirs: FiresidePick.second,
+    );
+
+    testWidgets('by the sheet, then not by the card', (tester) async {
+      final handle = tester.ensureSemantics();
+      final app = await chatWithCard(tester);
+      await openSheet(tester);
+      expect(_liveRegions(tester), isEmpty);
+      answerElsewhere(app);
+      await tester.pumpAndSettle();
+      expect(_liveRegions(tester), hasLength(1));
+
+      await closeSheet(tester);
+      expect(_liveRegions(tester), isEmpty);
+      handle.dispose();
+    });
+
+    for (final inSheet in [true, false]) {
+      testWidgets('by the ${inSheet ? 'sheet' : 'card'} when the sheet knew '
+          'only my answer at first', (tester) async {
+        final handle = tester.ensureSemantics();
+        final app = await chatWithCard(tester);
+        app.fireside.setAnswers('c-1', firesideTodayId);
+        await tester.pumpAndSettle();
+        await openSheet(tester);
+        app.fireside.setAnswers(
+          'c-1',
+          firesideTodayId,
+          mine: FiresidePick.first,
+        );
+        await tester.pumpAndSettle();
+        expect(_liveRegions(tester).values, ['You chose mountains.']);
+
+        if (inSheet) {
+          answerElsewhere(app);
+          await tester.pumpAndSettle();
+          expect(_liveRegions(tester).values.single, contains('Sea'));
+        }
+        await closeSheet(tester);
+        expect(_liveRegions(tester), hasLength(inSheet ? 0 : 1));
+        handle.dispose();
+      });
+    }
+
+    testWidgets('by the card, then not by the sheet', (tester) async {
+      final handle = tester.ensureSemantics();
+      final app = await chatWithCard(tester);
+      answerElsewhere(app);
+      await tester.pumpAndSettle();
+      expect(_liveRegions(tester), hasLength(1));
+
+      await openSheet(tester);
+      expect(_liveRegions(tester), isEmpty);
+      await closeSheet(tester);
+      expect(_liveRegions(tester), isEmpty);
+      handle.dispose();
+    });
+
+    testWidgets('by the card after an answer in the sheet', (tester) async {
+      final handle = tester.ensureSemantics();
+      final app = await chatWithCard(tester);
+      await openSheet(tester);
+      final gate = app.fireside.answerGate = Completer<void>();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FiresideSheet),
+          matching: find.text('Mountains'),
+        ),
+      );
+      await tester.pump();
+      // The chat hears of the answer before the sheet does.
+      answerElsewhere(app);
+      await tester.pump();
+      await tester.pump();
+      expect(_liveRegions(tester), isEmpty);
+      app.fireside.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+        theirs: FiresidePick.second,
+      );
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideSheet), findsNothing);
+      expect(_liveRegions(tester), hasLength(1));
+      handle.dispose();
+    });
+  });
+
+  group('with a screen reader an answer in the sheet is read out once', () {
+    Future<_Together> answer(
+      WidgetTester tester, {
+      required List<ChatMessage> messages,
+      FiresidePick? theirs,
+      void Function(_Together app)? beforeTap,
+    }) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final app = _Together();
+      app.chat.setMessages('c-1', messages);
+      app.fireside.setAnswers('c-1', firesideTodayId, theirs: theirs);
+      await app.pump(tester);
+      await openMenu(tester);
+      await tester.tap(find.text(l10n.firesideTitle).last);
+      await tester.pumpAndSettle();
+      beforeTap?.call(app);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FiresideSheet),
+          matching: find.text('Mountains'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideSheet), findsNothing);
+      return app;
+    }
+
+    ChatMessage theirCard({required int sequence}) => message(
+      id: 'm-theirs',
+      mine: false,
+      sequence: sequence,
+      card: const PickCard(day: firesideTodayId, choice: PickChoice.second),
+    );
+
+    /// Nothing is left, or added, after the snackbar has gone.
+    Future<void> expectSilence(WidgetTester tester) async {
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(_liveRegions(tester), isEmpty);
+    }
+
+    testWidgets('when I answer first', (tester) async {
+      final handle = tester.ensureSemantics();
+      final app = await answer(tester, messages: []);
+      expect(_liveRegions(tester).values, ['You chose mountains.']);
+      app.show(
+        const PickCard(day: firesideTodayId, choice: PickChoice.first),
+        mine: true,
+      );
+      await tester.pumpAndSettle();
+      expect(_liveRegions(tester), hasLength(1));
+      await expectSilence(tester);
+      handle.dispose();
+    });
+
+    testWidgets('and their answer that is read later by the card', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      final gate = Completer<void>();
+      final app = await answer(
+        tester,
+        messages: [],
+        beforeTap: (app) {
+          // Their card is in the chat, but the answers are still being read.
+          app.fireside.answersGate = gate;
+          app.fireside.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+            theirs: FiresidePick.second,
+          );
+          app.chat.setMessages('c-1', [theirCard(sequence: 1)]);
+        },
+      );
+      expect(_liveRegions(tester).values, ['You chose mountains.']);
+      expect(find.byType(FiresideComparison), findsNothing);
+
+      app.fireside.answersGate = null;
+      gate.complete();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideComparison), findsOneWidget);
+      final spoken = _liveRegions(tester);
+      expect(spoken, hasLength(1));
+      expect(spoken.values.single, contains('Sea'));
+      handle.dispose();
+    });
+
+    testWidgets('when their card is far up in the list', (tester) async {
+      final handle = tester.ensureSemantics();
+      await answer(
+        tester,
+        theirs: FiresidePick.second,
+        messages: [
+          for (var i = 0; i < 30; i++)
+            message(id: 'm-$i', sequence: i + 2, text: 'filler message $i'),
+          theirCard(sequence: 1),
+        ],
+      );
+      expect(find.byType(FiresideCard), findsNothing);
+      expect(_liveRegions(tester).values, ['You chose mountains. @alice: Sea']);
+      await expectSilence(tester);
+
+      await tester.drag(find.byType(ListView), const Offset(0, 3000));
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideComparison), findsOneWidget);
+      expect(_liveRegions(tester), isEmpty);
+      handle.dispose();
+    });
+
+    testWidgets('when their card is in sight', (tester) async {
+      final handle = tester.ensureSemantics();
+      await answer(
+        tester,
+        theirs: FiresidePick.first,
+        messages: [theirCard(sequence: 1)],
+      );
+      expect(find.byType(FiresideComparison), findsOneWidget);
+      expect(_liveRegions(tester).values, ['You both chose mountains!']);
+      await expectSilence(tester);
+      handle.dispose();
+    });
+  });
+
   testWidgets(
     'fireside result is announced once on answer and not on open or scroll',
     (tester) async {
       final handle = tester.ensureSemantics();
-      Map<int, String> liveRegions() {
-        final found = <int, String>{};
-        void visit(SemanticsNode node) {
-          final data = node.getSemanticsData();
-          if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
-          node.visitChildren((child) {
-            visit(child);
-            return true;
-          });
-        }
-
-        visit(tester.getSemantics(find.byType(MaterialApp)));
-        return found;
-      }
-
       final app = _Together();
       app.fireside.setAnswers(
         'c-1',
@@ -733,18 +979,18 @@ void main() {
         ),
       ]);
       await app.pump(tester);
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
 
       // Scroll up to the old answered card and back down: no live region.
       final list = find.byType(ListView);
       await tester.drag(list, const Offset(0, 3000));
       await tester.pumpAndSettle();
       expect(find.byType(FiresideCard), findsOneWidget);
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
 
       await tester.drag(list, const Offset(0, -3000));
       await tester.pumpAndSettle();
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
       handle.dispose();
     },
   );

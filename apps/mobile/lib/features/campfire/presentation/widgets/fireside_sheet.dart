@@ -8,6 +8,7 @@ import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
+import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/fireside_providers.dart';
 import '../../domain/fireside_models.dart';
@@ -82,6 +83,7 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
       switch (result) {
         case FiresideAnswerResult.sent:
           if (ModalRoute.of(context)?.isCurrent ?? false) {
+            _speakOnChat(l10n, day, choice);
             Navigator.of(context).pop();
           }
         case FiresideAnswerResult.cannotShare:
@@ -104,25 +106,59 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
     }
   }
 
+  /// Leaves the result to a snackbar on the chat, because this sheet closes
+  /// now and maybe no card shows it there. Only for a screen reader. Android
+  /// has no announcements (`MediaQuery.supportsAnnounce` is false there), and a
+  /// snackbar is a live region.
+  void _speakOnChat(AppLocalizations l10n, String day, FiresidePick mine) {
+    if (!MediaQuery.accessibleNavigationOf(context)) return;
+    final question = ref.read(firesideQuestionProvider(day));
+    if (question == null) return;
+    final key = (conversationId: widget.conversationId, day: day);
+    final theirs = ref.read(firesideAnswersProvider(key)).value?.theirs;
+    // "You chose …" alone claims nothing: the comparison is still to come.
+    if (theirs != null &&
+        !ref.read(firesideSpokenProvider(key).notifier).claim()) {
+      return;
+    }
+    final peer = widget.peerName ?? l10n.firesideThem;
+    RelaySnackbar.show(
+      context,
+      message: theirs == mine
+          ? l10n.firesideBothChose(question.word(mine))
+          : [
+              l10n.firesideMine(question.word(mine)),
+              if (theirs != null)
+                '$peer: ${firesideCapitalize(question.word(theirs))}',
+            ].join(' '),
+    );
+  }
+
   void _updateSpoken(
+    FiresideKey key,
     AsyncValue<FiresideAnswers> answersAsync, {
     required bool allowButtons,
     required bool inSight,
   }) {
     final answers = answersAsync.value;
-    if (answers == null || (!answersAsync.isLoading && answersAsync.hasError)) {
+    // After a failed refresh the last known answers still stand here.
+    if (answers == null) {
       _sawUnanswered = false;
       _spoken = false;
     } else if (answers.mine == null) {
       _spoken = false;
       if (allowButtons) _sawUnanswered = true;
-    } else {
-      if (_sawUnanswered && inSight) {
-        _spoken = true;
-      } else if (!inSight) {
-        _spoken = false;
-      }
+    } else if (!inSight) {
+      // [_sawUnanswered] stays, so that the result is spoken on return.
+      _spoken = false;
+    } else if (_sawUnanswered) {
+      _spoken =
+          answers.theirs == null ||
+          ref.read(firesideSpokenProvider(key).notifier).claim();
       _sawUnanswered = false;
+    } else if (_spoken && answers.theirs != null) {
+      // "You chose …" has turned into the comparison, which is read out too.
+      ref.read(firesideSpokenProvider(key).notifier).claim();
     }
   }
 
@@ -153,7 +189,14 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
     final inSight =
         TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
-    _updateSpoken(answersAsync, allowButtons: allowButtons, inSight: inSight);
+    ref.watch(firesideSpokenProvider(key));
+    _updateSpoken(
+      key,
+      answersAsync,
+      allowButtons: allowButtons,
+      // Sending closes the sheet: see [_speakOnChat].
+      inSight: inSight && sending == null,
+    );
 
     final answers = answersAsync.value;
     if (_errorDay != day || answers?.mine != null) _error = null;

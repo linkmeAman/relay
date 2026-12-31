@@ -124,6 +124,32 @@ bool _spansMultipleLines(List<TextBox> boxes) {
   return maxTop >= minBottom - 1;
 }
 
+/// The live regions of the page: what a screen reader speaks by itself.
+Map<int, String> _liveRegions(WidgetTester tester) {
+  final found = <int, String>{};
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(find.byType(MaterialApp)));
+  return found;
+}
+
+/// Lays a dialog over [below]: the page under it stays visible.
+Future<NavigatorState> _cover(WidgetTester tester, Finder below) async {
+  final context = tester.element(below);
+  unawaited(
+    showDialog<void>(context: context, builder: (_) => const Text('top')),
+  );
+  await tester.pumpAndSettle();
+  return Navigator.of(context, rootNavigator: true);
+}
+
 void main() {
   setUpAll(loadGoldenFonts);
 
@@ -193,21 +219,6 @@ void main() {
     'own card with both answers shows You chose and no FiresideComparison',
     (tester) async {
       final handle = tester.ensureSemantics();
-      Map<int, String> liveRegions() {
-        final found = <int, String>{};
-        void visit(SemanticsNode node) {
-          final data = node.getSemanticsData();
-          if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
-          node.visitChildren((child) {
-            visit(child);
-            return true;
-          });
-        }
-
-        visit(tester.getSemantics(find.byType(MaterialApp)));
-        return found;
-      }
-
       final repo = FakeFiresideRepository()
         ..setAnswers('c-1', firesideTodayId, mine: FiresidePick.first);
       await _pump(
@@ -218,7 +229,7 @@ void main() {
       );
       expect(find.text('You chose mountains.'), findsOneWidget);
       expect(find.byType(FiresideComparison), findsNothing);
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
 
       // Peer answers later: own card stays "You chose …" without comparison.
       repo.setAnswers(
@@ -231,7 +242,7 @@ void main() {
       expect(find.text('You chose mountains.'), findsOneWidget);
       expect(find.byType(FiresideComparison), findsNothing);
       expect(find.text('@mika'), findsNothing);
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
 
       // Also when both chose the same option.
       repo.setAnswers(
@@ -250,7 +261,7 @@ void main() {
       expect(find.text('You chose tea.'), findsOneWidget);
       expect(find.byType(FiresideComparison), findsNothing);
       expect(find.textContaining('both chose'), findsNothing);
-      expect(liveRegions(), isEmpty);
+      expect(_liveRegions(tester), isEmpty);
       handle.dispose();
     },
   );
@@ -457,21 +468,6 @@ void main() {
     tester,
   ) async {
     final handle = tester.ensureSemantics();
-    Map<int, String> liveRegions() {
-      final found = <int, String>{};
-      void visit(SemanticsNode node) {
-        final data = node.getSemanticsData();
-        if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
-        node.visitChildren((child) {
-          visit(child);
-          return true;
-        });
-      }
-
-      visit(tester.getSemantics(find.byType(MaterialApp)));
-      return found;
-    }
-
     // Already answered on open: no live region.
     final openRepo = FakeFiresideRepository()
       ..setAnswers(
@@ -482,24 +478,24 @@ void main() {
       );
     await _pump(tester, repository: openRepo);
     expect(find.text('You'), findsOneWidget);
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
 
     // Own card on open: no live region.
     final ownRepo = FakeFiresideRepository()
       ..setAnswers('c-1', firesideTodayId, mine: FiresidePick.second);
     await _pump(tester, repository: ownRepo, senderIsMe: true);
     expect(find.text('You chose sea.'), findsOneWidget);
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
 
     // Answering an unanswered card turns the comparison into a live region.
     final repo = FakeFiresideRepository()
       ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
     await _pump(tester, repository: repo);
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
 
     await tester.tap(find.text('Mountains'));
     await tester.pumpAndSettle();
-    final announced = liveRegions();
+    final announced = _liveRegions(tester);
     expect(announced, hasLength(1));
     expect(announced.values.single, contains('You'));
     expect(announced.values.single, contains('Mountains'));
@@ -509,7 +505,7 @@ void main() {
     // Unrelated refresh does not create a second announcement.
     repo.notifyAll();
     await tester.pumpAndSettle();
-    expect(liveRegions(), announced);
+    expect(_liveRegions(tester), announced);
 
     // Covering the card and returning does not announce again.
     final navigator = Navigator.of(tester.element(find.byType(FiresideCard)));
@@ -523,7 +519,76 @@ void main() {
     await tester.pumpAndSettle();
     navigator.pop();
     await tester.pumpAndSettle();
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
+    handle.dispose();
+  });
+
+  testWidgets('a result that came under a dialog is spoken once on return', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repo = FakeFiresideRepository()
+      ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
+    await _pump(tester, repository: repo);
+
+    var navigator = await _cover(tester, find.byType(FiresideCard));
+    repo.setAnswers(
+      'c-1',
+      firesideTodayId,
+      mine: FiresidePick.first,
+      theirs: FiresidePick.second,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(FiresideComparison), findsOneWidget);
+    expect(_liveRegions(tester), isEmpty);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    final announced = _liveRegions(tester);
+    expect(announced, hasLength(1));
+    expect(announced.values.single, contains('Mountains'));
+    expect(announced.values.single, contains('Sea'));
+
+    navigator = await _cover(tester, find.byType(FiresideCard));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester), isEmpty);
+    handle.dispose();
+  });
+
+  testWidgets('a failed refresh before the answer keeps the result spoken', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repo = FakeFiresideRepository()
+      ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
+    await _pump(tester, repository: repo);
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(find.byType(RelayButton), findsNWidgets(2));
+
+    repo.answersFailure = null;
+    repo.setAnswers(
+      'c-1',
+      firesideTodayId,
+      mine: FiresidePick.first,
+      theirs: FiresidePick.second,
+    );
+    await tester.pumpAndSettle();
+    final announced = _liveRegions(tester);
+    expect(announced, hasLength(1));
+    expect(announced.values.single, contains('Mountains'));
+
+    // A failed refresh after it says nothing again.
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester), announced);
+    repo.answersFailure = null;
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester), announced);
     handle.dispose();
   });
 

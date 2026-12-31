@@ -93,6 +93,32 @@ String _everything(WidgetTester tester) {
   return '$words';
 }
 
+/// The live regions of the page: what a screen reader speaks by itself.
+Map<int, String> _liveRegions(WidgetTester tester) {
+  final found = <int, String>{};
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(find.byType(MaterialApp)));
+  return found;
+}
+
+/// Lays a dialog over [below]: the page under it stays visible.
+Future<NavigatorState> _cover(WidgetTester tester, Finder below) async {
+  final context = tester.element(below);
+  unawaited(
+    showDialog<void>(context: context, builder: (_) => const Text('top')),
+  );
+  await tester.pumpAndSettle();
+  return Navigator.of(context, rootNavigator: true);
+}
+
 void main() {
   setUpAll(loadGoldenFonts);
 
@@ -217,27 +243,12 @@ void main() {
     tester,
   ) async {
     final handle = tester.ensureSemantics();
-    Map<int, String> liveRegions() {
-      final found = <int, String>{};
-      void visit(SemanticsNode node) {
-        final data = node.getSemanticsData();
-        if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
-        node.visitChildren((child) {
-          visit(child);
-          return true;
-        });
-      }
-
-      visit(tester.getSemantics(find.byType(MaterialApp)));
-      return found;
-    }
-
     // Opening an already-answered sheet produces no live region.
     final answeredRepo = FakeFiresideRepository()
       ..setAnswers('c-1', firesideTodayId, mine: FiresidePick.second);
     await _openSheet(tester, repository: answeredRepo);
     expect(find.text('You chose sea.'), findsOneWidget);
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
     await tester.pumpWidget(const SizedBox());
 
     // Tapping a choice that was already answered on another device leaves the
@@ -245,7 +256,7 @@ void main() {
     final repo = FakeFiresideRepository();
     final gate = repo.answerGate = Completer<void>();
     await _openSheet(tester, repository: repo);
-    expect(liveRegions(), isEmpty);
+    expect(_liveRegions(tester), isEmpty);
 
     await tester.tap(find.text('Mountains'));
     await tester.pump();
@@ -255,13 +266,55 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.text('You chose mountains.'), findsOneWidget);
-    final announced = liveRegions();
+    final announced = _liveRegions(tester);
     expect(announced.values, ['You chose mountains.']);
 
     // Unrelated rebuild keeps the same live region without re-announcing.
     repo.notifyAll();
     await tester.pumpAndSettle();
-    expect(liveRegions(), announced);
+    expect(_liveRegions(tester), announced);
+    handle.dispose();
+  });
+
+  testWidgets('a result that came under a dialog is spoken once on return', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repo = FakeFiresideRepository();
+    await _openSheet(tester, repository: repo);
+
+    var navigator = await _cover(tester, find.byType(FiresideSheet));
+    repo.setAnswers('c-1', firesideTodayId, mine: FiresidePick.first);
+    await tester.pumpAndSettle();
+    expect(find.text('You chose mountains.'), findsOneWidget);
+    expect(_liveRegions(tester), isEmpty);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester).values, ['You chose mountains.']);
+
+    navigator = await _cover(tester, find.byType(FiresideSheet));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester), isEmpty);
+    handle.dispose();
+  });
+
+  testWidgets('a failed refresh before the answer keeps the result spoken', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repo = FakeFiresideRepository();
+    await _openSheet(tester, repository: repo);
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(find.byType(RelayButton), findsNWidgets(2));
+
+    repo.answersFailure = null;
+    repo.setAnswers('c-1', firesideTodayId, mine: FiresidePick.first);
+    await tester.pumpAndSettle();
+    expect(_liveRegions(tester).values, ['You chose mountains.']);
     handle.dispose();
   });
 

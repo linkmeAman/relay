@@ -207,6 +207,54 @@ void main() {
     },
   );
 
+  test('a change during a failing read is read again', () async {
+    final seen = <Object>[];
+    final gate = api.answersGate = Completer<void>();
+    api.answersError = const RelayFailure(RelayErrorCode.storage);
+    final sub = repository
+        .watchAnswers('c-1', '2026-12-31')
+        .listen(
+          seen.add,
+          onError: (Object error) {
+            seen.add(error);
+            api.answersError = null;
+          },
+        );
+    await pumpEventQueue();
+    api.current = const bridge.FiresideAnswers(
+      mine: bridge.FiresideChoice.first,
+    );
+    api.event('messages', 'c-1');
+    await pumpEventQueue();
+    api.answersGate = null;
+    gate.complete();
+    await pumpEventQueue();
+    expect(seen, [
+      isA<RelayFailure>(),
+      const FiresideAnswers(mine: FiresidePick.first),
+    ]);
+    await sub.cancel();
+  });
+
+  test('reads that keep failing stop until the next change', () async {
+    final seen = <Object>[];
+    final gate = api.answersGate = Completer<void>();
+    api.answersError = const RelayFailure(RelayErrorCode.storage);
+    final sub = repository
+        .watchAnswers('c-1', '2026-12-31')
+        .listen(seen.add, onError: seen.add);
+    await pumpEventQueue();
+    api.event('messages', 'c-1');
+    await pumpEventQueue();
+    api.answersGate = null;
+    gate.complete();
+    await pumpEventQueue();
+    // One read more for the change, and no third one.
+    expect(api.calls, hasLength(2));
+    expect(seen, [isA<RelayFailure>(), isA<RelayFailure>()]);
+    await sub.cancel();
+  });
+
   test('watchAnswers closes when the account ends', () async {
     final done = expectLater(
       repository.watchAnswers('c-1', '2026-12-31'),

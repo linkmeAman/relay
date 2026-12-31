@@ -88,6 +88,7 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
   }
 
   void _updateSpoken(
+    FiresideKey key,
     AsyncValue<FiresideAnswers> answersAsync, {
     required bool allowButtons,
     required bool inSight,
@@ -98,18 +99,18 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
       return;
     }
     final answers = answersAsync.value;
-    if (answers == null || (!answersAsync.isLoading && answersAsync.hasError)) {
+    // After a failed refresh the last known answers still stand here.
+    if (answers == null) {
       _sawUnanswered = false;
       _spoken = false;
     } else if (answers.mine == null) {
       _spoken = false;
       if (allowButtons) _sawUnanswered = true;
-    } else {
-      if (_sawUnanswered && inSight) {
-        _spoken = true;
-      } else if (!inSight) {
-        _spoken = false;
-      }
+    } else if (!inSight) {
+      // [_sawUnanswered] stays, so that the result is spoken on return.
+      _spoken = false;
+    } else if (_sawUnanswered) {
+      _spoken = ref.read(firesideSpokenProvider(key).notifier).claim();
       _sawUnanswered = false;
     }
   }
@@ -152,7 +153,13 @@ class _FiresideCardState extends ConsumerState<FiresideCard> {
         TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
     if (answersAsync != null) {
-      _updateSpoken(answersAsync, allowButtons: allowButtons, inSight: inSight);
+      ref.watch(firesideSpokenProvider(key));
+      _updateSpoken(
+        key,
+        answersAsync,
+        allowButtons: allowButtons,
+        inSight: inSight,
+      );
     }
 
     return Container(
