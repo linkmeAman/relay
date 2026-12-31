@@ -28,9 +28,27 @@ abstract class ChatBridgeApi {
 
   Future<void> refreshConversations();
 
+  Future<bridge_chat.SavedMessages> savedMessages({
+    String? conversationId,
+    String? query,
+  });
+  Future<bridge_chat.SaveMessageOutcome> saveMessage(
+    String conversationId,
+    String messageId,
+  );
+  Future<void> unsaveMessage(String messageId);
+  Future<bridge_chat.LoadSavedMessageOutcome> loadSavedMessage(
+    String conversationId,
+    String messageId,
+  );
+  Future<List<bridge_chat.ChatMessageV2>?> messagesBackTo(
+    String conversationId,
+    String messageId,
+  );
+
   Future<String> openDirect(String handle);
 
-  Future<List<bridge_chat.ChatMessage>> messages({
+  Future<List<bridge_chat.ChatMessageV2>> messages({
     required String conversationId,
     BigInt? before,
     required int limit,
@@ -142,12 +160,49 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Future<List<bridge_chat.ChatMessage>> messages({
+  Future<bridge_chat.SavedMessages> savedMessages({
+    String? conversationId,
+    String? query,
+  }) => bridge_chat.savedMessages(conversationId: conversationId, query: query);
+
+  @override
+  Future<bridge_chat.SaveMessageOutcome> saveMessage(
+    String conversationId,
+    String messageId,
+  ) => bridge_chat.saveMessage(
+    conversationId: conversationId,
+    messageId: messageId,
+  );
+
+  @override
+  Future<void> unsaveMessage(String messageId) =>
+      bridge_chat.unsaveMessage(messageId: messageId);
+
+  @override
+  Future<bridge_chat.LoadSavedMessageOutcome> loadSavedMessage(
+    String conversationId,
+    String messageId,
+  ) => bridge_chat.loadSavedMessage(
+    conversationId: conversationId,
+    messageId: messageId,
+  );
+
+  @override
+  Future<List<bridge_chat.ChatMessageV2>?> messagesBackTo(
+    String conversationId,
+    String messageId,
+  ) => bridge_chat.messagesBackTo(
+    conversationId: conversationId,
+    messageId: messageId,
+  );
+
+  @override
+  Future<List<bridge_chat.ChatMessageV2>> messages({
     required String conversationId,
     BigInt? before,
     required int limit,
   }) {
-    return bridge_chat.chatMessages(
+    return bridge_chat.chatMessagesV2(
       conversationId: conversationId,
       before: before,
       limit: limit,

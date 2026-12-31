@@ -12,6 +12,7 @@ An older version of the app can't open the chats on the phone afterwards. The se
 - Reminders on Android: write down what to remember and when, with quick choices such as "In 1 hour". Relay alerts you at that time without a connection. Open the list at the top of Chats, mark a reminder as done, move it or delete it. The app asks for the permission to alert you only when you set your first reminder, and says why.
 - Share a reminder in a chat: "+" beside the message box, then "New reminder" and "Both of us". The other person gets a card and decides whether to add it to their own reminders. When one of you is done, the other one sees it.
 - "Remind me" on a message makes a reminder from its text, for you or for both of you.
+- Save a message: hold it and tap "Save". You find it again under You > Saved messages, with search and a filter by person, or in the info of its chat, and a tap opens the chat at that message. Saved messages are only on this phone and the other person doesn't see what you save. You can keep up to 500; signing out removes them.
 - Older apps and the terminal client show reminders, Campfire and fireside question cards as normal messages with one technical line at the end; the answer is readable there.
 
 ## [0.3.0] - 2026-12-28

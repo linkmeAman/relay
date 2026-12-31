@@ -30,7 +30,7 @@ class YouScreen extends ConsumerWidget {
     this.onSignOut,
     this.topBanner,
     this.tasteEnabled = false,
-    this.savedMessagesAvailable = false,
+    this.savedMessagesAvailable = true,
   });
 
   final VoidCallback? onSignOut;

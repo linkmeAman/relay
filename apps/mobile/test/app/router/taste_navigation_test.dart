@@ -28,6 +28,7 @@ import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -56,6 +57,7 @@ import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
 import '../../support/reminder_fakes.dart';
+import '../../support/saved_messages_fake.dart';
 import '../../support/taste_fakes.dart';
 
 class _App {
@@ -82,6 +84,9 @@ class _App {
         authRepositoryProvider.overrideWithValue(this.auth),
         sessionStoreProvider.overrideWithValue(this.store),
         chatRepositoryProvider.overrideWithValue(this.chats),
+        savedMessagesRepositoryProvider.overrideWithValue(
+          FakeSavedMessagesRepository(),
+        ),
         contactsRepositoryProvider.overrideWithValue(FakeContactsRepository()),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),

@@ -9,11 +9,13 @@ import '../../../core/errors/relay_failure.dart';
 import '../../../services/engine/account_engine.dart';
 import '../../../services/local_storage/data_directory.dart';
 import '../../../services/secure_storage/database_key_store.dart';
+import '../domain/saved_message.dart';
 import 'chat_bridge_api.dart';
 import 'chat_models.dart';
 import 'chat_repository.dart';
 import 'draft_models.dart';
 import 'message_card_mapper.dart';
+import 'saved_messages_repository.dart';
 
 BridgeErrorFields? _unwrapBridgeError(Object error) {
   if (error is bridge.BridgeError) {
@@ -104,7 +106,8 @@ ConnectionPhase? _phase(String state) {
 /// engine decides which account it runs for. Once the account has ended,
 /// operations fail with `not_signed_in`, nothing is followed or tried again,
 /// and every stream closes without an error.
-class BridgeChatRepository implements ChatRepository, AccountEngine {
+class BridgeChatRepository
+    implements ChatRepository, SavedMessagesRepository, AccountEngine {
   BridgeChatRepository({
     ChatBridgeApi api = const FrbChatBridgeApi(),
     required DatabaseKeyStore keyStore,
@@ -133,7 +136,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
   /// Newest-first page size of one message window (UIA-029).
   static const int _pageSize = 50;
 
-  /// The most one `chat_messages` call may ask for: the engine refuses more
+  /// The most one `chat_messages_v2` call may ask for: the engine refuses more
   /// (relay-protocol `HISTORY_MAX_LIMIT`, ADR-027), so a larger window is
   /// read in pages of at most this many by sequence (UIA-029).
   static const int maxHistoryPage = 100;
@@ -279,7 +282,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
     await _ensureConfigured();
     // The history this watcher showed last; it lives only as long as the
     // watching provider (UIA-028).
-    var shown = const <bridge_chat.ChatMessage>[];
+    var shown = const <bridge_chat.ChatMessageV2>[];
     Future<MessageWindow> load() async {
       final window = await _loadWindow(conversationId, shown: shown);
       shown = window.confirmed;
@@ -874,6 +877,110 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
     }, unwrapBridgeError: _unwrapBridgeError);
   }
 
+  /// Saving, parking and restoring reach the app as `messages` changes of the
+  /// chat they belong to (ADR-080).
+  @override
+  Stream<void> watchChanges() => _untilAccountEnds(
+    _invalidations
+        .where((event) => event.kind == 'messages' || event.kind == _resyncAll)
+        .map((_) {}),
+  );
+
+  @override
+  Future<SavedMessages> savedMessages({
+    String? conversationId,
+    String? query,
+  }) async {
+    final rows = await runForAccount(
+      () => _api.savedMessages(conversationId: conversationId, query: query),
+    );
+    return SavedMessages(
+      items: [
+        for (final row in rows.items)
+          SavedMessage(
+            messageId: row.messageId,
+            conversationId: row.conversationId,
+            peerName: row.peerName,
+            senderIsMe: row.senderIsMe,
+            text: row.text,
+            sentAt: _localTimestamp(row.sentAt),
+            savedAt: _localTimestamp(row.savedAt),
+          ),
+      ],
+      unavailable: [
+        for (final row in rows.unavailable)
+          UnavailableSavedMessage(
+            messageId: row.messageId,
+            conversationId: row.conversationId,
+            savedAt: _localTimestamp(row.savedAt),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<SaveMessageResult> saveMessage(
+    String conversationId,
+    String messageId,
+  ) async => switch (await runForAccount(
+    () => _api.saveMessage(conversationId, messageId),
+  )) {
+    bridge_chat.SaveMessageOutcome.saved => SaveMessageResult.saved,
+    bridge_chat.SaveMessageOutcome.full => SaveMessageResult.full,
+    bridge_chat.SaveMessageOutcome.notAvailable =>
+      SaveMessageResult.notAvailable,
+  };
+
+  @override
+  Future<void> unsaveMessage(String messageId) =>
+      runForAccount(() => _api.unsaveMessage(messageId));
+
+  /// The engine loads one page per call, so nothing more is asked for once
+  /// [cancelled] completes or the account ends.
+  @override
+  Future<LoadSavedMessageResult> loadSavedMessage(
+    String conversationId,
+    String messageId,
+    Future<void> cancelled,
+  ) async {
+    var stopped = false;
+    unawaited(cancelled.then((_) => stopped = true));
+    // Lets a cancellation from before this call arrive first.
+    await Future<void>.value();
+    while (!stopped) {
+      final result = await runForAccount(
+        () => _api.loadSavedMessage(conversationId, messageId),
+      );
+      if (stopped) break;
+      switch (result) {
+        case bridge_chat.LoadSavedMessageOutcome.loaded:
+          return LoadSavedMessageResult.loaded;
+        case bridge_chat.LoadSavedMessageOutcome.gone:
+          return LoadSavedMessageResult.gone;
+        case bridge_chat.LoadSavedMessageOutcome.more:
+          break;
+      }
+    }
+    throw StateError('Saved message loading cancelled');
+  }
+
+  /// Reads the pending sends after the confirmed messages, for the reason
+  /// [_loadWindow] gives.
+  @override
+  Future<MessageWindow?> messagesBackTo(
+    String conversationId,
+    String messageId,
+  ) async {
+    final rows = await runForAccount(
+      () => _api.messagesBackTo(conversationId, messageId),
+    );
+    if (rows == null) return null;
+    final pending = await runForAccount(() => _api.pending(conversationId));
+    return MessageWindow(
+      _mapTimeline(conversationId, pending: pending, confirmed: rows),
+    );
+  }
+
   @override
   Future<T> runForAccount<T>(Future<T> Function() action) async {
     final T answer;
@@ -972,12 +1079,12 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
   ///
   /// A failed history read keeps the rows read so far, then the older part of
   /// [shown], and reports the failure next to them (UID-017, ADR-010).
-  Future<({List<bridge_chat.ChatMessage> confirmed, MessageWindow timeline})>
+  Future<({List<bridge_chat.ChatMessageV2> confirmed, MessageWindow timeline})>
   _loadWindow(
     String conversationId, {
-    required List<bridge_chat.ChatMessage> shown,
+    required List<bridge_chat.ChatMessageV2> shown,
   }) async {
-    final rows = <bridge_chat.ChatMessage>[];
+    final rows = <bridge_chat.ChatMessageV2>[];
     RelayFailure? historyFailure;
     try {
       await _fetchWindow(
@@ -996,7 +1103,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
     }
     final pending = await _call(() => _api.pending(conversationId));
     return (
-      confirmed: List<bridge_chat.ChatMessage>.unmodifiable(rows),
+      confirmed: List<bridge_chat.ChatMessageV2>.unmodifiable(rows),
       timeline: MessageWindow(
         _mapTimeline(conversationId, pending: pending, confirmed: rows),
         historyFailure: historyFailure,
@@ -1008,12 +1115,12 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
   /// most [maxHistoryPage], each one before the oldest sequence of the page
   /// above it (UIA-029, ADR-027). Rows land in [into] as pages arrive, so a
   /// caller still holds the pages read before a failure.
-  Future<List<bridge_chat.ChatMessage>> _fetchWindow(
+  Future<List<bridge_chat.ChatMessageV2>> _fetchWindow(
     String conversationId,
     int size, {
-    List<bridge_chat.ChatMessage>? into,
+    List<bridge_chat.ChatMessageV2>? into,
   }) async {
-    final rows = into ?? <bridge_chat.ChatMessage>[];
+    final rows = into ?? <bridge_chat.ChatMessageV2>[];
     BigInt? before;
     while (rows.length < size) {
       final remaining = size - rows.length;
@@ -1030,7 +1137,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
     return rows;
   }
 
-  Future<List<bridge_chat.ChatMessage>> _fetchMessages(
+  Future<List<bridge_chat.ChatMessageV2>> _fetchMessages(
     String conversationId, {
     BigInt? before,
     required int limit,
@@ -1257,7 +1364,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
   static List<ChatMessage> _mapTimeline(
     String conversationId, {
     required List<bridge_chat.PendingMessage> pending,
-    required List<bridge_chat.ChatMessage> confirmed,
+    required List<bridge_chat.ChatMessageV2> confirmed,
   }) {
     final knownIds = <String>{};
     final knownClientIds = <String>{};
@@ -1282,7 +1389,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
 
   static ChatMessage _mapConfirmed(
     String conversationId,
-    bridge_chat.ChatMessage dto,
+    bridge_chat.ChatMessageV2 dto,
   ) {
     return ChatMessage(
       id: dto.id,
@@ -1298,6 +1405,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
         _ => ChatMessageStatus.sent,
       },
       parked: dto.parked,
+      saved: dto.saved,
       card: mapMessageCard(dto.card),
     );
   }

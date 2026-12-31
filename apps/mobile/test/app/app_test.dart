@@ -165,7 +165,7 @@ class _ChatEngine extends FakeRustLibApi {
   }) async => _alice;
 
   @override
-  Future<List<bridge_chat.ChatMessage>> crateApiChatChatMessages({
+  Future<List<bridge_chat.ChatMessageV2>> crateApiChatChatMessagesV2({
     required String conversationId,
     BigInt? before,
     required int limit,

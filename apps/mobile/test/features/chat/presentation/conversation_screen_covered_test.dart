@@ -31,6 +31,7 @@ import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -38,6 +39,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/chat_fakes.dart';
 import '../../../support/chat_info_fakes.dart';
+import '../../../support/saved_messages_fake.dart';
 
 const bool _printTrace = bool.fromEnvironment('COVER_TRACE');
 
@@ -484,6 +486,9 @@ Future<_Rig> _pumpAt(
   rig.container = ProviderContainer(
     overrides: [
       chatRepositoryProvider.overrideWithValue(repository),
+      savedMessagesRepositoryProvider.overrideWithValue(
+        FakeSavedMessagesRepository(),
+      ),
       sessionControllerProvider.overrideWith(_TestSession.new),
     ],
   );
@@ -551,6 +556,9 @@ Future<_Rig> _openApp(
             ? secondAccount
             : repository;
       }),
+      savedMessagesRepositoryProvider.overrideWithValue(
+        FakeSavedMessagesRepository(),
+      ),
       sessionControllerProvider.overrideWith(_TestSession.new),
     ],
   );
@@ -947,6 +955,9 @@ void main() {
       rig.container = ProviderContainer(
         overrides: [
           chatRepositoryProvider.overrideWithValue(repository),
+          savedMessagesRepositoryProvider.overrideWithValue(
+            FakeSavedMessagesRepository(),
+          ),
           sessionControllerProvider.overrideWith(_TestSession.new),
         ],
       );

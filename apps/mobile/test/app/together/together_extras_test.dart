@@ -25,6 +25,7 @@ import 'package:relay/features/campfire/presentation/widgets/fireside_sheet.dart
 import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/domain/message_card.dart';
 import 'package:relay/features/chat/presentation/chat_extras.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
@@ -38,6 +39,7 @@ import '../../support/campfire_fakes.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/fireside_fakes.dart';
 import '../../support/reminder_app.dart';
+import '../../support/saved_messages_fake.dart';
 
 /// Its single chats wait for [gate], and can't be read while it [fails].
 class _SlowChats extends FakeChatRepository {
@@ -103,6 +105,9 @@ class _Together {
       ProviderScope(
         overrides: [
           chatRepositoryProvider.overrideWithValue(chat),
+          savedMessagesRepositoryProvider.overrideWithValue(
+            FakeSavedMessagesRepository(),
+          ),
           ...campfireOverrides(campfire, picker: picker, clock: clock),
           ...firesideOverrides(fireside, includeClock: false),
           ...reminderOverrides(list, alerts: alerts),

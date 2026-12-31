@@ -190,9 +190,26 @@ async fn finds_second_page_after_reset_and_stores_each_page() {
             .load_saved_message(conversation(), id(1008))
             .await
             .unwrap(),
-        LoadSavedMessageResult::Loaded
+        LoadSavedMessageResult::More
     );
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(10)));
+    assert!(calls.try_recv().is_err());
+    assert_eq!(
+        service
+            .store
+            .run(|s| s.page(conversation(), None, 20))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        service
+            .load_saved_message(conversation(), id(1008))
+            .await
+            .unwrap(),
+        LoadSavedMessageResult::Loaded
+    );
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(9)));
     assert_eq!(
         service
@@ -215,6 +232,37 @@ async fn finds_second_page_after_reset_and_stores_each_page() {
 }
 
 #[tokio::test]
+async fn each_call_advances_one_page_until_loaded() {
+    let (_dir, _app, service, _api, mut calls) = fixture(vec![
+        (false, page(9, false, true)),
+        (false, page(8, false, true)),
+        (false, page(7, false, false)),
+    ])
+    .await;
+    local(&service, 10, false).await;
+    for (boundary, result) in [
+        (10, LoadSavedMessageResult::More),
+        (9, LoadSavedMessageResult::More),
+        (8, LoadSavedMessageResult::Loaded),
+    ] {
+        assert_eq!(
+            service.load_saved_message(conversation(), id(1007)).await,
+            Ok(result)
+        );
+        assert_eq!(
+            calls.try_recv().unwrap().before,
+            Some(SequenceNumber(boundary))
+        );
+        assert!(calls.try_recv().is_err());
+    }
+    assert_eq!(
+        service.load_saved_message(conversation(), id(1007)).await,
+        Ok(LoadSavedMessageResult::Loaded)
+    );
+    assert!(calls.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn start_parked_and_offline_are_distinct() {
     let (_dir, _app, service, _api, mut calls) = fixture(vec![
         (false, page(2, false, true)),
@@ -227,9 +275,16 @@ async fn start_parked_and_offline_are_distinct() {
             .load_saved_message(conversation(), id(1099))
             .await
             .unwrap(),
-        LoadSavedMessageResult::Gone
+        LoadSavedMessageResult::More
     );
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(3)));
+    assert_eq!(
+        service
+            .load_saved_message(conversation(), id(1099))
+            .await
+            .unwrap(),
+        LoadSavedMessageResult::Gone
+    );
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(2)));
     local(&service, 4, true).await;
     assert_eq!(
@@ -272,11 +327,15 @@ async fn cancellation_keeps_completed_pages() {
     ])
     .await;
     local(&service, 10, false).await;
+    assert_eq!(
+        service.load_saved_message(conversation(), id(1008)).await,
+        Ok(LoadSavedMessageResult::More)
+    );
+    assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(10)));
     let task = tokio::spawn({
         let service = service.clone();
         async move { service.load_saved_message(conversation(), id(1008)).await }
     });
-    calls.recv().await.unwrap();
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(9)));
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -288,6 +347,25 @@ async fn cancellation_keeps_completed_pages() {
         LoadSavedMessageResult::Loaded
     );
     assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(9)));
+}
+
+#[tokio::test]
+async fn signing_out_between_pages_stops_the_next_request() {
+    let (_dir, app, service, _api, mut calls) = fixture(vec![(false, page(9, false, true))]).await;
+    local(&service, 10, false).await;
+    assert_eq!(
+        service.load_saved_message(conversation(), id(1008)).await,
+        Ok(LoadSavedMessageResult::More)
+    );
+    assert_eq!(calls.recv().await.unwrap().before, Some(SequenceNumber(10)));
+    app.account.logout().await.unwrap();
+    assert!(
+        service
+            .load_saved_message(conversation(), id(1008))
+            .await
+            .is_err()
+    );
+    assert!(calls.try_recv().is_err());
 }
 
 #[tokio::test]

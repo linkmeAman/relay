@@ -79,7 +79,7 @@ Future<void>  chatDiscard({required String conversationId , required String clie
 /// Reads a history page with saved markers.
 Future<List<ChatMessageV2>>  chatMessagesV2({required String conversationId , BigInt? before , required int limit }) => RustLib.instance.api.crateApiChatChatMessagesV2(conversationId: conversationId, before: before, limit: limit);
 
-/// Loads older history up to a saved message.
+/// Loads at most one older history page towards a saved message.
 Future<LoadSavedMessageOutcome>  loadSavedMessage({required String conversationId , required String messageId }) => RustLib.instance.api.crateApiChatLoadSavedMessage(conversationId: conversationId, messageId: messageId);
 
 /// Saves a readable, confirmed message locally.
@@ -532,6 +532,8 @@ final BigInt? retryInMs;
 enum LoadSavedMessageOutcome {
                     /// The message is available locally.
 loaded,
+/// Another history page is needed.
+more,
 /// The message is parked or was not found.
 gone,
                     ;

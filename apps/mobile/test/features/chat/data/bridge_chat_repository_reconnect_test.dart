@@ -137,7 +137,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Future<List<bridge_chat.ChatMessage>> messages({
+  Future<List<bridge_chat.ChatMessageV2>> messages({
     required String conversationId,
     BigInt? before,
     required int limit,

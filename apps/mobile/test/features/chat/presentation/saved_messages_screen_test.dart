@@ -192,6 +192,7 @@ void main() {
     );
     saved.fail = true;
     saved.changes.add(null);
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
     expect(find.text("Couldn't load saved messages."), findsOneWidget);
     saved.fail = false;
@@ -397,7 +398,7 @@ void main() {
     );
   });
 
-  testWidgets('both entry rows are hidden by default', (tester) async {
+  testWidgets('both entry rows are shown by default', (tester) async {
     await tester.pumpWidget(
       relayTestApp(
         const YouScreen(),
@@ -407,7 +408,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Saved messages'), findsNothing);
+    expect(find.text('Saved messages'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(
       relayTestApp(
@@ -418,72 +419,65 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Saved messages'), findsNothing);
+    expect(find.text('Saved messages'), findsOneWidget);
   });
-  testWidgets(
-    'enabled rows open saved messages and chat info supplies its filter',
-    (tester) async {
-      final router = GoRouter(
-        initialLocation: AppRoutes.you,
-        routes: [
-          GoRoute(
-            path: AppRoutes.you,
-            builder: (_, _) => const YouScreen(savedMessagesAvailable: true),
-          ),
-          GoRoute(
-            path: AppRoutes.conversation,
-            routes: [
-              GoRoute(
-                path: AppRoutes.chatInfoSegment,
-                builder: (_, state) => ChatInfoScreen(
-                  conversationId:
-                      state.pathParameters[AppRoutes.conversationIdParam]!,
-                ),
+  testWidgets('the rows open saved messages and chat info supplies its filter', (
+    tester,
+  ) async {
+    final router = GoRouter(
+      initialLocation: AppRoutes.you,
+      routes: [
+        GoRoute(path: AppRoutes.you, builder: (_, _) => const YouScreen()),
+        GoRoute(
+          path: AppRoutes.conversation,
+          routes: [
+            GoRoute(
+              path: AppRoutes.chatInfoSegment,
+              builder: (_, state) => ChatInfoScreen(
+                conversationId:
+                    state.pathParameters[AppRoutes.conversationIdParam]!,
               ),
-            ],
-            builder: (_, _) => const SizedBox(),
-          ),
-          GoRoute(
-            path: AppRoutes.savedMessages,
-            name: AppRoutes.savedMessagesName,
-            builder: (_, state) => Text(
-              'filter:${state.uri.queryParameters[AppRoutes.conversationIdParam] ?? "all"}',
             ),
-          ),
-        ],
-      );
-      addTearDown(router.dispose);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            profileRepositoryProvider.overrideWithValue(
-              FakeProfileRepository(),
-            ),
-            chatRepositoryProvider.overrideWithValue(FakeChatRepository()),
-            savedMessagesAvailableProvider.overrideWithValue(true),
           ],
-          child: MaterialApp.router(
-            theme: AppTheme.forLook(RelayLook.fresh),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            routerConfig: router,
+          builder: (_, _) => const SizedBox(),
+        ),
+        GoRoute(
+          path: AppRoutes.savedMessages,
+          name: AppRoutes.savedMessagesName,
+          builder: (_, state) => Text(
+            'filter:${state.uri.queryParameters[AppRoutes.conversationIdParam] ?? "all"}',
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Saved messages'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Saved messages'));
-      await tester.pumpAndSettle();
-      expect(find.text('filter:all'), findsOneWidget);
-      router.go('/conversations/c-1/info');
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Saved messages'));
-      await tester.tap(find.text('Saved messages'));
-      await tester.pumpAndSettle();
-      expect(find.text('filter:c-1'), findsOneWidget);
-    },
-  );
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
+          chatRepositoryProvider.overrideWithValue(FakeChatRepository()),
+        ],
+        child: MaterialApp.router(
+          theme: AppTheme.forLook(RelayLook.fresh),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Saved messages'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('filter:all'), findsOneWidget);
+    router.go('/conversations/c-1/info');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Saved messages'));
+    await tester.tap(find.text('Saved messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('filter:c-1'), findsOneWidget);
+  });
   testWidgets('undo cannot write to a different account', (tester) async {
     final saved = FakeSavedMessagesRepository()
       ..items.add(item('m1', 'c-1', 'Alice', 'A saved message'));

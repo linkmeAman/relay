@@ -20,6 +20,8 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
+import 'package:relay/features/chat/domain/saved_message.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/presentation/screens/blocked_people_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
@@ -27,6 +29,7 @@ import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
 import 'package:relay/features/chat/presentation/screens/report_sent_screen.dart';
+import 'package:relay/features/chat/presentation/screens/saved_messages_screen.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
@@ -46,6 +49,7 @@ import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
 import '../../support/reminder_fakes.dart';
+import '../../support/saved_messages_fake.dart';
 import '../../support/taste_fakes.dart';
 
 /// Every screen the router can reach, by location, for the P8 sweeps
@@ -69,6 +73,8 @@ const Map<String, String> sweepScreens = {
   'chat info of a blocked person': '/conversations/c-blocked/info',
   'chat info with Block': '/conversations/c-may-block/info',
   'chat info with Block and Report': '/conversations/c-may-report/info',
+  'chat with a saved message': '/conversations/c-saved',
+  'saved messages': AppRoutes.savedMessages,
   'report sent': '/conversations/c-1/reported',
   'you': AppRoutes.you,
   'devices': AppRoutes.devices,
@@ -92,6 +98,28 @@ final Map<String, (String, TasteAccess)> tasteSweepScreens = {
   for (final path in tastePaths)
     if (path != '/memes/join') 'member at $path': (path, tasteMember()),
 };
+
+/// Two people, so that the filter shows, and one entry that can't be shown.
+FakeSavedMessagesRepository _savedMessages() => FakeSavedMessagesRepository()
+  ..items.addAll([
+    for (final (id, name) in [('m-saved', 'erin'), ('m-2', 'bob')])
+      SavedMessage(
+        messageId: id,
+        conversationId: 'c-$name',
+        peerName: name,
+        senderIsMe: false,
+        text: 'A saved message that is long enough for more than one line',
+        sentAt: DateTime.utc(2026, 9, 30),
+        savedAt: DateTime.utc(2026, 10),
+      ),
+  ])
+  ..unavailable.add(
+    UnavailableSavedMessage(
+      messageId: 'm-3',
+      conversationId: 'c-bob',
+      savedAt: DateTime.utc(2026, 10),
+    ),
+  );
 
 /// Pumps [location] at a 360×690 dp phone screen with fakes, in the theme and
 /// text scale the sweep asks for, with motion reduced so every animation is
@@ -228,6 +256,11 @@ Future<GoRouter> pumpSweepScreen(
         ],
       ),
       GoRoute(
+        path: AppRoutes.savedMessages,
+        name: AppRoutes.savedMessagesName,
+        builder: (context, state) => const SavedMessagesScreen(),
+      ),
+      GoRoute(
         path: AppRoutes.reminders,
         name: AppRoutes.remindersName,
         builder: (context, state) => const RemindersScreen(),
@@ -273,8 +306,27 @@ Future<GoRouter> pumpSweepScreen(
                 peerHandle: 'dave',
                 contact: mayReport,
               ),
-            ],
+              conversation(id: 'c-saved', peerHandle: 'erin'),
+            ]
+            ..messages = {
+              'c-1': [message()],
+              'c-saved': [
+                message(
+                  id: 'm-saved',
+                  text: 'A saved message',
+                  sequence: 2,
+                  saved: true,
+                ),
+                message(
+                  id: 'm-other',
+                  mine: false,
+                  text: 'Another message',
+                  sequence: 1,
+                ),
+              ],
+            },
         ),
+        savedMessagesRepositoryProvider.overrideWithValue(_savedMessages()),
         contactsRepositoryProvider.overrideWithValue(
           FakeContactsRepository()
             ..pages = {
@@ -419,6 +471,34 @@ void main() {
             text == control ? findsOneWidget : findsNothing,
           );
         }
+        expect(tester.takeException(), isNull);
+        for (final guideline in [
+          androidTapTargetGuideline,
+          iOSTapTargetGuideline,
+          labeledTapTargetGuideline,
+          textContrastGuideline,
+        ]) {
+          await expectLater(tester, meetsGuideline(guideline));
+        }
+      });
+    }
+  }
+
+  for (final MapEntry(key: themeName, value: themeMode) in themes.entries) {
+    for (final (text, option) in [
+      ('Another message', 'Save'),
+      ('A saved message', 'Remove from saved'),
+    ]) {
+      testWidgets('the options of a message with "$option" pass the sweep in '
+          '$themeName mode', (tester) async {
+        await pumpSweepScreen(
+          tester,
+          '/conversations/c-saved',
+          themeMode: themeMode,
+        );
+        await tester.longPress(find.text(text));
+        await tester.pumpAndSettle();
+        expect(find.text(option), findsOneWidget);
         expect(tester.takeException(), isNull);
         for (final guideline in [
           androidTapTargetGuideline,

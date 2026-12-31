@@ -23,9 +23,28 @@ final savedMessagesReadProvider = StreamProvider.autoDispose
       return Stream<SavedMessages>.multi((controller) {
         var generation = 0;
         var closed = false;
+        var reading = false;
+        var pending = false;
         Timer? debounce;
+        Timer? cooldown;
+
+        // One read at a time, and at most one per 200 ms. A read that a change
+        // overtakes still shows its result: in a busy chat the list would
+        // otherwise never come. One more read follows it.
         Future<void> read() async {
-          final current = ++generation;
+          final current = generation;
+          reading = true;
+          pending = false;
+          void next() {
+            if (pending && !reading && cooldown == null && !closed) {
+              unawaited(read());
+            }
+          }
+
+          cooldown = Timer(const Duration(milliseconds: 200), () {
+            cooldown = null;
+            next();
+          });
           try {
             final result = await repository.savedMessages(
               conversationId: filter.conversationId,
@@ -36,12 +55,21 @@ final savedMessagesReadProvider = StreamProvider.autoDispose
             if (!closed && current == generation) {
               controller.addError(error, stack);
             }
+          } finally {
+            reading = false;
+            next();
           }
         }
 
         final changes = repository.watchChanges().listen(
           (_) {
-            if (debounce == null) unawaited(read());
+            // The first read of a search is still to come.
+            if (debounce != null) return;
+            if (reading || cooldown != null) {
+              pending = true;
+            } else {
+              unawaited(read());
+            }
           },
           onError: (Object error, StackTrace stack) {
             generation++;
@@ -59,6 +87,7 @@ final savedMessagesReadProvider = StreamProvider.autoDispose
         controller.onCancel = () async {
           closed = true;
           debounce?.cancel();
+          cooldown?.cancel();
           await changes.cancel();
         };
       });

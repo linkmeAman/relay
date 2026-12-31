@@ -74,10 +74,10 @@ void main() {
     expect(container.read(savedMessageLoaderProvider), isNot(same(loader)));
   });
 
-  test('saved messages entries are hidden until the bridge is available', () {
+  test('saved messages entries are available by default', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
-    expect(container.read(savedMessagesAvailableProvider), isFalse);
+    expect(container.read(savedMessagesAvailableProvider), isTrue);
   });
 
   test('a second save while the first is running is ignored', () async {
@@ -191,38 +191,108 @@ void main() {
     });
   });
 
-  test(
-    'a late read cannot replace a newer read after a change notice',
-    () async {
+  test('steady changes during a slow read never keep the list away', () {
+    fakeAsync((clock) {
       final repository = _Reads();
       final container = ProviderContainer(
         overrides: [
           savedMessagesRepositoryProvider.overrideWithValue(repository),
         ],
       );
-      addTearDown(container.dispose);
-      addTearDown(repository.changes.close);
       const filter = (conversationId: null, query: null);
-      container.listen(savedMessagesProvider(filter), (_, _) {});
-      await pumpEventQueue();
-      repository.changes.add(null);
-      await pumpEventQueue();
-      expect(repository.reads, hasLength(2));
-      repository.reads[1].complete(_result('new'));
-      await pumpEventQueue();
-      repository.reads[0].complete(_result('old'));
-      await pumpEventQueue();
-      expect(
-        container
-            .read(savedMessagesProvider(filter))
-            .value!
-            .items
-            .single
-            .messageId,
-        'new',
+      final subscription = container.listen(
+        savedMessagesProvider(filter),
+        (_, _) {},
       );
-    },
-  );
+      String? shown() => container
+          .read(savedMessagesProvider(filter))
+          .value
+          ?.items
+          .single
+          .messageId;
+      clock.flushMicrotasks();
+      for (var i = 0; i < 20; i++) {
+        repository.changes.add(null);
+        clock.elapse(const Duration(milliseconds: 50));
+      }
+      // One read at a time, however many notices come.
+      expect(repository.reads, hasLength(1));
+
+      repository.reads[0].complete(_result('first'));
+      clock.flushMicrotasks();
+      expect(shown(), 'first');
+      // The notices during it are answered by one more read.
+      expect(repository.reads, hasLength(2));
+      repository.reads[1].complete(_result('last'));
+      clock.elapse(const Duration(seconds: 1));
+      expect(shown(), 'last');
+      expect(repository.reads, hasLength(2));
+
+      subscription.close();
+      container.dispose();
+      repository.changes.close();
+    });
+  });
+
+  test('a change after a failed read brings the list back', () {
+    fakeAsync((clock) {
+      final repository = _Reads();
+      final container = ProviderContainer(
+        overrides: [
+          savedMessagesRepositoryProvider.overrideWithValue(repository),
+        ],
+      );
+      const filter = (conversationId: null, query: null);
+      final subscription = container.listen(
+        savedMessagesProvider(filter),
+        (_, _) {},
+      );
+      clock.flushMicrotasks();
+      repository.changes.add(null);
+      repository.reads[0].completeError(StateError('failed'));
+      clock.flushMicrotasks();
+      expect(container.read(savedMessagesProvider(filter)).hasError, isTrue);
+      clock.elapse(const Duration(milliseconds: 200));
+      expect(repository.reads, hasLength(2));
+      repository.reads[1].complete(_result('back'));
+      clock.flushMicrotasks();
+      final list = container.read(savedMessagesProvider(filter));
+      expect(list.hasError, isFalse);
+      expect(list.value!.items.single.messageId, 'back');
+
+      subscription.close();
+      container.dispose();
+      repository.changes.close();
+    });
+  });
+
+  test('change notices are coalesced for 200 ms', () {
+    fakeAsync((clock) {
+      final repository = _Reads();
+      final container = ProviderContainer(
+        overrides: [
+          savedMessagesRepositoryProvider.overrideWithValue(repository),
+        ],
+      );
+      const filter = (conversationId: null, query: null);
+      final subscription = container.listen(
+        savedMessagesProvider(filter),
+        (_, _) {},
+      );
+      clock.flushMicrotasks();
+      expect(repository.reads, hasLength(1));
+      repository.reads[0].complete(_result('first'));
+      repository.changes.add(null);
+      repository.changes.add(null);
+      clock.elapse(const Duration(milliseconds: 199));
+      expect(repository.reads, hasLength(1));
+      clock.elapse(const Duration(milliseconds: 1));
+      expect(repository.reads, hasLength(2));
+      subscription.close();
+      container.dispose();
+      repository.changes.close();
+    });
+  });
 
   test('an older query cannot replace the new query', () {
     fakeAsync((clock) {

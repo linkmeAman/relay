@@ -99,18 +99,26 @@ void main() {
   });
 
   group('states (UID-017)', () {
-    testWidgets('CI-58, CI-59, CI-65 it shows who it is and Copy username, '
-        'and nothing else', (tester) async {
+    testWidgets('CI-58, CI-59, CI-65 it shows who it is, Copy username and '
+        'Saved messages, and nothing else', (tester) async {
       await _pump(tester, FakeChatRepository());
 
-      expect(_texts(tester), ['Chat info', 'AL', '@alice', 'Copy username']);
+      expect(_texts(tester), [
+        'Chat info',
+        'AL',
+        '@alice',
+        'Copy username',
+        'Saved messages',
+      ]);
       expect(
         tester.widget<RelayAvatar>(find.byType(RelayAvatar)).size,
         RelayAvatarSize.hero,
       );
       final avatar = tester.getRect(find.byType(RelayAvatar));
       final name = tester.getRect(find.text('@alice'));
-      final copy = tester.getRect(find.byType(RelaySettingsRow));
+      final copy = tester.getRect(
+        find.widgetWithText(RelaySettingsRow, 'Copy username'),
+      );
       final hero = tester.getRect(find.byType(RelayHero));
       expect(hero.top - tester.getRect(find.byType(AppBar)).bottom, 24);
       expect(avatar.top - hero.top, 24);
@@ -191,6 +199,7 @@ void main() {
         '@alice',
         'Chat started on May 3, 2026',
         'Copy username',
+        'Saved messages',
       ]);
       expect(repository.watches, hasLength(1));
     });
@@ -232,7 +241,13 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 3));
 
-      expect(_texts(tester), ['Chat info', 'AL', '@alice', 'Copy username']);
+      expect(_texts(tester), [
+        'Chat info',
+        'AL',
+        '@alice',
+        'Copy username',
+        'Saved messages',
+      ]);
     });
 
     testWidgets('CI-64 it asks for no messages and no lookup', (tester) async {
@@ -272,10 +287,13 @@ void main() {
         '@alice',
         'Chat started on May 3, 2026',
         'Copy username',
+        'Saved messages',
       ]);
       final name = tester.getRect(find.text('@alice'));
       final date = tester.getRect(_date);
-      final copy = tester.getRect(find.byType(RelaySettingsRow));
+      final copy = tester.getRect(
+        find.widgetWithText(RelaySettingsRow, 'Copy username'),
+      );
       expect(date.top - name.bottom, 4);
       final hero = tester.getRect(find.byType(RelayHero));
       expect(hero.bottom - date.bottom, 24);
@@ -467,7 +485,7 @@ void main() {
       ];
       expect(
         [for (final node in nodes) node.label],
-        ['Chat info', '@alice', 'Copy username'],
+        ['Chat info', '@alice', 'Copy username', 'Saved messages'],
       );
       expect(nodes[1], isSemantics(isHeader: true, isButton: false));
       expect(nodes[2], isSemantics(isButton: true, hasTapAction: true));
@@ -486,7 +504,13 @@ void main() {
       ];
       expect(
         [for (final node in nodes) node.label],
-        ['Chat info', '@alice', 'Chat started on May 3, 2026', 'Copy username'],
+        [
+          'Chat info',
+          '@alice',
+          'Chat started on May 3, 2026',
+          'Copy username',
+          'Saved messages',
+        ],
       );
       expect(nodes[2], isSemantics(isHeader: false, isButton: false));
       semantics.dispose();

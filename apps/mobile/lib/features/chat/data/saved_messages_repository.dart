@@ -41,5 +41,5 @@ final savedMessagesRepositoryProvider = Provider<SavedMessagesRepository>(
   (ref) => throw UnimplementedError('SavedMessagesRepository is not connected'),
 );
 
-/// The entries remain hidden until the engine bridge is wired.
-final savedMessagesAvailableProvider = Provider<bool>((ref) => false);
+/// Whether people can save messages; the entries and marks follow it.
+final savedMessagesAvailableProvider = Provider<bool>((ref) => true);

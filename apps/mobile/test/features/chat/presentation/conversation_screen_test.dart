@@ -21,15 +21,20 @@ import 'package:relay/core/ui/tokens/relay_layout.dart';
 import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 
 import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/chat_fakes.dart';
 import '../../../support/chat_info_fakes.dart';
 import '../../../support/pump.dart';
+import '../../../support/saved_messages_fake.dart';
 
 List<Override> overrides(FakeChatRepository repository) => [
   chatRepositoryProvider.overrideWithValue(repository),
+  savedMessagesRepositoryProvider.overrideWithValue(
+    FakeSavedMessagesRepository(),
+  ),
 ];
 
 Future<void> pumpChat(

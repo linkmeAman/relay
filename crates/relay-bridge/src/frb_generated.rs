@@ -3856,7 +3856,8 @@ impl SseDecode for crate::api::chat::LoadSavedMessageOutcome {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::chat::LoadSavedMessageOutcome::Loaded,
-            1 => crate::api::chat::LoadSavedMessageOutcome::Gone,
+            1 => crate::api::chat::LoadSavedMessageOutcome::More,
+            2 => crate::api::chat::LoadSavedMessageOutcome::Gone,
             _ => unreachable!("Invalid variant for LoadSavedMessageOutcome: {}", inner),
         };
     }
@@ -5291,7 +5292,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat::LoadSavedMessageOutcome
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Loaded => 0.into_dart(),
-            Self::Gone => 1.into_dart(),
+            Self::More => 1.into_dart(),
+            Self::Gone => 2.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -6499,7 +6501,8 @@ impl SseEncode for crate::api::chat::LoadSavedMessageOutcome {
         <i32>::sse_encode(
             match self {
                 crate::api::chat::LoadSavedMessageOutcome::Loaded => 0,
-                crate::api::chat::LoadSavedMessageOutcome::Gone => 1,
+                crate::api::chat::LoadSavedMessageOutcome::More => 1,
+                crate::api::chat::LoadSavedMessageOutcome::Gone => 2,
                 _ => {
                     unimplemented!("");
                 }
