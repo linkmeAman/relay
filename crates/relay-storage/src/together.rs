@@ -257,7 +257,8 @@ impl Store {
     /// Finds, for `conversation_id` and two exact bodies, the first message from `own`
     /// (lowest sequence among confirmed messages, then waiting sends in insertion order) and
     /// the first confirmed message from the other person. Deleted or parked messages do not
-    /// count.
+    /// count. Only messages on this device are seen, so an older answer may be missing after
+    /// a snapshot reset.
     pub fn first_messages(
         &self,
         conversation_id: ConversationId,

@@ -8,6 +8,8 @@ use relay_storage::{
     ReportedCursors, Snapshot, Store,
 };
 use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 const KEY: [u8; 32] = [51; 32];
 const NOW: i64 = 1_798_700_000;
@@ -587,7 +589,7 @@ fn queue_pick_checks_and_queues_in_one_transaction() {
     );
     assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
 
-    // Unknown, blocked, or ended chat is refused.
+    // Unknown, blocked, ended, or deleted-peer chat is refused.
     let unknown = PendingSend {
         conversation_id: chat(99),
         ..pending(0x3012, first)
@@ -615,5 +617,82 @@ fn queue_pick_checks_and_queues_in_one_transaction() {
         store.queue_pick(own, first, second, &blocked).unwrap(),
         PickQueued::CannotShare
     );
+    store
+        .upsert_conversation(&ConversationRow {
+            contact_state: Some(ContactState {
+                blocked_by_me: false,
+                ended_by_me: true,
+                can_block: true,
+                can_report: true,
+            }),
+            ..conversation(2)
+        })
+        .unwrap();
+    assert_eq!(
+        store.queue_pick(own, first, second, &blocked).unwrap(),
+        PickQueued::CannotShare
+    );
+    store
+        .upsert_conversation(&ConversationRow {
+            peer_deleted: true,
+            ..conversation(1)
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .queue_pick(own, first, second, &pending(0x3014, first))
+            .unwrap(),
+        PickQueued::CannotShare
+    );
     assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+}
+
+#[test]
+fn simultaneous_picks_queue_only_one_answer() {
+    let (_dir, path, store) = new_store();
+    let other = Store::open(&path, &KEY).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = [
+        (store, pending(0x3020, "first")),
+        (other, pending(0x3021, "second")),
+    ]
+    .into_iter()
+    .map(|(mut store, send)| {
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || {
+            let own = id(0xa).parse().unwrap();
+            barrier.wait();
+            let result = store.queue_pick(own, "first", "second", &send);
+            (store, send, result)
+        })
+    })
+    .collect();
+    let attempts: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let mut outcomes = Vec::new();
+    for (mut store, send, result) in attempts {
+        // SQLite busy is reported as Database; retry after both threads have released their locks.
+        let outcome = match result {
+            Err(relay_storage::StorageError::Database) => {
+                store.queue_pick(id(0xa).parse().unwrap(), "first", "second", &send)
+            }
+            result => result,
+        }
+        .unwrap();
+        outcomes.push(outcome);
+        assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+    }
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|&&r| r == PickQueued::Queued)
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|&&r| r == PickQueued::AlreadyAnswered)
+            .count(),
+        1
+    );
 }
