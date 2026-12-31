@@ -1,8 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -43,7 +43,8 @@ class _CampfireTileState extends ConsumerState<CampfireTile> {
   void _open() {
     // Asked now, so that it is always today's.
     final today = ref.read(campfireDailyIdProvider)();
-    context.pushNamed(
+    pushOnce(
+      context,
       CampfireRoutes.name,
       pathParameters: {CampfireRoutes.puzzleParam: today},
     );

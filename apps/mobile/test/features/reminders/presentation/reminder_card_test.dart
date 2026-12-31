@@ -13,11 +13,21 @@ final _offer = ReminderOffer(
   conversationId: 'c-sam',
 );
 
-Widget _card({bool sentByMe = false, bool shown = true}) => Scaffold(
+Widget _card({
+  bool sentByMe = false,
+  bool shown = true,
+  String? peerHandle = 'sam',
+  bool peerDeleted = false,
+}) => Scaffold(
   body: ListView(
     children: [
       if (shown)
-        ReminderCard(offer: _offer, sentByMe: sentByMe, peerHandle: 'sam'),
+        ReminderCard(
+          offer: _offer,
+          sentByMe: sentByMe,
+          peerHandle: peerHandle,
+          peerDeleted: peerDeleted,
+        ),
     ],
   ),
 );
@@ -34,13 +44,19 @@ void main() {
   Future<ReminderApp> pump(
     WidgetTester tester, {
     bool sentByMe = false,
+    String? peerHandle = 'sam',
+    bool peerDeleted = false,
     DateTime? now,
   }) async {
     final app = ReminderApp(
       repository,
       alerts: alerts,
       now: now,
-      home: _card(sentByMe: sentByMe),
+      home: _card(
+        sentByMe: sentByMe,
+        peerHandle: peerHandle,
+        peerDeleted: peerDeleted,
+      ),
     );
     await app.pump(tester);
     return app;
@@ -100,6 +116,47 @@ void main() {
     expect(find.text('For both of you. @sam can add it.'), findsOneWidget);
     expect(find.text('Done'), findsOneWidget);
     expect(find.text('Add to my reminders'), findsNothing);
+  });
+
+  testWidgets('a deleted person is named so and can add nothing', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await pump(tester, peerHandle: 'gone-1234', peerDeleted: true);
+    expect(
+      tester.getSemantics(find.text('Buy milk')).label,
+      startsWith('Reminder from Deleted user\n'),
+    );
+
+    for (final list in [
+      <Reminder>[],
+      [reminder('milk', text: 'Buy milk', peer: 'sam')],
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      repository = FakeRemindersRepository(list);
+      await pump(
+        tester,
+        sentByMe: true,
+        peerHandle: 'gone-1234',
+        peerDeleted: true,
+      );
+      expect(find.text('For both of you.'), findsOneWidget);
+      expect(find.textContaining('can add it'), findsNothing);
+    }
+    semantics.dispose();
+  });
+
+  testWidgets('a person not known yet is not called deleted', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pump(tester, peerHandle: null);
+    expect(
+      tester.getSemantics(find.text('Buy milk')).label,
+      'Reminder\nBuy milk\nToday, around 18:00\nFor both of you.',
+    );
+    await tester.pumpWidget(const SizedBox());
+    await pump(tester, sentByMe: true, peerHandle: null);
+    expect(find.text('For both of you.'), findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('shows the time of my own list after I moved it', (tester) async {

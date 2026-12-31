@@ -529,6 +529,38 @@ void main() {
       });
     });
 
+    test('a second account waits its own two seconds', () {
+      fakeAsync((async) {
+        var repository = FakeChatRepository()..phase = ConnectionPhase.offline;
+        final providers = ProviderContainer(
+          overrides: [chatRepositoryProvider.overrideWith((_) => repository)],
+        );
+        addTearDown(providers.dispose);
+        providers.listen(connectionStatusProvider, (_, _) {});
+        async.elapse(const Duration(seconds: 1));
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(phase: ChatConnection.offline),
+        );
+
+        repository = FakeChatRepository()..phase = ConnectionPhase.offline;
+        providers.invalidate(chatRepositoryProvider);
+        async.elapse(const Duration(milliseconds: 1500));
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(phase: ChatConnection.offline),
+        );
+        async.elapse(ConnectionStatus.bannerThreshold);
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(
+            phase: ChatConnection.offline,
+            notLiveFor: ConnectionStatus.bannerThreshold,
+          ),
+        );
+      });
+    });
+
     test('keeps a server-update resync apart from updating (ADR-029)', () {
       fakeAsync((async) {
         final repository = FakeChatRepository()

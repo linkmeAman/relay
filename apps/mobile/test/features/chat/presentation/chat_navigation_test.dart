@@ -11,7 +11,9 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
+import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
@@ -215,6 +217,44 @@ void main() {
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
     expect(router.state.uri.path, AppRoutes.chats);
+  });
+
+  for (final (name, target, path) in [
+    ('a chat row', find.text('@alice'), '/conversations/c-1'),
+    ('the avatar', find.byType(RelayAvatarButton), AppRoutes.you),
+    ('New chat', find.byType(RelayFab), AppRoutes.newChat),
+  ]) {
+    testWidgets('two quick taps on $name open one page', (tester) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      // The second round shows that it opens again after going back.
+      for (var round = 0; round < 2; round += 1) {
+        await tester.tap(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, path);
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, AppRoutes.chats);
+        expect(router.canPop(), isFalse);
+      }
+    });
+  }
+
+  testWidgets('two quick taps on Start a chat open one page', (tester) async {
+    final router = await _pump(
+      tester,
+      AppRoutes.chats,
+      repository: FakeChatRepository()..conversations = [],
+    );
+    final start = find.byType(RelayButton);
+    await tester.tap(start);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.newChat);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.chats);
+    expect(router.canPop(), isFalse);
   });
 
   testWidgets('New chat is replaced by the chat it opens', (tester) async {

@@ -10,6 +10,7 @@ import '../../core/l10n/app_localizations.dart';
 import '../../core/ui/components/relay_sheet.dart';
 import '../../core/ui/components/relay_snackbar.dart';
 import '../../core/ui/formatting/relay_shown_name.dart';
+import '../../core/ui/navigation/push_once.dart';
 import '../../features/campfire/application/campfire_providers.dart';
 import '../../features/campfire/application/campfire_share.dart';
 import '../../features/campfire/application/fireside_providers.dart';
@@ -67,7 +68,7 @@ class TogetherExtras implements ChatExtras {
     tiles: [
       const CampfireTile(),
       if (reminders)
-        RemindersTile(onTap: () => context.pushNamed(AppRoutes.remindersName)),
+        RemindersTile(onTap: () => pushOnce(context, AppRoutes.remindersName)),
     ],
   );
 
@@ -93,19 +94,22 @@ class TogetherExtras implements ChatExtras {
       senderIsMe: senderIsMe,
     ),
     SharedReminderCard() => Consumer(
-      builder: (context, ref, _) => ReminderCard(
-        offer: ReminderOffer(
-          id: card.reminderId,
-          text: card.text,
-          dueAt: card.dueAt,
-          conversationId: conversationId,
-        ),
-        sentByMe: senderIsMe,
-        peerHandle: ref.watch(
-          chatPeerProvider(conversationId)
-              .select((peer) => peer.value?.handle ?? ''),
-        ),
-      ),
+      builder: (context, ref, _) {
+        final peer = ref.watch(
+          chatPeerProvider(conversationId).select((peer) => peer.value),
+        );
+        return ReminderCard(
+          offer: ReminderOffer(
+            id: card.reminderId,
+            text: card.text,
+            dueAt: card.dueAt,
+            conversationId: conversationId,
+          ),
+          sentByMe: senderIsMe,
+          peerHandle: peer?.handle,
+          peerDeleted: peer?.deleted ?? false,
+        );
+      },
     ),
     ReminderFinishedCard(:final text) => ReminderDoneCard(text: text),
   };
@@ -144,10 +148,20 @@ class TogetherExtras implements ChatExtras {
   @override
   List<ChatExtraAction> actions(BuildContext context, String conversationId) {
     final l10n = AppLocalizations.of(context);
-    final (today, solved) = _read(context, (container) {
+    final (today, canShare) = _read(context, (container) {
       final id = container.read(campfireDailyIdProvider)();
       final game = container.read(campfireTodayProvider).value;
-      return (id, game != null && game.puzzleId == id && game.isSolved);
+      final chat = _known(
+        container.read(conversationSummaryProvider(conversationId)),
+      );
+      return (
+        id,
+        game != null &&
+            game.puzzleId == id &&
+            game.isSolved &&
+            chat != null &&
+            _takesMessages(chat),
+      );
     });
     return [
       if (reminders)
@@ -156,7 +170,7 @@ class TogetherExtras implements ChatExtras {
           icon: Icons.notifications_none_rounded,
           onTap: () => _newReminder(context, conversationId),
         ),
-      if (solved)
+      if (canShare)
         ChatExtraAction(
           label: l10n.togetherShareToday,
           icon: campfireIcon,
@@ -252,20 +266,25 @@ class TogetherExtras implements ChatExtras {
     final summary = summaryAsync.isLoading || summaryAsync.retrying
         ? null
         : summaryAsync.value;
-    final canAnswer =
-        summary == null ||
-        (!summary.peerDeleted &&
-            summary.contactState?.blockedByMe != true &&
-            summary.contactState?.endedByMe != true);
     return (
       peerName: peer == null
           ? null
           : peer.deleted
           ? l10n.deletedUser
           : shownName(context, '@${peer.handle}'),
-      canAnswer: canAnswer,
+      canAnswer: summary == null || _takesMessages(summary),
     );
   }
+
+  /// The chat, or null while it is being read and after a failed read.
+  static ConversationItem? _known(AsyncValue<ConversationItem?> chat) =>
+      chat.isLoading || chat.retrying || chat.hasError ? null : chat.value;
+
+  /// Whether something can be sent into [chat].
+  static bool _takesMessages(ConversationItem chat) =>
+      !chat.peerDeleted &&
+      chat.contactState?.blockedByMe != true &&
+      chat.contactState?.endedByMe != true;
 
   static Future<void> _shareHere(
     BuildContext context,
