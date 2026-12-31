@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
@@ -25,6 +24,7 @@ import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/components/relay_status_icon.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -91,7 +91,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
             RelayAvatarButton(
               handle: myHandle,
               tooltip: l10n.youTitle,
-              onPressed: () => context.pushNamed(AppRoutes.youName),
+              onPressed: () => pushOnce(context, AppRoutes.youName),
             ),
             const SizedBox(width: RelaySpacing.sm),
           ],
@@ -105,7 +105,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                 label: l10n.actionNewChat,
                 icon: Icons.add_comment_rounded,
                 extended: _fabExtended,
-                onPressed: () => context.pushNamed(AppRoutes.newChatName),
+                onPressed: () => pushOnce(context, AppRoutes.newChatName),
               ),
             )
           : null,
@@ -160,7 +160,7 @@ class _NoChats extends ConsumerWidget {
         label: l10n.actionStartChat,
         icon: Icons.add_comment_rounded,
         size: RelayButtonSize.large,
-        onPressed: () => context.pushNamed(AppRoutes.newChatName),
+        onPressed: () => pushOnce(context, AppRoutes.newChatName),
       ),
     );
     return Center(
@@ -445,7 +445,8 @@ class _ChatRowItem extends ConsumerWidget {
         time,
         spokenPreview,
       ),
-      onTap: () => context.pushNamed(
+      onTap: () => pushOnce(
+        context,
         AppRoutes.conversationName,
         pathParameters: {AppRoutes.conversationIdParam: item.id},
       ),

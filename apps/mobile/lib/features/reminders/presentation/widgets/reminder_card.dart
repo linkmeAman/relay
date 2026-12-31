@@ -26,13 +26,17 @@ class ReminderCard extends ConsumerWidget {
     required this.offer,
     required this.sentByMe,
     required this.peerHandle,
+    this.peerDeleted = false,
   });
 
   final ReminderOffer offer;
   final bool sentByMe;
 
-  /// The other person of the chat, without the `@`.
-  final String peerHandle;
+  /// The other person of the chat, without the `@`; null while not known.
+  final String? peerHandle;
+
+  /// The handle of a deleted account is a placeholder and never shown.
+  final bool peerDeleted;
 
   Future<void> _run(
     BuildContext context,
@@ -90,7 +94,10 @@ class ReminderCard extends ConsumerWidget {
             now: now,
             refused: refused,
           );
-    final person = reminderPerson(context, peerHandle);
+    final handle = peerHandle;
+    final person = handle == null || peerDeleted
+        ? null
+        : reminderPerson(context, handle);
     final title = mine?.text ?? offer.text;
     // The alert comes at the time on the person's own list.
     final when = reminderWhen(context, mine?.dueAt ?? offer.dueAt, now);
@@ -98,7 +105,13 @@ class ReminderCard extends ConsumerWidget {
       icon: state == ReminderCardState.done
           ? Icons.check_rounded
           : Icons.notifications_none_rounded,
-      from: sentByMe ? l10n.remindersCardYours : l10n.remindersCardFrom(person),
+      from: sentByMe
+          ? l10n.remindersCardYours
+          : peerDeleted
+          ? l10n.remindersCardFrom(l10n.deletedUser)
+          : person == null
+          ? l10n.remindersOptionsTitle
+          : l10n.remindersCardFrom(person),
       title: title,
       when: when,
       status: switch (state) {
@@ -106,8 +119,10 @@ class ReminderCard extends ConsumerWidget {
         ReminderCardState.offered => l10n.remindersCardForBoth,
         ReminderCardState.refused => l10n.remindersCardRefused,
         ReminderCardState.mine when !sentByMe => l10n.remindersCardMine,
-        ReminderCardState.mine ||
-        ReminderCardState.sent => l10n.remindersCardSent(person),
+        ReminderCardState.mine || ReminderCardState.sent =>
+          person == null
+              ? l10n.remindersCardForBoth
+              : l10n.remindersCardSent(person),
         ReminderCardState.done => l10n.remindersCardDone,
         ReminderCardState.passed => l10n.remindersCardPassed,
       },

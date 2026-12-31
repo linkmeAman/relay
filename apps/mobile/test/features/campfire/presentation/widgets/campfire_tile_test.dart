@@ -14,6 +14,19 @@ void main() {
     expect(app.location, '/campfire/$campfireDailyId');
   });
 
+  testWidgets('two quick taps open the puzzle once', (tester) async {
+    final app = CampfireApp(repository: knownCampfire());
+    await app.pump(tester, puzzleId: null);
+    final tile = find.text("Today's puzzle is ready");
+    await tester.tap(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(app.location, '/campfire/$campfireDailyId');
+    app.router.pop();
+    await tester.pumpAndSettle();
+    expect(app.location, '/');
+  });
+
   testWidgets('tells the time in words to a screen reader', (tester) async {
     final handle = tester.ensureSemantics();
     await CampfireApp(repository: knownCampfire(game: solvedCampfireGame()))

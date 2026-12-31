@@ -183,7 +183,11 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
   @override
   ConnectionStatus build() {
     final repository = ref.watch(chatRepositoryProvider);
-    ref.onDispose(() => _threshold?.cancel());
+    ref.onDispose(() {
+      _threshold?.cancel();
+      // The next account waits anew: this notifier stays.
+      _threshold = null;
+    });
     try {
       final subscription = repository.watchConnection().listen(
         _onPhase,
