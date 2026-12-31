@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark of ic_launcher_foreground, white and without its margin, for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="53" android:viewportHeight="53">
+    <group android:translateX="-27.75" android:translateY="-27.5">
+        <path android:pathData="M36.5,71 V41" android:strokeColor="#FFFFFF"
+            android:strokeWidth="13" android:strokeLineCap="round"/>
+        <path android:pathData="M36.5,56 C36.5,45 43.5,38 54,38" android:strokeColor="#FFFFFF"
+            android:fillColor="#00000000" android:strokeWidth="13" android:strokeLineCap="round"/>
+        <path android:pathData="M63.5,38 a7.5,7.5 0 1,0 15,0 a7.5,7.5 0 1,0 -15,0"
+            android:fillColor="#FFFFFF"/>
+    </group>
+</vector>
