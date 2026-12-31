@@ -3024,6 +3024,12 @@ abstract class AppLocalizations {
   /// **'Done: {text}'**
   String chatCardReminderDone(String text);
 
+  /// Chat list: the newest message says that its sender solved a puzzle.
+  ///
+  /// In en, this message translates to:
+  /// **'Campfire puzzle solved'**
+  String get chatCardPuzzle;
+
   /// Title of the reminders page and its tile on Chats.
   ///
   /// In en, this message translates to:
@@ -4049,6 +4055,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tomorrow is another night.'**
   String get campfireNightTomorrow;
+
+  /// Choice of the + button in a chat: play the puzzle of the day.
+  ///
+  /// In en, this message translates to:
+  /// **'Today\'s puzzle'**
+  String get togetherPlayToday;
+
+  /// Choice of the + button in a chat: send the solved puzzle of the day to this chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Share today\'s puzzle'**
+  String get togetherShareToday;
 }
 
 class _AppLocalizationsDelegate

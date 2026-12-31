@@ -37,18 +37,27 @@ void main() {
       const ReminderFinishedCard(reminderId: 'r', text: 'Milk'),
     );
   });
-
-  test('a puzzle or a fireside answer stays plain text', () {
-    for (final card in const [
-      bridge.MessageCard(
-        kind: bridge.MessageCardKind.campfire,
-        id: 'd-2026-12-31',
-        text: '',
-        dueAt: 0,
-        seconds: 222,
-        hints: 1,
+  test('maps Campfire cards', () {
+    expect(
+      mapMessageCard(
+        const bridge.MessageCard(
+          kind: bridge.MessageCardKind.campfire,
+          id: 'd-2026-12-31',
+          text: '',
+          dueAt: 0,
+          seconds: 222,
+          hints: 1,
+        ),
       ),
-      bridge.MessageCard(
+      const PuzzleCard(puzzleId: 'd-2026-12-31', seconds: 222, hints: 1),
+    );
+  });
+
+  test('maps Pick cards and ignores pick without choice', () {
+    expect(mapMessageCard(null), isNull);
+
+    final first = mapMessageCard(
+      const bridge.MessageCard(
         kind: bridge.MessageCardKind.pick,
         id: '2026-12-31',
         text: '',
@@ -57,8 +66,39 @@ void main() {
         hints: 0,
         choice: bridge.FiresideChoice.first,
       ),
-    ]) {
-      expect(mapMessageCard(card), isNull, reason: card.kind.name);
-    }
+    );
+    expect(first, const PickCard(day: '2026-12-31', choice: PickChoice.first));
+    expect(
+      first.hashCode,
+      const PickCard(day: '2026-12-31', choice: PickChoice.first).hashCode,
+    );
+
+    final second = mapMessageCard(
+      const bridge.MessageCard(
+        kind: bridge.MessageCardKind.pick,
+        id: '2026-12-30',
+        text: '',
+        dueAt: 0,
+        seconds: 0,
+        hints: 0,
+        choice: bridge.FiresideChoice.second,
+      ),
+    );
+    expect(
+      second,
+      const PickCard(day: '2026-12-30', choice: PickChoice.second),
+    );
+
+    final missingChoice = mapMessageCard(
+      const bridge.MessageCard(
+        kind: bridge.MessageCardKind.pick,
+        id: '2026-12-31',
+        text: '',
+        dueAt: 0,
+        seconds: 0,
+        hints: 0,
+      ),
+    );
+    expect(missingChoice, isNull);
   });
 }

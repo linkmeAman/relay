@@ -55,6 +55,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/reminder_fakes.dart';
 import '../../support/taste_fakes.dart';
 
 class _App {
@@ -85,6 +86,7 @@ class _App {
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
+        ...reminderOverrides(FakeRemindersRepository()),
         // As in bootstrap: another account, another area.
         tasteAccountProvider.overrideWith(
           (ref) => ref.watch(
@@ -702,6 +704,7 @@ void main() {
         AppRoutes.settings,
         AppRoutes.blockedPeople,
         AppRoutes.licenses,
+        AppRoutes.reminders,
       ]) {
         await app.go(tester, path);
         expect(find.byType(RelayNavBar), findsNothing, reason: path);

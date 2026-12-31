@@ -1764,6 +1764,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get chatCardPuzzle => 'Campfire puzzle solved';
+
+  @override
   String get remindersTitle => 'Reminders';
 
   @override
@@ -2423,4 +2426,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get campfireNightTomorrow => 'Tomorrow is another night.';
+
+  @override
+  String get togetherPlayToday => 'Today\'s puzzle';
+
+  @override
+  String get togetherShareToday => 'Share today\'s puzzle';
 }

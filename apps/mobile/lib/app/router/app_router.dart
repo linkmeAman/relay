@@ -33,6 +33,7 @@ import '../../features/settings/presentation/screens/delete_account_screen.dart'
 import '../screens/boot_screen.dart';
 import '../taste_switch.dart';
 import '../update_required_provider.dart';
+import 'campfire_route.dart';
 import 'page_stack_observer.dart';
 import 'routes.dart';
 import 'taste_routes.dart';
@@ -86,9 +87,11 @@ bool _isChatPath(String path) {
 }
 
 /// Screens only a signed-in user may see: declared signed-in routes, a chat
-/// and the pages over it.
+/// and the pages over it, and a puzzle.
 bool _isSignedInPath(String path) =>
-    _signedInExactPaths.contains(path) || _isChatPath(path);
+    _signedInExactPaths.contains(path) ||
+    _isChatPath(path) ||
+    isCampfirePath(path);
 
 /// The redirect guard (UIA-033, `design/12` §3) as a pure function of the
 /// session [status], the app-wide [updateRequired] flag and the requested
@@ -402,6 +405,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         chatsRoute(),
         youRoute(),
       ],
+      campfireRoute(
+        page: _drillDown,
+        topBanner: () => CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+      ),
       GoRoute(
         path: AppRoutes.reminders,
         name: AppRoutes.remindersName,

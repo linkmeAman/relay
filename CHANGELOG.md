@@ -7,10 +7,12 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 An older version of the app can't open the chats on the phone afterwards. The server doesn't need an update for the new features.
 
 ### Added
+- Campfire: a daily puzzle with one of four kinds of night that can add a rule, hints and practice puzzles. It works offline and saves progress on this phone. You can share your time in a chat.
+- Fireside question: one question a day in a chat behind "+". Each person sees the other’s answer after answering. Questions are in English.
 - Reminders on Android: write down what to remember and when, with quick choices such as "In 1 hour". Relay alerts you at that time without a connection. Open the list at the top of Chats, mark a reminder as done, move it or delete it. The app asks for the permission to alert you only when you set your first reminder, and says why.
 - Share a reminder in a chat: "+" beside the message box, then "New reminder" and "Both of us". The other person gets a card and decides whether to add it to their own reminders. When one of you is done, the other one sees it.
 - "Remind me" on a message makes a reminder from its text, for you or for both of you.
-- An older version of the app and the terminal client show a shared reminder as a normal message with one technical line at the end.
+- Older apps and the terminal client show reminders, Campfire and fireside question cards as normal messages with one technical line at the end; the answer is readable there.
 
 ## [0.3.0] - 2026-12-28
 

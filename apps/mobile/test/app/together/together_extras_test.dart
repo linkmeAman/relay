@@ -1,12 +1,25 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/app/together/chat_campfire_picker.dart';
 import 'package:relay/app/together/together_extras.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/components/relay_message_card.dart';
+import 'package:relay/core/ui/components/relay_sheet.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
+import 'package:relay/features/campfire/domain/fireside_models.dart';
+import 'package:relay/features/campfire/presentation/campfire_routes.dart';
+import 'package:relay/features/campfire/presentation/widgets/campfire_card.dart';
+import 'package:relay/features/campfire/presentation/widgets/campfire_tile.dart';
+import 'package:relay/features/campfire/presentation/widgets/fireside_card.dart';
+import 'package:relay/features/campfire/presentation/widgets/fireside_parts.dart';
+import 'package:relay/features/campfire/presentation/widgets/fireside_sheet.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/domain/message_card.dart';
@@ -17,15 +30,20 @@ import 'package:relay/features/reminders/presentation/widgets/new_reminder_sheet
 import 'package:relay/features/reminders/presentation/widgets/reminder_card.dart';
 import 'package:relay/features/reminders/presentation/widgets/reminders_tile.dart';
 
+import '../../support/campfire_fakes.dart';
 import '../../support/chat_fakes.dart';
+import '../../support/fireside_fakes.dart';
 import '../../support/reminder_fakes.dart';
 
 /// Chats and one chat with the real tiles, cards and sheet in them.
 class _Together {
-  _Together({this.reminders = true});
+  _Together({this.reminders = true, this.clock});
 
   final bool reminders;
+  final DateTime Function()? clock;
   final chat = FakeChatRepository();
+  final campfire = FakeCampfireRepository();
+  final fireside = FakeFiresideRepository();
   final list = FakeRemindersRepository();
 
   late final GoRouter router = GoRouter(
@@ -35,6 +53,11 @@ class _Together {
       GoRoute(
         path: '/chat',
         builder: (_, _) => const ConversationScreen(conversationId: 'c-1'),
+      ),
+      GoRoute(
+        path: '/campfire/:${CampfireRoutes.puzzleParam}',
+        name: CampfireRoutes.name,
+        builder: (_, state) => Text('PUZZLE ${state.uri.path}'),
       ),
       GoRoute(
         path: AppRoutes.reminders,
@@ -56,13 +79,16 @@ class _Together {
     addTearDown(tester.view.reset);
     addTearDown(router.dispose);
     router.go(location);
+    final picker = ChatCampfirePicker(repository: chat, games: campfire);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           chatRepositoryProvider.overrideWithValue(chat),
+          ...campfireOverrides(campfire, picker: picker, clock: clock),
+          ...firesideOverrides(fireside, includeClock: false),
           ...reminderOverrides(list),
           chatExtrasProvider.overrideWithValue(
-            reminders ? const TogetherExtras() : null,
+            TogetherExtras(reminders: reminders),
           ),
         ],
         child: MaterialApp.router(
@@ -98,6 +124,7 @@ class _Together {
   ]);
 }
 
+const _puzzle = PuzzleCard(puzzleId: campfireDailyId, seconds: 200, hints: 1);
 final _shared = SharedReminderCard(
   reminderId: 'r-1',
   text: 'Buy oat milk',
@@ -115,33 +142,109 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('Chats shows the reminder tile and opens its page', (
+  testWidgets('Chats shows both tiles and they open their pages', (
     tester,
   ) async {
     final app = _Together();
     await app.pump(tester, location: '/');
+    expect(find.byType(CampfireTile), findsOneWidget);
     await tester.tap(find.byType(RemindersTile));
     await tester.pumpAndSettle();
     expect(find.text('REMINDERS'), findsOneWidget);
+
+    app.router.pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CampfireTile));
+    await tester.pumpAndSettle();
+    expect(find.text('PUZZLE /campfire/$campfireDailyId'), findsOneWidget);
   });
 
-  testWidgets('the tile fits a small screen with large text', (tester) async {
+  testWidgets('without alarms only Campfire is there', (tester) async {
+    final app = _Together(reminders: false);
+    await app.pump(tester, location: '/');
+    expect(find.byType(CampfireTile), findsOneWidget);
+    expect(find.byType(RemindersTile), findsNothing);
+
+    app.router.go('/chat');
+    await tester.pumpAndSettle();
+    await openMenu(tester);
+    expect(find.text(l10n.remindersNew), findsNothing);
+    expect(find.text(l10n.togetherPlayToday), findsOneWidget);
+  });
+
+  testWidgets('without alarms a shared reminder stays a text', (tester) async {
+    final app = _Together(reminders: false)..show(_shared);
+    await app.pump(tester);
+    expect(find.byType(ReminderCard), findsNothing);
+    expect(find.text('the text of the message'), findsOneWidget);
+    expect(find.byTooltip(l10n.chatAdd), findsOneWidget);
+  });
+
+  testWidgets('the tiles fit a small screen with large text', (tester) async {
     await _Together().pump(
       tester,
       location: '/',
       size: const Size(320, 640),
       textScale: 2,
     );
-    expect(find.byType(RemindersTile), findsOneWidget);
     expect(tester.takeException(), isNull);
+    expect(
+      tester.getTopLeft(find.byType(RemindersTile)).dy,
+      greaterThan(tester.getBottomLeft(find.byType(CampfireTile)).dy),
+    );
   });
 
-  testWidgets('without alarms a shared reminder stays text', (tester) async {
-    final app = _Together(reminders: false)..show(_shared);
+  testWidgets('a time stays hidden until the puzzle is solved here too', (
+    tester,
+  ) async {
+    final app = _Together()..show(_puzzle);
     await app.pump(tester);
-    expect(find.byType(ReminderCard), findsNothing);
-    expect(find.text('the text of the message'), findsOneWidget);
-    expect(find.byTooltip(l10n.chatAdd), findsNothing);
+    expect(find.byType(CampfireCard), findsOneWidget);
+    expect(find.textContaining('3:20'), findsNothing);
+
+    await tester.tap(find.text(l10n.campfireCardPlay));
+    await tester.pumpAndSettle();
+    expect(find.text('PUZZLE /campfire/$campfireDailyId'), findsOneWidget);
+    app.campfire.games[campfireDailyId] = solvedCampfireGame();
+    app.router.pop();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('3:20'), findsOneWidget);
+    expect(find.textContaining('3:42'), findsOneWidget);
+  });
+
+  testWidgets('today\'s solved puzzle is shared from the menu', (tester) async {
+    final app = _Together();
+    app.campfire.games[campfireDailyId] = solvedCampfireGame();
+    await app.pump(tester);
+    await openMenu(tester);
+    await tester.tap(find.text(l10n.togetherShareToday));
+    await tester.pumpAndSettle();
+    expect(
+      app.chat.messages['c-1']!.map((each) => each.text),
+      contains('Campfire $campfireDailyId'),
+    );
+  });
+
+  testWidgets('the menu follows the day while the chat is open', (
+    tester,
+  ) async {
+    var now = campfireDay;
+    final app = _Together(clock: () => now);
+    app.campfire.games[campfireDailyId] = solvedCampfireGame();
+    app.campfire.games['d-2027-01-01'] = solvedCampfireGame(
+      puzzleId: 'd-2027-01-01',
+    );
+    await app.pump(tester);
+    now = DateTime(2027);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    await openMenu(tester);
+    await tester.tap(find.text(l10n.togetherShareToday));
+    await tester.pumpAndSettle();
+    expect(
+      app.chat.messages['c-1']!.map((each) => each.text),
+      contains('Campfire d-2027-01-01'),
+    );
   });
 
   testWidgets('a shared reminder is added from its card', (tester) async {
@@ -179,6 +282,304 @@ void main() {
     );
   });
 
+  test('blocked, ended and deleted chats are not offered', () async {
+    ContactState contact({bool blocked = false, bool ended = false}) =>
+        ContactState(blockedByMe: blocked, endedByMe: ended, canBlock: true);
+    final chat = FakeChatRepository()
+      ..conversations = [
+        conversation(),
+        conversation(id: 'c-2', peerDeleted: true),
+        conversation(id: 'c-3', contact: contact(blocked: true)),
+        conversation(id: 'c-4', contact: contact(ended: true)),
+        conversation(id: 'c-5', peerHandle: 'bob', contact: contact()),
+      ];
+    final picker = ChatCampfirePicker(
+      repository: chat,
+      games: FakeCampfireRepository(),
+    );
+    expect(await picker.chats(), [
+      (id: 'c-1', name: '@alice'),
+      (id: 'c-5', name: '@bob'),
+    ]);
+    chat.failures['send'] = const RelayFailure(RelayErrorCode.internal);
+    await expectLater(
+      picker.share('c-1', campfireDailyId),
+      throwsA(isA<RelayFailure>()),
+    );
+  });
+
+  for (final reminders in [true, false]) {
+    testWidgets('fireside works in menu and chat with reminders=$reminders', (
+      tester,
+    ) async {
+      final app = _Together(reminders: reminders);
+      await app.pump(tester);
+      await openMenu(tester);
+      expect(find.text(l10n.firesideTitle), findsOneWidget);
+      await tester.tap(find.text(l10n.firesideTitle));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FiresideSheet), findsOneWidget);
+      expect(find.text('Mountains or sea?'), findsOneWidget);
+      await tester.tap(find.text('Sea'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideSheet), findsNothing);
+      expect(app.fireside.answerCalls, hasLength(1));
+
+      // PickCard shows on phones with and without alarms.
+      app.show(
+        const PickCard(day: firesideTodayId, choice: PickChoice.second),
+        mine: true,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideCard), findsOneWidget);
+      expect(find.text('You chose sea.'), findsOneWidget);
+    });
+  }
+
+  testWidgets('a new message in the chat completes the fireside pair', (
+    tester,
+  ) async {
+    final app = _Together();
+    app.fireside.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+      mine: FiresidePick.first,
+    );
+    app.show(
+      const PickCard(day: firesideTodayId, choice: PickChoice.first),
+      mine: true,
+    );
+    await app.pump(tester);
+    expect(find.text('You chose mountains.'), findsOneWidget);
+
+    // Peer sends their answer without notifying FiresideRepository directly:
+    // watchChat hears the new message and refreshes the card.
+    app.fireside.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+      mine: FiresidePick.first,
+      theirs: FiresidePick.first,
+    );
+    app.chat.setMessages('c-1', [
+      message(
+        id: 'm-2',
+        mine: false,
+        sequence: 2,
+        card: const PickCard(day: firesideTodayId, choice: PickChoice.first),
+      ),
+      ...app.chat.messages['c-1']!,
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(FiresideCard), findsNWidgets(2));
+    expect(find.byType(FiresideComparison), findsOneWidget);
+    expect(find.text('You chose mountains.'), findsOneWidget);
+    expect(find.text('You both chose mountains!'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(FiresideCard),
+        matching: find.text('@alice'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'a chat with both cards shows one comparison when the peer answered first',
+    (tester) async {
+      final app = _Together();
+      app.fireside.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+        theirs: FiresidePick.first,
+      );
+      app.show(
+        const PickCard(day: firesideTodayId, choice: PickChoice.first),
+        mine: false,
+      );
+      await app.pump(tester);
+      expect(find.text('@alice answered. And you?'), findsOneWidget);
+
+      await tester.tap(find.text('Sea'));
+      app.chat.setMessages('c-1', [
+        message(
+          id: 'm-2',
+          mine: true,
+          sequence: 2,
+          card: const PickCard(day: firesideTodayId, choice: PickChoice.second),
+        ),
+        ...app.chat.messages['c-1']!,
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FiresideCard), findsNWidgets(2));
+      expect(find.byType(FiresideComparison), findsOneWidget);
+      expect(find.text('You chose sea.'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(FiresideCard),
+          matching: find.text('@alice'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'blocked, ended and deleted chats disable fireside card buttons',
+    (tester) async {
+      for (final summary in [
+        conversation(
+          contact: const ContactState(
+            blockedByMe: true,
+            endedByMe: false,
+            canBlock: true,
+          ),
+        ),
+        conversation(
+          contact: const ContactState(
+            blockedByMe: false,
+            endedByMe: true,
+            canBlock: true,
+          ),
+        ),
+        conversation(peerDeleted: true),
+      ]) {
+        final app = _Together();
+        app.chat.conversations = [summary];
+        app.fireside.setAnswers(
+          'c-1',
+          firesideTodayId,
+          theirs: FiresidePick.second,
+        );
+        app.show(
+          const PickCard(day: firesideTodayId, choice: PickChoice.second),
+          mine: false,
+        );
+        await app.pump(tester, location: '/chat');
+        expect(find.text(l10n.firesideCannotAnswer), findsOneWidget);
+        expect(find.text('Mountains'), findsNothing);
+        expect(find.text('Sea'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      }
+    },
+  );
+
+  testWidgets(
+    'received fireside card hides Copy text until answered, then offers it',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      bool hasLongPressAction() => tester
+          .getSemantics(find.bySemanticsLabel(RegExp(r'(?:^|\n)@alice, ')))
+          .getSemanticsData()
+          .hasAction(SemanticsAction.longPress);
+
+      // 1. Read failure: no Copy text, no menu, no long-press semantics action.
+      final app = _Together();
+      app.fireside.answersFailure = const RelayFailure(RelayErrorCode.network);
+      app.show(
+        const PickCard(day: firesideTodayId, choice: PickChoice.second),
+        mine: false,
+      );
+      await app.pump(tester);
+      expect(hasLongPressAction(), isFalse);
+      await tester.longPress(find.byType(RelayMessageCard));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.actionCopyText), findsNothing);
+      expect(find.byType(RelaySheetBody), findsNothing);
+
+      // 2. Loaded but unanswered: still no Copy text, no menu, no semantics action.
+      app.fireside
+        ..answersFailure = null
+        ..stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+          theirs: FiresidePick.second,
+        );
+      await tester.tap(find.text(l10n.actionRetry));
+      await tester.pumpAndSettle();
+      expect(hasLongPressAction(), isFalse);
+      await tester.longPress(find.byType(RelayMessageCard));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.actionCopyText), findsNothing);
+      expect(find.byType(RelaySheetBody), findsNothing);
+
+      // 3. After answering: long-press action and Copy text appear.
+      await tester.tap(find.text('Mountains'));
+      await tester.pumpAndSettle();
+      expect(hasLongPressAction(), isTrue);
+      await tester.longPress(find.byType(RelayMessageCard));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.actionCopyText));
+      await tester.pumpAndSettle();
+      expect(copied, ['the text of the message']);
+      handle.dispose();
+    },
+  );
+
+  testWidgets(
+    'fireside result is announced once on answer and not on open or scroll',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      Map<int, String> liveRegions() {
+        final found = <int, String>{};
+        void visit(SemanticsNode node) {
+          final data = node.getSemanticsData();
+          if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
+          node.visitChildren((child) {
+            visit(child);
+            return true;
+          });
+        }
+
+        visit(tester.getSemantics(find.byType(MaterialApp)));
+        return found;
+      }
+
+      final app = _Together();
+      app.fireside.setAnswers(
+        'c-1',
+        '2026-12-30',
+        mine: FiresidePick.first,
+        theirs: FiresidePick.second,
+      );
+      app.chat.setMessages('c-1', [
+        for (var i = 0; i < 30; i++)
+          message(id: 'm-$i', sequence: i + 2, text: 'filler message $i'),
+        message(
+          id: 'm-old-pick',
+          mine: false,
+          sequence: 1,
+          card: const PickCard(day: '2026-12-30', choice: PickChoice.second),
+        ),
+      ]);
+      await app.pump(tester);
+      expect(liveRegions(), isEmpty);
+
+      // Scroll up to the old answered card and back down: no live region.
+      final list = find.byType(ListView);
+      await tester.drag(list, const Offset(0, 3000));
+      await tester.pumpAndSettle();
+      expect(find.byType(FiresideCard), findsOneWidget);
+      expect(liveRegions(), isEmpty);
+
+      await tester.drag(list, const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(liveRegions(), isEmpty);
+      handle.dispose();
+    },
+  );
+
   for (final (name, contact, deleted, canShare) in [
     (
       'normal',
@@ -207,7 +608,7 @@ void main() {
         conversation(contact: contact, peerDeleted: deleted),
       ];
       await app.pump(tester);
-      const TogetherExtras().remindMe(
+      const TogetherExtras(reminders: true).remindMe(
         tester.element(find.byType(ConversationScreen)),
         'c-1',
         'Remember this',
