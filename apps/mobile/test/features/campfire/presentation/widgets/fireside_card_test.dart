@@ -337,6 +337,64 @@ void main() {
     expect(find.widgetWithText(RelayButton, 'Sea'), findsOneWidget);
   });
 
+  testWidgets('unanswered choices survive a refresh error and can be sent', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
+    await _pump(tester, repository: repo);
+    expect(find.byType(RelayButton), findsNWidgets(2));
+
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(repo.answersCalls, 2);
+    expect(find.byType(RelayBanner), findsNothing);
+    for (final label in ['Mountains', 'Sea']) {
+      final button = tester.widget<RelayButton>(
+        find.widgetWithText(RelayButton, label),
+      );
+      expect(button.onPressed, isNotNull);
+    }
+
+    repo.answersFailure = null;
+    await tester.tap(find.text('Sea'));
+    await tester.pumpAndSettle();
+    expect(repo.answerCalls, hasLength(1));
+    expect(repo.answerCalls.single.choice, FiresidePick.second);
+    expect(find.byType(FiresideComparison), findsOneWidget);
+    expect(find.text('You both chose sea!'), findsOneWidget);
+  });
+
+  testWidgets('already answered on another device shows the first answer', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository()
+      ..setAnswers('c-1', firesideTodayId, theirs: FiresidePick.second);
+    final gate = repo.answerGate = Completer<void>();
+    await _pump(tester, repository: repo);
+
+    await tester.tap(find.text('Sea'));
+    await tester.pump();
+    repo.stored[('c-1', firesideTodayId)] = const FiresideAnswers(
+      mine: FiresidePick.first,
+      theirs: FiresidePick.second,
+    );
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(repo.answerCalls, hasLength(1));
+    expect(repo.answerCalls.single.choice, FiresidePick.second);
+    final comparison = tester.widget<FiresideComparison>(
+      find.byType(FiresideComparison),
+    );
+    expect(comparison.mine, FiresidePick.first);
+    expect(comparison.theirs, FiresidePick.second);
+    expect(find.text('Mountains'), findsOneWidget);
+    expect(find.text('Sea'), findsOneWidget);
+    expect(find.text('You both chose sea!'), findsNothing);
+  });
+
   testWidgets('known comparison survives refresh error and uses neutral name', (
     tester,
   ) async {

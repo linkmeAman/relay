@@ -290,6 +290,35 @@ void main() {
     expect(find.text('Tomorrow there is a new one.'), findsOneWidget);
   });
 
+  testWidgets('unanswered choices survive a refresh error and can be sent', (
+    tester,
+  ) async {
+    final repo = FakeFiresideRepository();
+    await _openSheet(tester, repository: repo);
+    expect(find.byType(RelayButton), findsNWidgets(2));
+
+    repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+    repo.notifyAll();
+    await tester.pumpAndSettle();
+    expect(repo.answersCalls, 2);
+    expect(find.byType(RelayBanner), findsNothing);
+    for (final label in ['Mountains', 'Sea']) {
+      final button = tester.widget<RelayButton>(
+        find.widgetWithText(RelayButton, label),
+      );
+      expect(button.onPressed, isNotNull);
+    }
+
+    repo.answersFailure = null;
+    await tester.tap(find.text('Sea'));
+    await tester.pumpAndSettle();
+    expect(repo.answerCalls, hasLength(1));
+    expect(repo.answerCalls.single.choice, FiresidePick.second);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('You chose sea.'), findsOneWidget);
+  });
+
   testWidgets('known comparison survives refresh error with neutral name', (
     tester,
   ) async {
