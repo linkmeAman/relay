@@ -24,7 +24,8 @@ Future<CampfireBoard>  campfireHint({required String puzzleId , required Platfor
 /// Identifiers of the solved daily puzzles from one to another, both included.
 Future<List<String>>  campfireSolvedDays({required String fromId , required String toId }) => RustLib.instance.api.crateApiTogetherCampfireSolvedDays(fromId: fromId, toId: toId);
 
-/// Which of these puzzles the user has solved; identifiers that aren't valid are left out.
+/// Which of these puzzles the user has solved. Invalid IDs are left out; only the first 200 valid
+/// IDs are looked up.
 Future<List<String>>  campfireSolved({required List<String> puzzleIds }) => RustLib.instance.api.crateApiTogetherCampfireSolved(puzzleIds: puzzleIds);
 
 /// The message that shares a solved puzzle; send it like any other message.

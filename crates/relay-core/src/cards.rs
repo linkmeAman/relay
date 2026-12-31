@@ -86,10 +86,10 @@ impl fmt::Debug for Card {
                 .field("id", id)
                 .field("text", &"[redacted]")
                 .finish(),
-            Self::Pick { day, choice } => f
+            Self::Pick { day, .. } => f
                 .debug_struct("Pick")
                 .field("day", day)
-                .field("choice", choice)
+                .field("choice", &"[redacted]")
                 .finish(),
         }
     }
@@ -431,6 +431,15 @@ mod tests {
             for d in 1..=max_day {
                 let current = Day::new(2026, month, d).unwrap();
                 let (first, second) = questions::pair(current);
+                let first_pick = Card::Pick {
+                    day: current,
+                    choice: Choice::First,
+                };
+                let second_pick = Card::Pick {
+                    day: current,
+                    choice: Choice::Second,
+                };
+                assert_eq!(format!("{first_pick:?}"), format!("{second_pick:?}"));
                 for choice in [Choice::First, Choice::Second] {
                     let card = Card::Pick {
                         day: current,

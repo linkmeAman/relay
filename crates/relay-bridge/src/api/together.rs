@@ -78,7 +78,6 @@ impl fmt::Debug for MessageCard {
         f.debug_struct("MessageCard")
             .field("kind", &self.kind)
             .field("id", &self.id)
-            .field("choice", &self.choice)
             .finish_non_exhaustive()
     }
 }
@@ -242,7 +241,8 @@ pub async fn campfire_solved_days(
     .await
 }
 
-/// Which of these puzzles the user has solved; identifiers that aren't valid are left out.
+/// Which of these puzzles the user has solved. Invalid IDs are left out; only the first 200 valid
+/// IDs are looked up.
 pub async fn campfire_solved(puzzle_ids: Vec<String>) -> Result<Vec<String>, BridgeError> {
     guard_async(with_chat(|chat, _| async move {
         let ids = puzzle_ids.iter().filter_map(|id| id.parse().ok()).collect();
@@ -484,12 +484,18 @@ impl<T> From<Result<T, PickRefused>> for FiresideResult {
 }
 
 /// The first fireside answer of each person in a chat for one day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FiresideAnswers {
     /// This user's first answer (confirmed or waiting), if any.
     pub mine: Option<FiresideChoice>,
     /// The other person's first confirmed answer, if any.
     pub theirs: Option<FiresideChoice>,
+}
+
+impl fmt::Debug for FiresideAnswers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FiresideAnswers").finish_non_exhaustive()
+    }
 }
 
 impl From<(Option<Choice>, Option<Choice>)> for FiresideAnswers {
@@ -596,6 +602,7 @@ mod tests {
         assert!(pick.text.is_empty());
         assert_eq!(pick.choice, Some(FiresideChoice::Second));
         assert!(!format!("{pick:?}").contains("puzzle"));
+        assert_eq!(format!("{pick_first:?}"), format!("{pick:?}"));
         assert_eq!(message_card("buy milk"), None);
     }
 
@@ -725,6 +732,16 @@ mod tests {
         assert_eq!(FiresideChoice::from(Choice::Second), FiresideChoice::Second);
         assert_eq!(Choice::from(FiresideChoice::First), Choice::First);
         assert_eq!(Choice::from(FiresideChoice::Second), Choice::Second);
+
+        let answers = FiresideAnswers {
+            mine: Some(FiresideChoice::First),
+            theirs: Some(FiresideChoice::Second),
+        };
+        let swapped = FiresideAnswers {
+            mine: Some(FiresideChoice::Second),
+            theirs: Some(FiresideChoice::First),
+        };
+        assert_eq!(format!("{answers:?}"), format!("{swapped:?}"));
 
         for (raw, expected) in [
             ((None, None), (None, None)),
