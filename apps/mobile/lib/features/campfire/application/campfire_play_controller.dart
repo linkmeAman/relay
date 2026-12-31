@@ -181,7 +181,13 @@ class CampfirePlayController extends Notifier<CampfireState> {
   void hint() {
     if (_open case final play?) {
       _hintWaits = true;
-      state = play.next(hinting: true, hint: null, trouble: play.trouble);
+      // Asking again answers an old "no hint". A board that is not saved yet
+      // stays told until its save works.
+      state = play.next(
+        hinting: true,
+        hint: null,
+        trouble: play.trouble == CampfireTrouble.hint ? null : play.trouble,
+      );
       unawaited(_work());
     }
   }

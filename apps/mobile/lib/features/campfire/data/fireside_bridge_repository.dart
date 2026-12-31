@@ -97,10 +97,12 @@ class FiresideBridgeRepository implements FiresideRepository {
               out.add(current);
             }
           } on Object catch (error, stackTrace) {
+            // Only a change during the failed read asks for another one now.
+            final changed = dirty;
             dirty = true;
             last = null;
             if (!out.isClosed) out.addError(error, stackTrace);
-            break;
+            if (!changed) break;
           }
         }
       } finally {

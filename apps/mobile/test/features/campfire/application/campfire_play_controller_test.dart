@@ -316,6 +316,47 @@ void main() {
     page.container.dispose();
   });
 
+  _test('asking again for a failed hint takes the old error away', (async) {
+    final page = _Play(async);
+    page.repository.failure = const RelayFailure(RelayErrorCode.storage);
+    page.controller.hint();
+    async.flushMicrotasks();
+    expect(page.play.trouble, CampfireTrouble.hint);
+
+    page.repository.failure = null;
+    final gate = page.repository.gate = Completer<void>();
+    page.controller.retry();
+    async.flushMicrotasks();
+    expect(page.play.hinting, isTrue);
+    expect(page.play.trouble, isNull);
+
+    gate.complete();
+    async.flushMicrotasks();
+    expect(page.play.hinting, isFalse);
+    expect(page.play.hint, isA<PlaceFire>());
+    page.container.dispose();
+  });
+
+  _test('a hint keeps the error of a board that is not saved', (async) {
+    final page = _Play(async);
+    page.repository.failure = const RelayFailure(RelayErrorCode.storage);
+    page.controller.setFire(6);
+    async.flushMicrotasks();
+    expect(page.play.trouble, CampfireTrouble.save);
+
+    page.repository.failure = null;
+    final gate = page.repository.gate = Completer<void>();
+    page.controller.hint();
+    async.flushMicrotasks();
+    expect(page.play.hinting, isTrue);
+    expect(page.play.trouble, CampfireTrouble.save);
+
+    gate.complete();
+    async.flushMicrotasks();
+    expect(page.play.trouble, isNull);
+    page.container.dispose();
+  });
+
   _test('a puzzle that does not open can be tried again', (async) {
     final repository = FakeCampfireRepository()
       ..failure = const RelayFailure(RelayErrorCode.storage);
