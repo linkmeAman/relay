@@ -59,11 +59,17 @@ class ReminderCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final now = ref.watch(reminderNowProvider);
-    final mine = ref.watch(
+    final matchingId = ref.watch(
       remindersProvider.select(
         (list) => list.value?.where((each) => each.id == offer.id).firstOrNull,
       ),
     );
+    final mismatch =
+        matchingId != null &&
+        (!matchingId.shared ||
+            matchingId.conversationId != offer.conversationId ||
+            matchingId.text != offer.text);
+    final mine = mismatch ? null : matchingId;
     // A list that can't be read doesn't stand in the way: adding twice is
     // harmless.
     final known = ref.watch(
@@ -73,14 +79,17 @@ class ReminderCard extends ConsumerWidget {
       reminderActionsProvider.select((ids) => ids.contains(offer.id)),
     );
     final refusals = refusedRemindersProvider(offer.conversationId);
-    final state = reminderCardState(
-      mine: mine,
-      known: known,
-      sentByMe: sentByMe,
-      dueAt: offer.dueAt,
-      now: now,
-      refused: ref.watch(refusals.select((ids) => ids.contains(offer.id))),
-    );
+    final refused = ref.watch(refusals.select((ids) => ids.contains(offer.id)));
+    final state = mismatch
+        ? ReminderCardState.unknown
+        : reminderCardState(
+            mine: mine,
+            known: known,
+            sentByMe: sentByMe,
+            dueAt: offer.dueAt,
+            now: now,
+            refused: refused,
+          );
     final person = reminderPerson(context, peerHandle);
     final title = mine?.text ?? offer.text;
     // The alert comes at the time on the person's own list.

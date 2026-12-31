@@ -30,6 +30,8 @@ import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
+import 'package:relay/features/reminders/application/reminder_alerts.dart';
+import 'package:relay/features/reminders/presentation/screens/reminders_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
 import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
@@ -41,6 +43,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/reminder_fakes.dart';
 import '../../support/taste_fakes.dart';
 
 /// Every screen the router can reach, by location, for the P8 sweeps
@@ -70,6 +73,7 @@ const Map<String, String> sweepScreens = {
   'licenses': AppRoutes.licenses,
   'blocked people': AppRoutes.blockedPeople,
   'delete account': AppRoutes.deleteAccount,
+  'reminders': AppRoutes.reminders,
 };
 
 /// The pages of Memes, which exist only with the build switch on (ADR-066), and
@@ -220,6 +224,11 @@ Future<GoRouter> pumpSweepScreen(
           ),
         ],
       ),
+      GoRoute(
+        path: AppRoutes.reminders,
+        name: AppRoutes.remindersName,
+        builder: (context, state) => const RemindersScreen(),
+      ),
       if (taste != null)
         tasteRoute(
           page: (state, child) =>
@@ -274,6 +283,14 @@ Future<GoRouter> pumpSweepScreen(
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
         mailAppAvailableProvider.overrideWith((ref) async => false),
         openMailAppProvider.overrideWithValue(() async => false),
+        ...reminderOverrides(
+          FakeRemindersRepository([
+            reminder('due', dueAt: DateTime(2026, 12, 30, 9)),
+            reminder('next', peer: 'sam'),
+            reminder('done', doneAt: DateTime(2026, 12, 30)),
+          ]),
+          alerts: FakeReminderAlerts(current: ReminderPermission.denied),
+        ),
         if (taste != null) ...[
           ...tasteOverrides(
             FakeTasteRepository(taste)

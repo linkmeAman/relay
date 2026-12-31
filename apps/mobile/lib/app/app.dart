@@ -19,6 +19,7 @@ import '../features/taste/application/taste_access_controller.dart';
 import '../features/taste/application/taste_deck_controller.dart';
 import '../services/engine/engine_service.dart';
 import 'router/app_router.dart';
+import 'together/reminder_alert_link.dart';
 
 /// App composition (UIA-001, UIA-037): theme, router, lifecycle observer, and
 /// the one-time session restore.
@@ -81,6 +82,7 @@ class _RelayAppState extends ConsumerState<RelayApp> {
         ..invalidate(tasteDeckProvider)
         ..invalidate(introductionProvider),
     );
+    ref.listenManual<void>(reminderAlertLinkProvider, (_, _) {});
     Future<void>.microtask(
       () => ref.read(sessionControllerProvider.notifier).restore(),
     );

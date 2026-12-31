@@ -6,6 +6,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/data/draft_models.dart';
+import 'package:relay/features/chat/domain/message_card.dart';
 
 ConversationSummary conversation({
   String id = 'c-1',
@@ -20,6 +21,7 @@ ConversationSummary conversation({
   int lastSequence = 0,
   int lastRead = 0,
   ContactState? contact,
+  MessageCard? card,
 }) {
   return ConversationSummary(
     id: id,
@@ -35,6 +37,7 @@ ConversationSummary conversation({
     lastSequence: lastSequence,
     lastReadSequence: lastRead,
     contactState: contact,
+    lastMessageCard: card,
   );
 }
 
@@ -48,6 +51,7 @@ ChatMessage message({
   DateTime? at,
   bool parked = false,
   int? sequence,
+  MessageCard? card,
 }) {
   return ChatMessage(
     id: id,
@@ -59,6 +63,7 @@ ChatMessage message({
     status: status,
     parked: parked,
     sequence: sequence,
+    card: card,
   );
 }
 
@@ -151,6 +156,7 @@ class FakeChatRepository implements ChatRepository {
     lastReadSequence: lastRead ?? chat.lastReadSequence,
     draftPreview: draft,
     contactState: chat.contactState,
+    lastMessageCard: chat.lastMessageCard,
   );
 
   static ConversationSummary _withNewest(

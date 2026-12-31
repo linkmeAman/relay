@@ -2270,6 +2270,24 @@
   "@lookTryAgain": {
     "description": "Retry saving the appearance."
   },
+  "chatAdd": "Add",
+  "@chatAdd": {
+    "description": "Button next to the message box, and the title of its choices."
+  },
+  "chatRemindMe": "Remind me",
+  "@chatRemindMe": {
+    "description": "Choice for a message: make a reminder from its text."
+  },
+  "chatCardReminder": "Reminder: {text}",
+  "@chatCardReminder": {
+    "description": "Chat list: the newest message is a reminder for both people.",
+    "placeholders": { "text": { "type": "String" } }
+  },
+  "chatCardReminderDone": "Done: {text}",
+  "@chatCardReminderDone": {
+    "description": "Chat list: the newest message says that a shared reminder is done.",
+    "placeholders": { "text": { "type": "String" } }
+  },
   "remindersTitle": "Reminders",
   "@remindersTitle": {
     "description": "Title of the reminders page and its tile on Chats."

@@ -13,6 +13,7 @@ import 'chat_bridge_api.dart';
 import 'chat_models.dart';
 import 'chat_repository.dart';
 import 'draft_models.dart';
+import 'message_card_mapper.dart';
 
 BridgeErrorFields? _unwrapBridgeError(Object error) {
   if (error is bridge.BridgeError) {
@@ -1205,6 +1206,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
       lastReadSequence: dto.lastReadSequence.toInt(),
       draftPreview: dto.draftPreview,
       contactState: _contactState(dto.contactState),
+      lastMessageCard: mapMessageCard(dto.lastMessageCard),
     );
   }
 
@@ -1285,6 +1287,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
         _ => ChatMessageStatus.sent,
       },
       parked: dto.parked,
+      card: mapMessageCard(dto.card),
     );
   }
 
@@ -1299,6 +1302,7 @@ class BridgeChatRepository implements ChatRepository, AccountEngine {
       status: dto.status == 'failed'
           ? ChatMessageStatus.failed
           : ChatMessageStatus.pending,
+      card: mapMessageCard(dto.card),
     );
   }
 }

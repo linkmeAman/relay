@@ -104,11 +104,49 @@ void main() {
 
   testWidgets('shows the time of my own list after I moved it', (tester) async {
     repository = FakeRemindersRepository([
-      reminder('milk', peer: 'sam', dueAt: DateTime(2027, 1, 1, 9)),
+      reminder(
+        'milk',
+        text: 'Buy milk',
+        peer: 'sam',
+        dueAt: DateTime(2027, 1, 1, 9),
+      ),
     ]);
     await pump(tester);
     expect(find.text('Tomorrow, around 09:00'), findsOneWidget);
+    expect(find.text("It's on your list."), findsOneWidget);
+    expect(find.text('Done'), findsOneWidget);
   });
+
+  for (final own in [
+    reminder(
+      'milk',
+      text: 'Private text',
+      peer: 'sam',
+      dueAt: DateTime(2027, 1, 1, 9),
+    ),
+    reminder(
+      'milk',
+      text: 'Buy milk',
+      peer: 'alex',
+      dueAt: DateTime(2027, 1, 1, 9),
+    ),
+    reminder('milk', text: 'Buy milk', peer: 'sam', shared: false),
+  ]) {
+    testWidgets('a mismatched reminder is unknown: '
+        '${own.peerHandle} ${own.text} shared=${own.shared}', (tester) async {
+      repository = FakeRemindersRepository([own]);
+      await pump(tester);
+      expect(find.text('Buy milk'), findsOneWidget);
+      expect(find.text('Today, around 18:00'), findsOneWidget);
+      expect(find.text('For both of you.'), findsOneWidget);
+      expect(find.text('Add to my reminders'), findsNothing);
+      expect(find.text('No thanks'), findsNothing);
+      expect(find.text('Done'), findsNothing);
+      if (own.text != 'Buy milk') {
+        expect(find.text(own.text), findsNothing);
+      }
+    });
+  }
 
   testWidgets('an offer whose time is over has no buttons', (tester) async {
     final app = await pump(tester);

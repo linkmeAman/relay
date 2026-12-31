@@ -1,3 +1,4 @@
+import '../../features/reminders/presentation/reminders_routes.dart';
 import '../../features/taste/presentation/taste_routes.dart';
 import '../../features/settings/presentation/look_routes.dart';
 
@@ -25,6 +26,7 @@ abstract final class AppRoutes {
   static const String deleteAccountName = 'deleteAccount';
   static const String licensesName = 'licenses';
   static const String lookName = LookRoutes.name;
+  static const String remindersName = RemindersRoutes.name;
 
   static const String boot = '/';
   static const String welcome = '/welcome';
@@ -37,6 +39,7 @@ abstract final class AppRoutes {
   static const String updateRequired = '/update-required';
   static const String chats = '/chats';
   static const String you = '/you';
+  static const String reminders = RemindersRoutes.path;
 
   /// Deep-link path used by push taps (UIA-034).
   static const String conversation = '/conversations/:conversationId';

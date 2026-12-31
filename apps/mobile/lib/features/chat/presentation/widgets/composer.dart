@@ -12,6 +12,7 @@ import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
+import 'chat_add_button.dart';
 
 /// The message composer of a chat (`design/14` §3.3): a 1–6 line field and
 /// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The unsent text
@@ -217,6 +218,8 @@ class _ComposerState extends ConsumerState<Composer> {
                       key: const ValueKey('field'),
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
+                        if (!widget.peerDeleted && widget.blockedHandle == null)
+                          ChatAddButton(conversationId: widget.conversationId),
                         Expanded(
                           child: RelayTextField(
                             label: l10n.composerHint,
