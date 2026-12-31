@@ -10,11 +10,16 @@ Future<void> pushOnce(
   BuildContext context,
   String name, {
   Map<String, String> pathParameters = const {},
+  Map<String, String> queryParameters = const {},
 }) async {
   final router = GoRouter.of(context);
   final route = ModalRoute.of(context);
   if (route != null && !route.isCurrent) return;
   final page = route?.settings;
   if (page is Page<Object?> && page.key != router.state.pageKey) return;
-  await router.pushNamed<void>(name, pathParameters: pathParameters);
+  await router.pushNamed<void>(
+    name,
+    pathParameters: pathParameters,
+    queryParameters: queryParameters,
+  );
 }

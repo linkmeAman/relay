@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
@@ -10,6 +9,7 @@ import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/introduction_controller.dart';
@@ -49,7 +49,7 @@ class TasteHubScreen extends ConsumerWidget {
             RelayIconButton(
               icon: Icons.settings_rounded,
               tooltip: l10n.tasteSettings,
-              onPressed: () => context.pushNamed(TasteRoutes.settingsName),
+              onPressed: () => pushOnce(context, TasteRoutes.settingsName),
             ),
         ],
         // Always in reach, however long the explanation gets.
@@ -58,7 +58,7 @@ class TasteHubScreen extends ConsumerWidget {
                 label: l10n.tasteJoinStart,
                 size: RelayButtonSize.large,
                 expand: true,
-                onPressed: () => context.pushNamed(TasteRoutes.joinName),
+                onPressed: () => pushOnce(context, TasteRoutes.joinName),
               )
             : null,
         child: RefreshIndicator(
@@ -169,7 +169,7 @@ class _Places extends ConsumerWidget {
                 title: l10n.tasteYours,
                 subtitle: l10n.tasteYoursHelp,
                 chevron: true,
-                onTap: () => context.pushNamed(TasteRoutes.yoursName),
+                onTap: () => pushOnce(context, TasteRoutes.yoursName),
               ),
             ],
           ),

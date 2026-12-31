@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
@@ -7,6 +6,7 @@ import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/taste_access_controller.dart';
 import '../../application/taste_result.dart';
@@ -68,7 +68,7 @@ class TasteSettingsScreen extends ConsumerWidget {
                       membership.profile.city,
                     ),
                     chevron: true,
-                    onTap: () => context.pushNamed(TasteRoutes.profileName),
+                    onTap: () => pushOnce(context, TasteRoutes.profileName),
                   ),
                 ],
               ),

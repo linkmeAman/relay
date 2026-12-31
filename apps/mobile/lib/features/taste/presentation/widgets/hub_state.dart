@@ -1,10 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_section.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/introduction_controller.dart';
 import '../../application/taste_deck.dart';
@@ -97,7 +97,7 @@ class HubState extends ConsumerWidget {
     if (stopped case (final icon, final title, final body, final button)) {
       return _Blocks([
         TasteHero(icon: icon, title: title, body: body),
-        _button(button, () => context.pushNamed(TasteRoutes.settingsName)),
+        _button(button, () => pushOnce(context, TasteRoutes.settingsName)),
       ]);
     }
     if (introduction case IntroductionOpen(:final introduction)) {
@@ -190,7 +190,7 @@ class HubState extends ConsumerWidget {
 /// it would open out of date.
 void openIntroduction(BuildContext context, WidgetRef ref) {
   ref.read(introductionProvider.notifier).refresh();
-  context.pushNamed(TasteRoutes.introductionName);
+  pushOnce(context, TasteRoutes.introductionName);
 }
 
 /// The blocks below each other, with the journey at [step] above them, or
@@ -246,7 +246,7 @@ class _Aside extends StatelessWidget {
                 label: button,
                 variant: RelayButtonVariant.outlined,
                 expand: true,
-                onPressed: () => context.pushNamed(TasteRoutes.settingsName),
+                onPressed: () => pushOnce(context, TasteRoutes.settingsName),
               ),
             ],
           ),

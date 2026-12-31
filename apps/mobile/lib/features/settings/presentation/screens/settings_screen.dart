@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/app_version.dart';
@@ -15,6 +14,7 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -49,7 +49,7 @@ class SettingsScreen extends ConsumerWidget {
                 title: l10n.lookTitle,
                 subtitle: lookName(l10n, look),
                 trailing: const _LookColours(),
-                onTap: () => context.pushNamed(AppRoutes.lookName),
+                onTap: () => pushOnce(context, AppRoutes.lookName),
               ),
             ],
           ),
@@ -60,7 +60,7 @@ class SettingsScreen extends ConsumerWidget {
                 icon: Icons.block_rounded,
                 title: l10n.blockedPeopleTitle,
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.blockedPeopleName),
+                onTap: () => pushOnce(context, AppRoutes.blockedPeopleName),
               ),
             ],
           ),
@@ -91,7 +91,7 @@ class SettingsScreen extends ConsumerWidget {
                 icon: Icons.description_rounded,
                 title: l10n.licensesTitle,
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.licensesName),
+                onTap: () => pushOnce(context, AppRoutes.licensesName),
               ),
               const _TechnicalDetails(),
             ],
@@ -104,7 +104,7 @@ class SettingsScreen extends ConsumerWidget {
                 title: l10n.deleteAccountTitle,
                 destructive: true,
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.deleteAccountName),
+                onTap: () => pushOnce(context, AppRoutes.deleteAccountName),
               ),
             ],
           ),

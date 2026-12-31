@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -15,6 +14,7 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -56,7 +56,8 @@ class ChatInfoScreen extends ConsumerWidget {
       child: identity != null
           ? _Identity(
               onSaved: ref.watch(savedMessagesAvailableProvider)
-                  ? () => context.pushNamed(
+                  ? () => pushOnce(
+                      context,
                       AppRoutes.savedMessagesName,
                       queryParameters: {
                         AppRoutes.conversationIdParam: conversationId,

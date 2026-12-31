@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:relay/core/ui/theme/relay_look.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +30,17 @@ class _SignedOutSession extends SessionController {
   SessionState build() => initial;
 }
 
+/// Its server address is read only when [gate] completes.
+class _SlowStore extends FakeSessionStore {
+  final gate = Completer<void>();
+
+  @override
+  Future<String?> readServerUrl() async {
+    await gate.future;
+    return super.readServerUrl();
+  }
+}
+
 Future<GoRouter> _pump(
   WidgetTester tester, {
   SessionState state = const SessionState(
@@ -35,6 +48,7 @@ Future<GoRouter> _pump(
     serverConfigured: true,
   ),
   String? serverUrl = 'http://192.168.1.46:8080',
+  FakeSessionStore? store,
   bool releaseMode = false,
   bool disableAnimations = false,
   ThemeMode themeMode = ThemeMode.light,
@@ -66,7 +80,7 @@ Future<GoRouter> _pump(
         sessionControllerProvider.overrideWith(() => _SignedOutSession(state)),
         authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
         sessionStoreProvider.overrideWithValue(
-          FakeSessionStore()..serverUrl = serverUrl,
+          (store ?? FakeSessionStore())..serverUrl = serverUrl,
         ),
       ],
       child: MaterialApp.router(
@@ -84,7 +98,8 @@ Future<GoRouter> _pump(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  // The chip keeps turning until the address is read.
+  store == null ? await tester.pumpAndSettle() : await tester.pump();
   return router;
 }
 
@@ -161,6 +176,28 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(router.state.uri.path, AppRoutes.signUp);
+  });
+
+  testWidgets('two taps while the address is read ask for a server once', (
+    tester,
+  ) async {
+    final store = _SlowStore();
+    final router = await _pump(tester, releaseMode: true, store: store);
+    await tester.tap(find.text('Create account'));
+    await tester.tap(find.text('Create account'));
+    store.gate.complete();
+    await tester.pumpAndSettle();
+    final address = find.widgetWithText(TextField, 'Server address');
+    expect(address, findsOneWidget);
+
+    await tester.enterText(address, 'https://relay.example.com');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.signUp);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.welcome);
+    expect(router.canPop(), isFalse);
   });
 
   testWidgets('closing the sheet without saving stays on welcome', (

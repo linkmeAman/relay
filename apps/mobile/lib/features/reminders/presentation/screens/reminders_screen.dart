@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -16,6 +15,7 @@ import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../application/reminder_actions.dart';
 import '../../application/reminders_providers.dart';
 import '../../domain/reminder_models.dart';
@@ -140,7 +140,8 @@ class _RemindersScreenState extends ConsumerState<RemindersScreen> {
         );
       case ReminderOption.openChat:
         unawaited(
-          context.pushNamed(
+          pushOnce(
+            context,
             AppRoutes.conversationName,
             pathParameters: {
               AppRoutes.conversationIdParam: reminder.conversationId!,

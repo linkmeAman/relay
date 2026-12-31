@@ -10,6 +10,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -319,7 +320,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
                 fingerDown: _fingerDown,
                 onRetry: _retry,
                 onBack: () => context.goNamed(TasteRoutes.hubName),
-                onSettings: () => context.pushNamed(TasteRoutes.settingsName),
+                onSettings: () => pushOnce(context, TasteRoutes.settingsName),
                 onSortMore: () => setState(() => _after20 = false),
                 onOpenIntroduction: () => openIntroduction(context, ref),
                 onOpenChat: (conversationId) =>

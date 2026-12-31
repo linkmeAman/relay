@@ -850,8 +850,13 @@ void main() {
   });
 
   group('RelaySnackbar', () {
-    Widget host({String? actionLabel, VoidCallback? onAction}) {
+    Widget host({
+      String? actionLabel,
+      VoidCallback? onAction,
+      bool screenReader = false,
+    }) {
       return harness(
+        screenReader: screenReader,
         Builder(
           builder: (context) => RelayButton(
             label: 'Show',
@@ -896,6 +901,41 @@ void main() {
       await tester.tap(find.text('Undo'));
       await tester.pumpAndSettle();
       expect(undone, 1);
+    });
+
+    testWidgets('with an action it goes away after 8 s', (tester) async {
+      await tester.pumpWidget(host(actionLabel: 'Undo', onAction: noop));
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsNothing);
+    });
+
+    testWidgets('with a screen reader only an action makes it wait', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        host(actionLabel: 'Undo', onAction: noop, screenReader: true),
+      );
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsNothing);
+
+      await tester.pumpWidget(host(screenReader: true));
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsNothing);
     });
 
     testWidgets('floats with inverse colors and radius sm', (tester) async {

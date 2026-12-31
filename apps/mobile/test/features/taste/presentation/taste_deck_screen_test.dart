@@ -18,6 +18,7 @@ import 'package:relay/features/taste/presentation/widgets/taste_chip.dart';
 import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
 
 import '../../../core/ui/goldens/golden_harness.dart';
+import '../../../support/one_page.dart';
 import '../../../support/taste_app.dart';
 
 const _network = RelayFailure(RelayErrorCode.network);
@@ -732,6 +733,12 @@ void main() {
     expect(find.textContaining('Introductions are off'), findsOneWidget);
     expect(find.textContaining('Now we look'), findsNothing);
     await tester.pump(DeckAfterTwenty.wait);
+    await expectOnePage(
+      tester,
+      app.router,
+      find.text('Open Memes settings'),
+      '/memes/settings',
+    );
     await tapText(tester, 'Open Memes settings');
     expect(app.location, '/memes/settings');
 

@@ -5,6 +5,7 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../application/taste_deck.dart';
 import '../taste_routes.dart';
 
@@ -50,7 +51,7 @@ class CardsButton extends StatelessWidget {
       expand: !replaces,
       onPressed: () => replaces
           ? context.pushReplacementNamed(name)
-          : context.pushNamed(name),
+          : pushOnce(context, name),
     );
   }
 }
@@ -76,7 +77,8 @@ class CardsRow extends StatelessWidget {
             null => null,
           },
           chevron: true,
-          onTap: () => context.pushNamed(
+          onTap: () => pushOnce(
+            context,
             counts ? TasteRoutes.yoursName : TasteRoutes.deckName,
           ),
         ),

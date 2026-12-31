@@ -8,17 +8,20 @@ import 'package:relay/core/ui/theme/app_theme.dart';
 const TextScaler doubleText = TextScaler.linear(2);
 
 /// Wraps [child] like the app does: the Fresh theme, the real ARB
-/// strings, and an optional text scale and reduced motion (UID-011, UID-012).
+/// strings, and an optional text scale, reduced motion (UID-011, UID-012) and
+/// screen reader.
 Widget harness(
   Widget child, {
   TextScaler textScaler = TextScaler.noScaling,
   bool reduceMotion = false,
+  bool screenReader = false,
   bool scroll = true,
 }) {
   return appHarness(
     Scaffold(body: scroll ? SingleChildScrollView(child: child) : child),
     textScaler: textScaler,
     reduceMotion: reduceMotion,
+    screenReader: screenReader,
   );
 }
 
@@ -28,14 +31,18 @@ Widget appHarness(
   Widget home, {
   TextScaler textScaler = TextScaler.noScaling,
   bool reduceMotion = false,
+  bool screenReader = false,
 }) {
   return MaterialApp(
     theme: AppTheme.forLook(RelayLook.fresh),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, inner) => MediaQuery(
-      data: MediaQuery.of(context)
-          .copyWith(textScaler: textScaler, disableAnimations: reduceMotion),
+      data: MediaQuery.of(context).copyWith(
+        textScaler: textScaler,
+        disableAnimations: reduceMotion,
+        accessibleNavigation: screenReader,
+      ),
       child: inner!,
     ),
     home: home,

@@ -7,6 +7,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
 
 import '../../../support/fakes.dart';
+import '../../../support/one_page.dart';
 import '../../../support/pump.dart';
 import 'auth_test_app.dart';
 
@@ -183,6 +184,15 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, 'Verify email'));
     await tester.pumpAndSettle();
     expect(app.location, '/verify-email?email=alice%40example.com');
+
+    app.router.pop();
+    await tester.pumpAndSettle();
+    await expectOnePage(
+      tester,
+      app.router,
+      find.widgetWithText(TextButton, 'Verify email'),
+      '/verify-email?email=alice%40example.com',
+    );
   });
 
   for (final submit in [true, false]) {

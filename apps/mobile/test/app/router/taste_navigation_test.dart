@@ -30,6 +30,7 @@ import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/data/saved_messages_repository.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
+import 'package:relay/features/chat/domain/saved_message.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
@@ -56,6 +57,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/one_page.dart';
 import '../../support/reminder_fakes.dart';
 import '../../support/saved_messages_fake.dart';
 import '../../support/taste_fakes.dart';
@@ -69,6 +71,7 @@ class _App {
     FakeAuthRepository? auth,
     FakeSessionStore? store,
     FakeTasteRepository? area,
+    FakeSavedMessagesRepository? saved,
   }) : auth = auth ?? FakeAuthRepository(),
        store =
            store ??
@@ -84,8 +87,10 @@ class _App {
         authRepositoryProvider.overrideWithValue(this.auth),
         sessionStoreProvider.overrideWithValue(this.store),
         chatRepositoryProvider.overrideWithValue(this.chats),
+        if (saved != null)
+          savedMessagesAvailableProvider.overrideWithValue(true),
         savedMessagesRepositoryProvider.overrideWithValue(
-          FakeSavedMessagesRepository(),
+          saved ?? FakeSavedMessagesRepository(),
         ),
         contactsRepositoryProvider.overrideWithValue(FakeContactsRepository()),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
@@ -221,6 +226,113 @@ void main() {
       expect(find.text('Saved on this phone only.'), findsOneWidget);
     });
   }
+
+  group('two quick taps open one page', () {
+    for (final (from, target, location) in [
+      (AppRoutes.you, 'Saved messages', AppRoutes.savedMessages),
+      (AppRoutes.you, 'Look', AppRoutes.look),
+      (AppRoutes.you, 'Devices', AppRoutes.devices),
+      (AppRoutes.you, 'Settings', AppRoutes.settings),
+      (AppRoutes.settings, 'Look', AppRoutes.look),
+      (AppRoutes.settings, 'Blocked people', AppRoutes.blockedPeople),
+      (AppRoutes.settings, 'Open-source licenses', AppRoutes.licenses),
+      (AppRoutes.settings, 'Delete account', AppRoutes.deleteAccount),
+      (
+        AppRoutes.savedMessages,
+        'Keep this',
+        '/conversations/c-1?${AppRoutes.messageIdParam}=m-1',
+      ),
+      (
+        '/conversations/c-1/info',
+        'Saved messages',
+        '${AppRoutes.savedMessages}?${AppRoutes.conversationIdParam}=c-1',
+      ),
+    ]) {
+      testWidgets('$target on $from', (tester) async {
+        final saved = FakeSavedMessagesRepository()
+          ..items.add(
+            SavedMessage(
+              messageId: 'm-1',
+              conversationId: 'c-1',
+              peerName: '@alice',
+              senderIsMe: false,
+              text: 'Keep this',
+              sentAt: DateTime.utc(2026, 12, 20),
+              savedAt: DateTime.utc(2026, 12, 21),
+            ),
+          );
+        addTearDown(saved.changes.close);
+        final app = _App(saved: saved);
+        await app.pump(tester);
+        await app.go(tester, from);
+        await expectOnePage(tester, app.router, find.text(target), location);
+      });
+    }
+
+    for (final (from, target, location) in [
+      (AppRoutes.welcome, 'Create account', AppRoutes.signUp),
+      (AppRoutes.welcome, 'I already have an account', AppRoutes.signIn),
+      (AppRoutes.signIn, 'Forgot password?', AppRoutes.forgotPassword),
+      (AppRoutes.signIn, 'Verify email', AppRoutes.verifyEmail),
+    ]) {
+      testWidgets('$target on $from', (tester) async {
+        final app = _App(signedIn: false);
+        await app.pump(tester);
+        await app.go(tester, from);
+        await expectOnePage(tester, app.router, find.text(target), location);
+      });
+    }
+
+    final paused = tasteMember(paused: true);
+    final found = tasteMember(answered: 20);
+    for (final (state, access, target, location) in [
+      (
+        'new',
+        const TasteNewcomer(),
+        find.text('See how it works'),
+        '/memes/join',
+      ),
+      ('paused', paused, find.byTooltip('Memes settings'), '/memes/settings'),
+      ('paused', paused, find.text('Open Memes settings'), '/memes/settings'),
+      ('paused', paused, find.text('Sort memes'), '/memes/cards'),
+      ('paused', paused, find.text('Introduction'), '/memes/introduction'),
+      ('paused', paused, find.text('Your taste'), '/memes/yours'),
+      ('found', found, find.text('Meet Mango'), '/memes/introduction'),
+      ('found', found, find.text('Sort more memes'), '/memes/cards'),
+      ('matched', paused, find.text('Open Memes settings'), '/memes/settings'),
+    ]) {
+      testWidgets('${target.describeMatch(Plurality.one)} in Memes, $state', (
+        tester,
+      ) async {
+        final area = FakeTasteRepository(access);
+        if (state == 'matched') {
+          area.introductionState = (
+            introduction: tasteIntroduction(
+              reply: IntroductionReply.interested,
+              conversationId: 'c-1',
+            ),
+            reason: null,
+          );
+        }
+        final app = _App(taste: true, area: area);
+        await app.pump(tester);
+        await _tap(tester, 'Memes');
+        await expectOnePage(tester, app.router, target, location);
+      });
+    }
+
+    testWidgets('Your profile in the Memes settings', (tester) async {
+      final app = _App(taste: true, area: FakeTasteRepository(tasteMember()));
+      await app.pump(tester);
+      await app.go(tester, '/memes/settings');
+      await expectOnePage(
+        tester,
+        app.router,
+        find.text('Your profile'),
+        '/memes/settings/profile',
+      );
+    });
+  });
 
   group('build switch off (default)', () {
     test('Memes needs the build switch and Android', () {
