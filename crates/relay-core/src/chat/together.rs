@@ -202,7 +202,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         }
         self.on_game(id, move |_, game| {
             game.cells = cells;
-            game.active_ms = active_ms.clamp(game.active_ms, LONGEST_GAME);
+            game.active_ms = active_ms.max(game.active_ms).min(LONGEST_GAME);
             true
         })
         .await
@@ -219,7 +219,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             let cell = usize::from(cell);
             game.cells.replace_range(cell..=cell, kind);
             game.hints = game.hints.saturating_add(1);
-            game.active_ms = active_ms.clamp(game.active_ms, LONGEST_GAME);
+            game.active_ms = active_ms.max(game.active_ms).min(LONGEST_GAME);
             true
         })
         .await
