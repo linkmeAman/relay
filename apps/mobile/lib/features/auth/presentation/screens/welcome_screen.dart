@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -12,6 +11,7 @@ import '../../../../core/ui/brand/relay_wordmark.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/session_controller.dart';
@@ -41,7 +41,7 @@ class WelcomeScreen extends ConsumerWidget {
 
   Future<void> _open(BuildContext context, WidgetRef ref, String name) async {
     if (!await ensureServer(context, ref, releaseMode: releaseMode)) return;
-    if (context.mounted) context.pushNamed(name);
+    if (context.mounted) pushOnce(context, name);
   }
 
   @override

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/errors/relay_error_text.dart';
@@ -55,7 +54,8 @@ class TogetherExtras implements ChatExtras {
 
   static Future<void> _play(BuildContext context, String puzzleId) async {
     final container = ProviderScope.containerOf(context, listen: false);
-    await context.pushNamed(
+    await pushOnce(
+      context,
       CampfireRoutes.name,
       pathParameters: {CampfireRoutes.puzzleParam: puzzleId},
     );
@@ -333,7 +333,9 @@ class _PuzzleCard extends ConsumerWidget {
       puzzleId: card.puzzleId,
       sender: senderIsMe
           ? null
-          : peer == null || peer.deleted
+          : peer == null
+          ? l10n.firesideThem
+          : peer.deleted
           ? l10n.deletedUser
           : shownName(context, '@${peer.handle}'),
       seconds: card.seconds,

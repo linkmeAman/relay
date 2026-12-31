@@ -15,6 +15,7 @@ import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -161,7 +162,8 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
             label: l10n.signInEnterCode,
             variant: RelayButtonVariant.text,
             expand: true,
-            onPressed: () => context.pushNamed(
+            onPressed: () => pushOnce(
+              context,
               AppRoutes.verifyEmailName,
               queryParameters: {AppRoutes.emailParam: _email.text.trim()},
             ),

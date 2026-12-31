@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -14,6 +13,7 @@ import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/profile_controller.dart';
 import '../../application/profile_state.dart';
@@ -89,28 +89,28 @@ class YouScreen extends ConsumerWidget {
                   icon: Icons.bookmark_rounded,
                   title: l10n.savedMessagesTitle,
                   chevron: true,
-                  onTap: () => context.pushNamed(AppRoutes.savedMessagesName),
+                  onTap: () => pushOnce(context, AppRoutes.savedMessagesName),
                 ),
               RelaySettingsRow(
                 icon: Icons.palette_rounded,
                 title: l10n.lookTitle,
                 subtitle: lookName(l10n, look),
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.lookName),
+                onTap: () => pushOnce(context, AppRoutes.lookName),
               ),
               RelaySettingsRow(
                 icon: Icons.devices_rounded,
                 title: l10n.devicesTitle,
                 subtitle: l10n.youDevicesSubtitle,
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.devicesName),
+                onTap: () => pushOnce(context, AppRoutes.devicesName),
               ),
               RelaySettingsRow(
                 icon: Icons.settings_rounded,
                 title: l10n.settingsTitle,
                 subtitle: l10n.youSettingsSubtitle,
                 chevron: true,
-                onTap: () => context.pushNamed(AppRoutes.settingsName),
+                onTap: () => pushOnce(context, AppRoutes.settingsName),
               ),
             ],
           ),

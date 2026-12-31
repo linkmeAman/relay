@@ -38,6 +38,7 @@ import 'package:relay/features/reminders/presentation/widgets/reminders_tile.dar
 import '../../support/campfire_fakes.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/fireside_fakes.dart';
+import '../../support/one_page.dart';
 import '../../support/reminder_app.dart';
 import '../../support/saved_messages_fake.dart';
 
@@ -280,6 +281,17 @@ void main() {
     expect(find.textContaining('3:42'), findsOneWidget);
   });
 
+  testWidgets('two quick taps on Play open one puzzle', (tester) async {
+    final app = _Together()..show(_puzzle);
+    await app.pump(tester);
+    await expectOnePage(
+      tester,
+      app.router,
+      find.text(l10n.campfireCardPlay),
+      '/campfire/$campfireDailyId',
+    );
+  });
+
   testWidgets('today\'s solved puzzle is shared from the menu', (tester) async {
     final app = _Together();
     app.campfire.games[campfireDailyId] = solvedCampfireGame();
@@ -357,6 +369,24 @@ void main() {
       expect(spoken(), startsWith('Reminder from @alice\n'));
       semantics.dispose();
     });
+
+    for (final deleted in [false, true]) {
+      testWidgets('a puzzle card calls nobody deleted while the chat $when, '
+          'then names ${deleted ? 'a deleted' : 'the'} person', (tester) async {
+        final chat = slow()
+          ..conversations = [conversation(peerDeleted: deleted)];
+        final app = _Together(chat: chat)..show(_puzzle);
+        await app.pump(tester);
+        Finder solvedBy(String name) =>
+            find.text(l10n.campfireCardTheirs(name));
+        expect(solvedBy('The other person'), findsOneWidget);
+        expect(find.textContaining(l10n.deletedUser), findsNothing);
+
+        arrive(tester, chat);
+        await tester.pumpAndSettle();
+        expect(solvedBy(deleted ? l10n.deletedUser : '@alice'), findsOneWidget);
+      });
+    }
 
     for (final ended in [false, true]) {
       testWidgets('the menu shares nothing while the chat $when, then '

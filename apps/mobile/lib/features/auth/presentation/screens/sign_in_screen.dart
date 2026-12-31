@@ -11,6 +11,7 @@ import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_semantic_colors.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -278,7 +279,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen>
                     variant: RelayButtonVariant.text,
                     onPressed: busy
                         ? null
-                        : () => context.pushNamed(AppRoutes.forgotPasswordName),
+                        : () => pushOnce(context, AppRoutes.forgotPasswordName),
                   ),
                 ),
               ],
@@ -291,7 +292,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen>
               expand: true,
               onPressed: busy
                   ? null
-                  : () => context.pushNamed(AppRoutes.verifyEmailName),
+                  : () => pushOnce(context, AppRoutes.verifyEmailName),
             ),
             ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
           ],

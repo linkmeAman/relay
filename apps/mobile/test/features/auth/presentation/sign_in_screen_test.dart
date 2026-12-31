@@ -21,6 +21,7 @@ import 'package:relay/features/auth/presentation/widgets/server_sheet.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
+import '../../../support/one_page.dart';
 import '../../../support/pump.dart';
 
 class _App {
@@ -363,6 +364,15 @@ void main() {
     await tester.tap(find.text('Reset password'));
     await tester.pumpAndSettle();
     expect(app.location, AppRoutes.forgotPassword);
+
+    app.router.pop();
+    await tester.pumpAndSettle();
+    await expectOnePage(
+      tester,
+      app.router,
+      find.text('Reset password'),
+      AppRoutes.forgotPassword,
+    );
   });
 
   // Ported from unreachable_server_test "login names the typed address when

@@ -25,7 +25,10 @@ Future<bool> ensureServer(
   required bool releaseMode,
 }) async {
   if (await hasUsableServer(ref, releaseMode: releaseMode)) return true;
-  if (!context.mounted) return false;
+  // A second tap while the address was read must not open the sheet twice.
+  if (!context.mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) {
+    return false;
+  }
   return showServerSheet(context, releaseMode: releaseMode);
 }
 

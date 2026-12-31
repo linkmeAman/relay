@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -7,6 +6,7 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../application/auth_providers.dart';
 import 'server_sheet.dart';
 
@@ -71,7 +71,7 @@ class _AuthFailureBannerState extends ConsumerState<AuthFailureBanner> {
     final (String? label, VoidCallback? action) = switch (failure.code) {
       RelayErrorCode.deviceLimit => (
         l10n.actionResetPassword,
-        () => context.pushNamed(AppRoutes.forgotPasswordName),
+        () => pushOnce(context, AppRoutes.forgotPasswordName),
       ),
       RelayErrorCode.network => (
         l10n.actionServer,

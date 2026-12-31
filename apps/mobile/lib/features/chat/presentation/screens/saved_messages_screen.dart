@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
@@ -19,6 +18,7 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/saved_messages_providers.dart';
@@ -266,7 +266,8 @@ class _SavedMessagesScreenState extends ConsumerState<SavedMessagesScreen> {
                       children: [
                         Expanded(
                           child: InkWell(
-                            onTap: () => context.pushNamed(
+                            onTap: () => pushOnce(
+                              context,
                               AppRoutes.conversationName,
                               pathParameters: {
                                 AppRoutes.conversationIdParam:
