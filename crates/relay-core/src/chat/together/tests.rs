@@ -160,6 +160,33 @@ async fn a_game_is_kept_helped_solved_and_then_final() {
     assert_eq!(solved, [id]);
 }
 
+/// The database accepts any time, and a recovery copies the rows as they are.
+#[tokio::test]
+async fn a_stored_time_over_the_limit_never_stops_a_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, service) = app(dir.path()).await;
+    let ids = ["p-1-6", "p-2-6"].map(|id| id.parse::<PuzzleId>().unwrap());
+    for id in ids {
+        let game = Game {
+            puzzle_id: id.to_string(),
+            cells: ".".repeat(36),
+            active_ms: i64::MAX,
+            hints: 0,
+            solved_at: None,
+            updated_at: 1_798_700_000,
+        };
+        let write = service.store.run(move |s| s.save_game(&game)).await;
+        write.unwrap();
+    }
+
+    // The first action is a move in one puzzle and a hint in the other.
+    let hinted = service.hint_game(ids[1], 2_000).await.unwrap();
+    assert_eq!((hinted.hints, hinted.active_ms), (1, LONGEST_GAME));
+    let board = ".".repeat(36);
+    let saved = service.save_game(ids[0], board, 1_000).await.unwrap();
+    assert_eq!(saved.active_ms, LONGEST_GAME);
+}
+
 #[tokio::test]
 async fn a_shared_reminder_sends_one_card_and_one_done_card() {
     let dir = tempfile::tempdir().unwrap();
