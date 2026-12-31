@@ -7,11 +7,15 @@ extern crate self as relay_core;
 
 /// Account use cases, transport port, and memory-only session management.
 pub mod account;
+/// Campfire puzzle rules.
+pub mod campfire;
 /// Shared message cards.
 pub mod cards;
 pub mod chat;
 mod chat_runtime;
 mod error;
+/// Daily fireside questions.
+pub mod questions;
 mod runtime;
 /// Memes membership, offline deck and answer synchronization.
 pub mod taste;
