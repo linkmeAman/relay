@@ -6,6 +6,7 @@
 import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'together.dart';
 
 
             // These functions are ignored because they are not marked as `pub`: `from_row`, `next_change`, `signed_in_chat`, `with_chat`
@@ -263,15 +264,17 @@ final String body;
 final String createdAt;
 /// Whether this message is parked, so the body is withheld (ADR-022).
 final bool parked;
+/// The card this message stands for, if its text is exactly one (ADR-075).
+final MessageCard? card;
 
-                const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,this.status ,required this.body ,required this.createdAt ,required this.parked ,});
+                const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,this.status ,required this.body ,required this.createdAt ,required this.parked ,this.card ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^status.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode;
+        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^status.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode^card.hashCode;
 
 
 
@@ -280,7 +283,7 @@ final bool parked;
             identical(this, other) ||
             other is ChatMessage &&
                 runtimeType == other.runtimeType
-                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& status == other.status&& body == other.body&& createdAt == other.createdAt&& parked == other.parked;
+                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& status == other.status&& body == other.body&& createdAt == other.createdAt&& parked == other.parked&& card == other.card;
 
             }
 
@@ -410,15 +413,17 @@ final BigInt peerReadSequence;
 /// Unsent text on this device, cut like `last_message_preview`. The core names it only
 /// when the row shows it in place of `last_message_preview` (ADR-061).
 final String? draftPreview;
+/// The card that the newest item stands for; `last_message_preview` is set as well.
+final MessageCard? lastMessageCard;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,this.contactState ,required this.peerHandle ,required this.peerDeleted ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,this.contactState ,required this.peerHandle ,required this.peerDeleted ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,this.lastMessageCard ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^contactState.hashCode^peerHandle.hashCode^peerDeleted.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^contactState.hashCode^peerHandle.hashCode^peerDeleted.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode^lastMessageCard.hashCode;
 
 
 
@@ -427,7 +432,7 @@ final String? draftPreview;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& contactState == other.contactState&& peerHandle == other.peerHandle&& peerDeleted == other.peerDeleted&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
+                && id == other.id&& peerUserId == other.peerUserId&& contactState == other.contactState&& peerHandle == other.peerHandle&& peerDeleted == other.peerDeleted&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview&& lastMessageCard == other.lastMessageCard;
 
             }
 
@@ -476,15 +481,17 @@ final String createdAt;
 final String status;
 /// Machine-readable failure reason while `failed`.
 final String? lastError;
+/// The card this message stands for, if its text is exactly one (ADR-075).
+final MessageCard? card;
 
-                const PendingMessage({required this.clientMessageId ,required this.conversationId ,required this.body ,required this.createdAt ,required this.status ,this.lastError ,});
+                const PendingMessage({required this.clientMessageId ,required this.conversationId ,required this.body ,required this.createdAt ,required this.status ,this.lastError ,this.card ,});
 
 
 
 
 
         @override
-        int get hashCode => clientMessageId.hashCode^conversationId.hashCode^body.hashCode^createdAt.hashCode^status.hashCode^lastError.hashCode;
+        int get hashCode => clientMessageId.hashCode^conversationId.hashCode^body.hashCode^createdAt.hashCode^status.hashCode^lastError.hashCode^card.hashCode;
 
 
 
@@ -493,7 +500,7 @@ final String? lastError;
             identical(this, other) ||
             other is PendingMessage &&
                 runtimeType == other.runtimeType
-                && clientMessageId == other.clientMessageId&& conversationId == other.conversationId&& body == other.body&& createdAt == other.createdAt&& status == other.status&& lastError == other.lastError;
+                && clientMessageId == other.clientMessageId&& conversationId == other.conversationId&& body == other.body&& createdAt == other.createdAt&& status == other.status&& lastError == other.lastError&& card == other.card;
 
             }
             

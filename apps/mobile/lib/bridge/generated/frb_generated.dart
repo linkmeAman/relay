@@ -9,6 +9,7 @@ import 'api/chat.dart';
 import 'api/draft.dart';
 import 'api/engine.dart';
 import 'api/taste.dart';
+import 'api/together.dart';
 import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -74,7 +75,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => -1888834773;
+                  int get rustContentHash => -1664109797;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -171,6 +172,20 @@ void crateApiEngineEngineResume();
 ShutdownStatus crateApiEngineEngineShutdownStatus();
 
 void crateApiEngineEngineStart({required EngineConfig config });
+
+Future<ReminderResult> crateApiTogetherReminderAccept({required String id , required String text , required PlatformInt64 dueAt , required int offsetMinutes , required String conversationId });
+
+Future<ReminderAddResult> crateApiTogetherReminderAdd({required String text , required PlatformInt64 dueAt , required int offsetMinutes , String? conversationId , required bool shared });
+
+Future<void> crateApiTogetherReminderDelete({required String id });
+
+Future<void> crateApiTogetherReminderDone({required String id });
+
+Future<List<ReminderEntry>> crateApiTogetherReminderList();
+
+Future<ReminderResult> crateApiTogetherReminderMove({required String id , required PlatformInt64 dueAt , required int offsetMinutes });
+
+Future<bool> crateApiTogetherReminderRefresh({String? conversationId });
 
 Stream<SessionEvent> crateApiAccountSessionStream();
 
@@ -1326,13 +1341,198 @@ sse_encode_String(text, serializer);
         );
         
 
+@override Future<ReminderResult> crateApiTogetherReminderAccept({required String id , required String text , required PlatformInt64 dueAt , required int offsetMinutes , required String conversationId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
+sse_encode_String(text, serializer);
+sse_encode_i_64(dueAt, serializer);
+sse_encode_i_32(offsetMinutes, serializer);
+sse_encode_String(conversationId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_reminder_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderAcceptConstMeta,
+            argValues: [id, text, dueAt, offsetMinutes, conversationId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderAcceptConstMeta => const TaskConstMeta(
+            debugName: "reminder_accept",
+            argNames: ["id", "text", "dueAt", "offsetMinutes", "conversationId"],
+        );
+        
+
+@override Future<ReminderAddResult> crateApiTogetherReminderAdd({required String text , required PlatformInt64 dueAt , required int offsetMinutes , String? conversationId , required bool shared })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(text, serializer);
+sse_encode_i_64(dueAt, serializer);
+sse_encode_i_32(offsetMinutes, serializer);
+sse_encode_opt_String(conversationId, serializer);
+sse_encode_bool(shared, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_reminder_add_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderAddConstMeta,
+            argValues: [text, dueAt, offsetMinutes, conversationId, shared],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderAddConstMeta => const TaskConstMeta(
+            debugName: "reminder_add",
+            argNames: ["text", "dueAt", "offsetMinutes", "conversationId", "shared"],
+        );
+        
+
+@override Future<void> crateApiTogetherReminderDelete({required String id })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderDeleteConstMeta,
+            argValues: [id],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderDeleteConstMeta => const TaskConstMeta(
+            debugName: "reminder_delete",
+            argNames: ["id"],
+        );
+        
+
+@override Future<void> crateApiTogetherReminderDone({required String id })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderDoneConstMeta,
+            argValues: [id],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderDoneConstMeta => const TaskConstMeta(
+            debugName: "reminder_done",
+            argNames: ["id"],
+        );
+        
+
+@override Future<List<ReminderEntry>> crateApiTogetherReminderList()  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_list_reminder_entry,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderListConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderListConstMeta => const TaskConstMeta(
+            debugName: "reminder_list",
+            argNames: [],
+        );
+        
+
+@override Future<ReminderResult> crateApiTogetherReminderMove({required String id , required PlatformInt64 dueAt , required int offsetMinutes })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
+sse_encode_i_64(dueAt, serializer);
+sse_encode_i_32(offsetMinutes, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_reminder_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderMoveConstMeta,
+            argValues: [id, dueAt, offsetMinutes],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderMoveConstMeta => const TaskConstMeta(
+            debugName: "reminder_move",
+            argNames: ["id", "dueAt", "offsetMinutes"],
+        );
+        
+
+@override Future<bool> crateApiTogetherReminderRefresh({String? conversationId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_opt_String(conversationId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiTogetherReminderRefreshConstMeta,
+            argValues: [conversationId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiTogetherReminderRefreshConstMeta => const TaskConstMeta(
+            debugName: "reminder_refresh",
+            argNames: ["conversationId"],
+        );
+        
+
 @override Stream<SessionEvent> crateApiAccountSessionStream()  { 
             final sink = RustStreamSink<SessionEvent>();
             unawaited(handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51, port: port_);
             
             },
             codec: 
@@ -1359,7 +1559,7 @@ sse_encode_String(text, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52, port: port_);
             
             },
             codec: 
@@ -1385,7 +1585,7 @@ sse_encode_String(text, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_box_autoadd_taste_answer_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53, port: port_);
             
             },
             codec: 
@@ -1410,7 +1610,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54, port: port_);
             
             },
             codec: 
@@ -1435,7 +1635,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55, port: port_);
             
             },
             codec: 
@@ -1460,7 +1660,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56, port: port_);
             
             },
             codec: 
@@ -1485,7 +1685,7 @@ sse_encode_box_autoadd_taste_answer_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57, port: port_);
             
             },
             codec: 
@@ -1514,7 +1714,7 @@ sse_encode_bool(adult, serializer);
 sse_encode_String(consentVersion, serializer);
 sse_encode_bool(introductions, serializer);
 sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58, port: port_);
             
             },
             codec: 
@@ -1539,7 +1739,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59, port: port_);
             
             },
             codec: 
@@ -1564,7 +1764,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(hash, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60, port: port_);
             
             },
             codec: 
@@ -1590,7 +1790,7 @@ sse_encode_opt_box_autoadd_taste_profile_row(entered, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
 sse_encode_String(reply, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 61, port: port_);
             
             },
             codec: 
@@ -1616,7 +1816,7 @@ sse_encode_String(reply, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(introductionId, serializer);
 sse_encode_String(reason, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 62, port: port_);
             
             },
             codec: 
@@ -1643,7 +1843,7 @@ sse_encode_String(reason, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_bool(introductions, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 63, port: port_);
             
             },
             codec: 
@@ -1670,7 +1870,7 @@ sse_encode_bool(introductions, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_bool(paused, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 64, port: port_);
             
             },
             codec: 
@@ -1697,7 +1897,7 @@ sse_encode_bool(paused, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_bool_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 65, port: port_);
             
             },
             codec: 
@@ -1726,7 +1926,7 @@ sse_encode_bool(paused, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(membershipId, serializer);
 sse_encode_i_64(generation, serializer);
 sse_encode_box_autoadd_taste_profile_row(entered, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66, port: port_);
             
             },
             codec: 
@@ -1807,8 +2007,14 @@ return dco_decode_chat_summary(raw); }
 @protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return dco_decode_engine_config(raw); }
 
+@protected PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_i_64(raw); }
+
 @protected Me dco_decode_box_autoadd_me(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return dco_decode_me(raw); }
+
+@protected MessageCard dco_decode_box_autoadd_message_card(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return dco_decode_message_card(raw); }
 
 @protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return dco_decode_stored_session(raw); }
@@ -1853,7 +2059,7 @@ canReport: dco_decode_bool(arr[3]),); }
 
 @protected ChatMessage dco_decode_chat_message(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 8) throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+                if (arr.length != 9) throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
                 return ChatMessage(id: dco_decode_String(arr[0]),
 clientMessageId: dco_decode_String(arr[1]),
 sequence: dco_decode_u_64(arr[2]),
@@ -1861,7 +2067,8 @@ senderIsSelf: dco_decode_bool(arr[3]),
 status: dco_decode_opt_String(arr[4]),
 body: dco_decode_String(arr[5]),
 createdAt: dco_decode_String(arr[6]),
-parked: dco_decode_bool(arr[7]),); }
+parked: dco_decode_bool(arr[7]),
+card: dco_decode_opt_box_autoadd_message_card(arr[8]),); }
 
 @protected ChatOpenOutcome dco_decode_chat_open_outcome(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1884,7 +2091,7 @@ return ChatReportStatus.values[raw as int]; }
 
 @protected ChatSummary dco_decode_chat_summary(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 16) throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+                if (arr.length != 17) throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
                 return ChatSummary(id: dco_decode_String(arr[0]),
 peerUserId: dco_decode_String(arr[1]),
 contactState: dco_decode_opt_box_autoadd_chat_contact_state(arr[2]),
@@ -1900,7 +2107,8 @@ unreadCount: dco_decode_u_32(arr[11]),
 lastReadSequence: dco_decode_u_64(arr[12]),
 peerDeliveredSequence: dco_decode_u_64(arr[13]),
 peerReadSequence: dco_decode_u_64(arr[14]),
-draftPreview: dco_decode_opt_String(arr[15]),); }
+draftPreview: dco_decode_opt_String(arr[15]),
+lastMessageCard: dco_decode_opt_box_autoadd_message_card(arr[16]),); }
 
 @protected ChatSyncState dco_decode_chat_sync_state(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1978,6 +2186,9 @@ return raw as List<int>; }
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw as Uint8List; }
 
+@protected List<ReminderEntry> dco_decode_list_reminder_entry(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return (raw as List<dynamic>).map(dco_decode_reminder_entry).toList(); }
+
 @protected List<TasteAnswerRow> dco_decode_list_taste_answer_row(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return (raw as List<dynamic>).map(dco_decode_taste_answer_row).toList(); }
 
@@ -1990,6 +2201,17 @@ final arr = raw as List<dynamic>;
                 return Me(userId: dco_decode_String(arr[0]),
 handle: dco_decode_String(arr[1]),
 email: dco_decode_String(arr[2]),); }
+
+@protected MessageCard dco_decode_message_card(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+                return MessageCard(kind: dco_decode_message_card_kind(arr[0]),
+id: dco_decode_String(arr[1]),
+text: dco_decode_String(arr[2]),
+dueAt: dco_decode_i_64(arr[3]),); }
+
+@protected MessageCardKind dco_decode_message_card_kind(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return MessageCardKind.values[raw as int]; }
 
 @protected OpenedDraft dco_decode_opened_draft(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -2007,8 +2229,14 @@ return raw == null ? null : dco_decode_box_autoadd_chat_contact_state(raw); }
 @protected ChatSummary? dco_decode_opt_box_autoadd_chat_summary(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_box_autoadd_chat_summary(raw); }
 
+@protected PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return raw == null ? null : dco_decode_box_autoadd_i_64(raw); }
+
 @protected Me? dco_decode_opt_box_autoadd_me(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_box_autoadd_me(raw); }
+
+@protected MessageCard? dco_decode_opt_box_autoadd_message_card(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return raw == null ? null : dco_decode_box_autoadd_message_card(raw); }
 
 @protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_box_autoadd_stored_session(raw); }
@@ -2030,13 +2258,34 @@ return raw == null ? null : dco_decode_box_autoadd_update_offer(raw); }
 
 @protected PendingMessage dco_decode_pending_message(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+                if (arr.length != 7) throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
                 return PendingMessage(clientMessageId: dco_decode_String(arr[0]),
 conversationId: dco_decode_String(arr[1]),
 body: dco_decode_String(arr[2]),
 createdAt: dco_decode_String(arr[3]),
 status: dco_decode_String(arr[4]),
-lastError: dco_decode_opt_String(arr[5]),); }
+lastError: dco_decode_opt_String(arr[5]),
+card: dco_decode_opt_box_autoadd_message_card(arr[6]),); }
+
+@protected ReminderAddResult dco_decode_reminder_add_result(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+                return ReminderAddResult(result: dco_decode_reminder_result(arr[0]),
+id: dco_decode_opt_String(arr[1]),); }
+
+@protected ReminderEntry dco_decode_reminder_entry(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 7) throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+                return ReminderEntry(id: dco_decode_String(arr[0]),
+text: dco_decode_String(arr[1]),
+dueAt: dco_decode_i_64(arr[2]),
+conversationId: dco_decode_opt_String(arr[3]),
+peerHandle: dco_decode_opt_String(arr[4]),
+shared: dco_decode_bool(arr[5]),
+doneAt: dco_decode_opt_box_autoadd_i_64(arr[6]),); }
+
+@protected ReminderResult dco_decode_reminder_result(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return ReminderResult.values[raw as int]; }
 
 @protected SessionEvent dco_decode_session_event(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -2216,8 +2465,14 @@ return (sse_decode_chat_summary(deserializer)); }
 @protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return (sse_decode_engine_config(deserializer)); }
 
+@protected PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_i_64(deserializer)); }
+
 @protected Me sse_decode_box_autoadd_me(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return (sse_decode_me(deserializer)); }
+
+@protected MessageCard sse_decode_box_autoadd_message_card(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+return (sse_decode_message_card(deserializer)); }
 
 @protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 return (sse_decode_stored_session(deserializer)); }
@@ -2266,7 +2521,8 @@ var var_status = sse_decode_opt_String(deserializer);
 var var_body = sse_decode_String(deserializer);
 var var_createdAt = sse_decode_String(deserializer);
 var var_parked = sse_decode_bool(deserializer);
-return ChatMessage(id: var_id, clientMessageId: var_clientMessageId, sequence: var_sequence, senderIsSelf: var_senderIsSelf, status: var_status, body: var_body, createdAt: var_createdAt, parked: var_parked); }
+var var_card = sse_decode_opt_box_autoadd_message_card(deserializer);
+return ChatMessage(id: var_id, clientMessageId: var_clientMessageId, sequence: var_sequence, senderIsSelf: var_senderIsSelf, status: var_status, body: var_body, createdAt: var_createdAt, parked: var_parked, card: var_card); }
 
 @protected ChatOpenOutcome sse_decode_chat_open_outcome(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_recovered = sse_decode_bool(deserializer);
@@ -2304,7 +2560,8 @@ var var_lastReadSequence = sse_decode_u_64(deserializer);
 var var_peerDeliveredSequence = sse_decode_u_64(deserializer);
 var var_peerReadSequence = sse_decode_u_64(deserializer);
 var var_draftPreview = sse_decode_opt_String(deserializer);
-return ChatSummary(id: var_id, peerUserId: var_peerUserId, contactState: var_contactState, peerHandle: var_peerHandle, peerDeleted: var_peerDeleted, lastSequence: var_lastSequence, lastActivity: var_lastActivity, createdAt: var_createdAt, lastMessagePreview: var_lastMessagePreview, lastMessageKind: var_lastMessageKind, lastMessageState: var_lastMessageState, unreadCount: var_unreadCount, lastReadSequence: var_lastReadSequence, peerDeliveredSequence: var_peerDeliveredSequence, peerReadSequence: var_peerReadSequence, draftPreview: var_draftPreview); }
+var var_lastMessageCard = sse_decode_opt_box_autoadd_message_card(deserializer);
+return ChatSummary(id: var_id, peerUserId: var_peerUserId, contactState: var_contactState, peerHandle: var_peerHandle, peerDeleted: var_peerDeleted, lastSequence: var_lastSequence, lastActivity: var_lastActivity, createdAt: var_createdAt, lastMessagePreview: var_lastMessagePreview, lastMessageKind: var_lastMessageKind, lastMessageState: var_lastMessageState, unreadCount: var_unreadCount, lastReadSequence: var_lastReadSequence, peerDeliveredSequence: var_peerDeliveredSequence, peerReadSequence: var_peerReadSequence, draftPreview: var_draftPreview, lastMessageCard: var_lastMessageCard); }
 
 @protected ChatSyncState sse_decode_chat_sync_state(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_state = sse_decode_String(deserializer);
@@ -2416,6 +2673,14 @@ var len_ = sse_decode_i_32(deserializer);
 var len_ = sse_decode_i_32(deserializer);
                 return deserializer.buffer.getUint8List(len_); }
 
+@protected List<ReminderEntry> sse_decode_list_reminder_entry(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+        var len_ = sse_decode_i_32(deserializer);
+        var ans_ = <ReminderEntry>[];
+        for (var idx_ = 0; idx_ < len_; ++idx_) { ans_.add(sse_decode_reminder_entry(deserializer)); }
+        return ans_;
+         }
+
 @protected List<TasteAnswerRow> sse_decode_list_taste_answer_row(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
         var len_ = sse_decode_i_32(deserializer);
@@ -2437,6 +2702,17 @@ var var_userId = sse_decode_String(deserializer);
 var var_handle = sse_decode_String(deserializer);
 var var_email = sse_decode_String(deserializer);
 return Me(userId: var_userId, handle: var_handle, email: var_email); }
+
+@protected MessageCard sse_decode_message_card(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_kind = sse_decode_message_card_kind(deserializer);
+var var_id = sse_decode_String(deserializer);
+var var_text = sse_decode_String(deserializer);
+var var_dueAt = sse_decode_i_64(deserializer);
+return MessageCard(kind: var_kind, id: var_id, text: var_text, dueAt: var_dueAt); }
+
+@protected MessageCardKind sse_decode_message_card_kind(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return MessageCardKind.values[inner]; }
 
 @protected OpenedDraft sse_decode_opened_draft(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_ticket = sse_decode_u_64(deserializer);
@@ -2471,10 +2747,28 @@ return OpenedDraft(ticket: var_ticket, text: var_text, sendId: var_sendId); }
             }
              }
 
+@protected PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+            if (sse_decode_bool(deserializer)) {
+                return (sse_decode_box_autoadd_i_64(deserializer));
+            } else {
+                return null;
+            }
+             }
+
 @protected Me? sse_decode_opt_box_autoadd_me(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
             if (sse_decode_bool(deserializer)) {
                 return (sse_decode_box_autoadd_me(deserializer));
+            } else {
+                return null;
+            }
+             }
+
+@protected MessageCard? sse_decode_opt_box_autoadd_message_card(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+            if (sse_decode_bool(deserializer)) {
+                return (sse_decode_box_autoadd_message_card(deserializer));
             } else {
                 return null;
             }
@@ -2541,7 +2835,27 @@ var var_body = sse_decode_String(deserializer);
 var var_createdAt = sse_decode_String(deserializer);
 var var_status = sse_decode_String(deserializer);
 var var_lastError = sse_decode_opt_String(deserializer);
-return PendingMessage(clientMessageId: var_clientMessageId, conversationId: var_conversationId, body: var_body, createdAt: var_createdAt, status: var_status, lastError: var_lastError); }
+var var_card = sse_decode_opt_box_autoadd_message_card(deserializer);
+return PendingMessage(clientMessageId: var_clientMessageId, conversationId: var_conversationId, body: var_body, createdAt: var_createdAt, status: var_status, lastError: var_lastError, card: var_card); }
+
+@protected ReminderAddResult sse_decode_reminder_add_result(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_result = sse_decode_reminder_result(deserializer);
+var var_id = sse_decode_opt_String(deserializer);
+return ReminderAddResult(result: var_result, id: var_id); }
+
+@protected ReminderEntry sse_decode_reminder_entry(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_id = sse_decode_String(deserializer);
+var var_text = sse_decode_String(deserializer);
+var var_dueAt = sse_decode_i_64(deserializer);
+var var_conversationId = sse_decode_opt_String(deserializer);
+var var_peerHandle = sse_decode_opt_String(deserializer);
+var var_shared = sse_decode_bool(deserializer);
+var var_doneAt = sse_decode_opt_box_autoadd_i_64(deserializer);
+return ReminderEntry(id: var_id, text: var_text, dueAt: var_dueAt, conversationId: var_conversationId, peerHandle: var_peerHandle, shared: var_shared, doneAt: var_doneAt); }
+
+@protected ReminderResult sse_decode_reminder_result(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return ReminderResult.values[inner]; }
 
 @protected SessionEvent sse_decode_session_event(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_kind = sse_decode_session_event_kind(deserializer);
@@ -2721,8 +3035,14 @@ sse_encode_chat_summary(self, serializer); }
 @protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_engine_config(self, serializer); }
 
+@protected void sse_encode_box_autoadd_i_64(PlatformInt64 self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_64(self, serializer); }
+
 @protected void sse_encode_box_autoadd_me(Me self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_me(self, serializer); }
+
+@protected void sse_encode_box_autoadd_message_card(MessageCard self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_message_card(self, serializer); }
 
 @protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_stored_session(self, serializer); }
@@ -2771,6 +3091,7 @@ sse_encode_opt_String(self.status, serializer);
 sse_encode_String(self.body, serializer);
 sse_encode_String(self.createdAt, serializer);
 sse_encode_bool(self.parked, serializer);
+sse_encode_opt_box_autoadd_message_card(self.card, serializer);
  }
 
 @protected void sse_encode_chat_open_outcome(ChatOpenOutcome self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2807,6 +3128,7 @@ sse_encode_u_64(self.lastReadSequence, serializer);
 sse_encode_u_64(self.peerDeliveredSequence, serializer);
 sse_encode_u_64(self.peerReadSequence, serializer);
 sse_encode_opt_String(self.draftPreview, serializer);
+sse_encode_opt_box_autoadd_message_card(self.lastMessageCard, serializer);
  }
 
 @protected void sse_encode_chat_sync_state(ChatSyncState self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2889,6 +3211,10 @@ sse_encode_i_32(self.length, serializer);
 sse_encode_i_32(self.length, serializer);
                     serializer.buffer.putUint8List(self); }
 
+@protected void sse_encode_list_reminder_entry(List<ReminderEntry> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.length, serializer);
+        for (final item in self) { sse_encode_reminder_entry(item, serializer); } }
+
 @protected void sse_encode_list_taste_answer_row(List<TasteAnswerRow> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_i_32(self.length, serializer);
         for (final item in self) { sse_encode_taste_answer_row(item, serializer); } }
@@ -2902,6 +3228,16 @@ sse_encode_String(self.userId, serializer);
 sse_encode_String(self.handle, serializer);
 sse_encode_String(self.email, serializer);
  }
+
+@protected void sse_encode_message_card(MessageCard self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_message_card_kind(self.kind, serializer);
+sse_encode_String(self.id, serializer);
+sse_encode_String(self.text, serializer);
+sse_encode_i_64(self.dueAt, serializer);
+ }
+
+@protected void sse_encode_message_card_kind(MessageCardKind self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
 
 @protected void sse_encode_opened_draft(OpenedDraft self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_u_64(self.ticket, serializer);
@@ -2933,11 +3269,27 @@ sse_encode_String(self.sendId, serializer);
                 }
                  }
 
+@protected void sse_encode_opt_box_autoadd_i_64(PlatformInt64? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+                sse_encode_bool(self != null, serializer);
+                if (self != null) {
+                    sse_encode_box_autoadd_i_64(self, serializer);
+                }
+                 }
+
 @protected void sse_encode_opt_box_autoadd_me(Me? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
                 sse_encode_bool(self != null, serializer);
                 if (self != null) {
                     sse_encode_box_autoadd_me(self, serializer);
+                }
+                 }
+
+@protected void sse_encode_opt_box_autoadd_message_card(MessageCard? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+
+                sse_encode_bool(self != null, serializer);
+                if (self != null) {
+                    sse_encode_box_autoadd_message_card(self, serializer);
                 }
                  }
 
@@ -2996,7 +3348,26 @@ sse_encode_String(self.body, serializer);
 sse_encode_String(self.createdAt, serializer);
 sse_encode_String(self.status, serializer);
 sse_encode_opt_String(self.lastError, serializer);
+sse_encode_opt_box_autoadd_message_card(self.card, serializer);
  }
+
+@protected void sse_encode_reminder_add_result(ReminderAddResult self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_reminder_result(self.result, serializer);
+sse_encode_opt_String(self.id, serializer);
+ }
+
+@protected void sse_encode_reminder_entry(ReminderEntry self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.id, serializer);
+sse_encode_String(self.text, serializer);
+sse_encode_i_64(self.dueAt, serializer);
+sse_encode_opt_String(self.conversationId, serializer);
+sse_encode_opt_String(self.peerHandle, serializer);
+sse_encode_bool(self.shared, serializer);
+sse_encode_opt_box_autoadd_i_64(self.doneAt, serializer);
+ }
+
+@protected void sse_encode_reminder_result(ReminderResult self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
 
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_session_event_kind(self.kind, serializer);
