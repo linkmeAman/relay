@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
 //! Puzzle progress and reminders in the encrypted database of the user.
 
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, SequenceNumber, SessionId};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, SequenceNumber, SessionId, UserId};
 use relay_storage::{
-    ConfirmedMessage, ConversationRow, Draft, DraftSaved, Game, MAX_OPEN_REMINDERS, PendingSend,
-    PendingStatus, Reminder, ReminderAdded, ReportedCursors, Snapshot, Store,
+    BodyMatch, ConfirmedMessage, ContactState, ConversationRow, DeletedAuthor, Draft, DraftSaved,
+    Game, MAX_OPEN_REMINDERS, PendingSend, PendingStatus, PickQueued, Reminder, ReminderAdded,
+    ReportedCursors, Snapshot, Store,
 };
 use std::path::PathBuf;
 
@@ -477,4 +478,142 @@ fn a_sign_out_or_a_server_reset_keeps_puzzles_and_reminders() {
     store.reset_snapshot(&empty, EventSeq(1)).unwrap();
     assert!(store.conversations().unwrap().is_empty());
     kept(&store);
+}
+
+#[test]
+fn first_messages_finds_mine_including_waiting_and_theirs_without_deleted_or_other_chats() {
+    let (_dir, _path, mut store) = new_store();
+    let own: UserId = id(0xa).parse().unwrap();
+    let peer: UserId = id(0xb01).parse().unwrap();
+    let first = "Fireside question 2026-01-01: Mountains or sea? I choose mountains.\n[relay campfire-pick 1 2026-01-01 a]";
+    let second = "Fireside question 2026-01-01: Mountains or sea? I choose sea.\n[relay campfire-pick 1 2026-01-01 b]";
+    let found = |store: &Store| store.first_messages(chat(1), own, first, second).unwrap();
+
+    // Unrelated chat, near-miss body, and parked/deleted messages do not count.
+    add(&mut store, message(2, 1, first.as_bytes()));
+    add(&mut store, message(1, 1, format!("see {first}").as_bytes()));
+    add(
+        &mut store,
+        ConfirmedMessage {
+            parked: true,
+            ..message(1, 2, first.as_bytes())
+        },
+    );
+    add(
+        &mut store,
+        ConfirmedMessage {
+            sender_id: peer,
+            parked: true,
+            ..message(1, 3, second.as_bytes())
+        },
+    );
+    assert_eq!(found(&store), (None, None));
+
+    // Waiting sends of mine count in insertion order before any confirmed send exists.
+    store.enqueue(&pending(0x3001, second)).unwrap();
+    store.enqueue(&pending(0x3002, first)).unwrap();
+    assert_eq!(found(&store), (Some(BodyMatch::Second), None));
+
+    // Confirmed send of mine wins over waiting sends, and lowest sequence wins.
+    add(&mut store, message(1, 5, first.as_bytes()));
+    assert_eq!(found(&store), (Some(BodyMatch::First), None));
+    add(&mut store, message(1, 4, second.as_bytes()));
+    assert_eq!(found(&store), (Some(BodyMatch::Second), None));
+
+    // Peer's first confirmed message counts, and later ones do not replace it.
+    add(
+        &mut store,
+        ConfirmedMessage {
+            sender_id: peer,
+            ..message(1, 6, first.as_bytes())
+        },
+    );
+    add(
+        &mut store,
+        ConfirmedMessage {
+            sender_id: peer,
+            ..message(1, 7, second.as_bytes())
+        },
+    );
+    assert_eq!(
+        found(&store),
+        (Some(BodyMatch::Second), Some(BodyMatch::First))
+    );
+
+    // Deleting the peer hides their messages.
+    store
+        .apply_batch_with_effects(
+            &[],
+            &[],
+            &[],
+            &[],
+            &[DeletedAuthor {
+                conversation_id: chat(1),
+                actor_id: peer,
+            }],
+            EventSeq(1),
+            own,
+        )
+        .unwrap();
+    assert_eq!(found(&store), (Some(BodyMatch::Second), None));
+}
+
+#[test]
+fn queue_pick_checks_and_queues_in_one_transaction() {
+    let (_dir, _path, mut store) = new_store();
+    let own: UserId = id(0xa).parse().unwrap();
+    let peer: UserId = id(0xb01).parse().unwrap();
+    let first = "first";
+    let second = "second";
+
+    // Peer already answered: mine is still allowed.
+    add(
+        &mut store,
+        ConfirmedMessage {
+            sender_id: peer,
+            ..message(1, 1, first.as_bytes())
+        },
+    );
+    let send1 = pending(0x3010, second);
+    assert_eq!(
+        store.queue_pick(own, first, second, &send1).unwrap(),
+        PickQueued::Queued
+    );
+    // Second own answer in the same chat is refused.
+    let send2 = pending(0x3011, first);
+    assert_eq!(
+        store.queue_pick(own, first, second, &send2).unwrap(),
+        PickQueued::AlreadyAnswered
+    );
+    assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+
+    // Unknown, blocked, or ended chat is refused.
+    let unknown = PendingSend {
+        conversation_id: chat(99),
+        ..pending(0x3012, first)
+    };
+    assert_eq!(
+        store.queue_pick(own, first, second, &unknown).unwrap(),
+        PickQueued::CannotShare
+    );
+    store
+        .upsert_conversation(&ConversationRow {
+            contact_state: Some(ContactState {
+                blocked_by_me: true,
+                ended_by_me: false,
+                can_block: true,
+                can_report: true,
+            }),
+            ..conversation(2)
+        })
+        .unwrap();
+    let blocked = PendingSend {
+        conversation_id: chat(2),
+        ..pending(0x3013, first)
+    };
+    assert_eq!(
+        store.queue_pick(own, first, second, &blocked).unwrap(),
+        PickQueued::CannotShare
+    );
+    assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
 }

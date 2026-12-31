@@ -1,8 +1,11 @@
 //! Puzzle progress and reminders. They belong to the user of this database, not to a
 //! session, so a sign-out keeps them.
 
-use crate::{PendingSend, StorageError, Store, decode_id, insert_pending};
-use relay_domain::ConversationId;
+use crate::{
+    ConversationRow, PendingSend, StorageError, Store, conversation_row_tx, decode_id,
+    insert_pending,
+};
+use relay_domain::{ConversationId, UserId};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use std::fmt;
 
@@ -71,6 +74,27 @@ pub enum ReminderAdded {
     Existing,
     /// [`MAX_OPEN_REMINDERS`] are open; nothing was stored.
     Full,
+}
+
+/// Which of the two exact bodies matched first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyMatch {
+    /// The first body matched.
+    First,
+    /// The second body matched.
+    Second,
+}
+
+/// Outcome of [`Store::queue_pick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum PickQueued {
+    /// The pick was queued in `pending_sends`.
+    Queued,
+    /// This user already sent or queued either body in this conversation.
+    AlreadyAnswered,
+    /// The conversation is unknown, blocked, ended, or its peer is deleted.
+    CannotShare,
 }
 
 impl Store {
@@ -229,6 +253,109 @@ impl Store {
             |r| r.get(0),
         )?)
     }
+
+    /// Finds, for `conversation_id` and two exact bodies, the first message from `own`
+    /// (lowest sequence among confirmed messages, then waiting sends in insertion order) and
+    /// the first confirmed message from the other person. Deleted or parked messages do not
+    /// count.
+    pub fn first_messages(
+        &self,
+        conversation_id: ConversationId,
+        own: UserId,
+        first: &str,
+        second: &str,
+    ) -> Result<(Option<BodyMatch>, Option<BodyMatch>), StorageError> {
+        first_bodies_tx(
+            &self.conn,
+            conversation_id,
+            own,
+            first.as_bytes(),
+            second.as_bytes(),
+        )
+    }
+
+    /// Checks that `message.conversation_id` takes messages and `own` has not yet sent or
+    /// queued either body in it, and queues `message`, all in one database transaction.
+    pub fn queue_pick(
+        &mut self,
+        own: UserId,
+        first: &str,
+        second: &str,
+        message: &PendingSend,
+    ) -> Result<PickQueued, StorageError> {
+        // Takes the write lock before checking, so concurrent taps cannot both queue.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(row) = conversation_row_tx(&tx, message.conversation_id)? else {
+            return Ok(PickQueued::CannotShare);
+        };
+        if !takes_messages(&row) {
+            return Ok(PickQueued::CannotShare);
+        }
+        let (mine, _) = first_bodies_tx(
+            &tx,
+            message.conversation_id,
+            own,
+            first.as_bytes(),
+            second.as_bytes(),
+        )?;
+        if mine.is_some() {
+            return Ok(PickQueued::AlreadyAnswered);
+        }
+        insert_pending(&tx, message)?;
+        tx.commit()?;
+        Ok(PickQueued::Queued)
+    }
+}
+
+fn takes_messages(row: &ConversationRow) -> bool {
+    !row.peer_deleted
+        && !row
+            .contact_state
+            .is_some_and(|state| state.blocked_by_me || state.ended_by_me)
+}
+
+fn first_bodies_tx(
+    conn: &Connection,
+    conversation_id: ConversationId,
+    own: UserId,
+    first: &[u8],
+    second: &[u8],
+) -> Result<(Option<BodyMatch>, Option<BodyMatch>), StorageError> {
+    let (mine, theirs): (Option<Vec<u8>>, Option<Vec<u8>>) = conn.query_row(
+        "SELECT \
+         (SELECT body FROM ( \
+             SELECT 0 AS waiting, sequence_number AS ord, body \
+             FROM messages \
+             WHERE conversation_id = ?1 AND sender_id = ?2 AND NOT parked \
+               AND NOT EXISTS (SELECT 1 FROM deleted_authors a WHERE a.conversation_id = messages.conversation_id AND a.actor_id = messages.sender_id) \
+               AND body IN (?3, ?4) \
+             UNION ALL \
+             SELECT 1 AS waiting, rowid AS ord, body \
+             FROM pending_sends \
+             WHERE conversation_id = ?1 AND body IN (?3, ?4) \
+         ) ORDER BY waiting, ord LIMIT 1), \
+         (SELECT body FROM messages \
+          WHERE conversation_id = ?1 AND sender_id != ?2 AND NOT parked \
+            AND NOT EXISTS (SELECT 1 FROM deleted_authors a WHERE a.conversation_id = messages.conversation_id AND a.actor_id = messages.sender_id) \
+            AND body IN (?3, ?4) \
+          ORDER BY sequence_number LIMIT 1)",
+        params![conversation_id.to_string(), own.to_string(), first, second],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let match_body = |body: Option<Vec<u8>>| {
+        body.and_then(|bytes| {
+            if bytes.as_slice() == first {
+                Some(BodyMatch::First)
+            } else if bytes.as_slice() == second {
+                Some(BodyMatch::Second)
+            } else {
+                None
+            }
+        })
+    };
+    Ok((match_body(mine), match_body(theirs)))
 }
 
 fn decode_game(row: &Row<'_>) -> rusqlite::Result<Game> {
