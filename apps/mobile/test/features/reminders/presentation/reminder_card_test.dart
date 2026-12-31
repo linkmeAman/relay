@@ -1,0 +1,144 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/features/reminders/application/reminder_alerts.dart';
+import 'package:relay/features/reminders/domain/reminder_models.dart';
+import 'package:relay/features/reminders/presentation/widgets/reminder_card.dart';
+
+import '../../../support/reminder_app.dart';
+
+final _offer = ReminderOffer(
+  id: 'milk',
+  text: 'Buy milk',
+  dueAt: DateTime(2026, 12, 31, 18),
+  conversationId: 'c-sam',
+);
+
+Widget _card({bool sentByMe = false, bool shown = true}) => Scaffold(
+  body: ListView(
+    children: [
+      if (shown)
+        ReminderCard(offer: _offer, sentByMe: sentByMe, peerHandle: 'sam'),
+    ],
+  ),
+);
+
+void main() {
+  late FakeRemindersRepository repository;
+  late FakeReminderAlerts alerts;
+
+  setUp(() {
+    repository = FakeRemindersRepository([reminder('a')]);
+    alerts = FakeReminderAlerts();
+  });
+
+  Future<ReminderApp> pump(
+    WidgetTester tester, {
+    bool sentByMe = false,
+    DateTime? now,
+  }) async {
+    final app = ReminderApp(
+      repository,
+      alerts: alerts,
+      now: now,
+      home: _card(sentByMe: sentByMe),
+    );
+    await app.pump(tester);
+    return app;
+  }
+
+  testWidgets('an offer can be added, and then done', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pump(tester);
+    expect(find.text('Today, around 18:00'), findsOneWidget);
+    expect(find.text('For both of you.'), findsOneWidget);
+    expect(
+      tester.getSemantics(find.text('Buy milk')).label,
+      'Reminder from @sam\nBuy milk\nToday, around 18:00\nFor both of you.',
+    );
+
+    await tapReminderText(tester, 'Add to my reminders');
+    expect(repository.calls, ['accept milk']);
+    expect(find.text('It\'s on your list.'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
+    expect(find.text('Reminder set: Today, around 18:00'), findsOneWidget);
+
+    await tapReminderText(tester, 'Done');
+    expect(repository.calls.last, 'done milk');
+    // Only the word is left, not the button.
+    expect(find.text('Done'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('adding the first one asks for the alerts', (tester) async {
+    repository = FakeRemindersRepository();
+    alerts = FakeReminderAlerts(current: ReminderPermission.ask);
+    await pump(tester);
+    await tapReminderText(tester, 'Add to my reminders');
+    await tapReminderText(tester, 'Continue');
+    expect(alerts.asked, 1);
+  });
+
+  testWidgets('No thanks hides the buttons and tells nobody', (tester) async {
+    await pump(tester);
+    await tapReminderText(tester, 'No thanks');
+    expect(find.text('Not added. Nobody is told.'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
+    expect(repository.calls, isEmpty);
+
+    // The next visit offers it again.
+    await tester.pumpWidget(const SizedBox());
+    await pump(tester);
+    expect(find.text('Add to my reminders'), findsOneWidget);
+  });
+
+  testWidgets('my own never says whether it was added', (tester) async {
+    repository = FakeRemindersRepository([
+      reminder('milk', text: 'Buy milk', peer: 'sam'),
+    ]);
+    await pump(tester, sentByMe: true);
+    expect(find.text('For both of you. @sam can add it.'), findsOneWidget);
+    expect(find.text('Done'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
+  });
+
+  testWidgets('shows the time of my own list after I moved it', (tester) async {
+    repository = FakeRemindersRepository([
+      reminder('milk', peer: 'sam', dueAt: DateTime(2027, 1, 1, 9)),
+    ]);
+    await pump(tester);
+    expect(find.text('Tomorrow, around 09:00'), findsOneWidget);
+  });
+
+  testWidgets('an offer whose time is over has no buttons', (tester) async {
+    final app = await pump(tester);
+    app.now = DateTime(2026, 12, 31, 18);
+    await tester.pump(const Duration(minutes: 1));
+    expect(find.text('This time has passed.'), findsOneWidget);
+    expect(find.text('Today, 18:00'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
+  });
+
+  testWidgets('until my list is read there is nothing to tap', (tester) async {
+    repository.silent = true;
+    await pump(tester);
+    expect(find.text('Buy milk'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsNothing);
+  });
+
+  testWidgets('a full list is told', (tester) async {
+    repository.fail = const ReminderFailure(ReminderProblem.full);
+    await pump(tester);
+    await tapReminderText(tester, 'Add to my reminders');
+    expect(find.textContaining('100 open reminders'), findsOneWidget);
+    expect(find.text('Add to my reminders'), findsOneWidget);
+  });
+
+  testWidgets('the done message is a small card', (tester) async {
+    await ReminderApp(
+      repository,
+      home: const Scaffold(body: ReminderDoneCard(text: 'Buy milk')),
+    ).pump(tester);
+    expect(find.text('Done: Buy milk'), findsOneWidget);
+  });
+}
