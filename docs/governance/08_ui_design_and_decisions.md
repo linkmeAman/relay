@@ -64,7 +64,7 @@
 
 ### UID-008 — Minimum 48x48 dp tap targets
 - **Level:** MUST
-- **Rule:** Every interactive control MUST expose a touch target of at least 48×48 dp.
+- **Rule:** Every interactive control MUST expose a touch target of at least 48×48 dp. The one exception is the squares of a Campfire board on narrow phones, within the limits of ADR-079.
 - **Why:** Prevents missed taps on small icons and compact controls.
 - **Source:** GOV
 - **Enforced by:** test:a11y_widget_tests; review:Do all interactive controls meet the 48x48 dp minimum tap target?
