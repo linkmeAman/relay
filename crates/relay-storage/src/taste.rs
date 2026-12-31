@@ -2,7 +2,7 @@
 
 use crate::{StorageError, Store};
 use relay_domain::SessionId;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::fmt;
 
 /// A locally stored answer and the revision last sent to the server.
@@ -114,7 +114,9 @@ impl Store {
         membership: &str,
         cards: &[(String, i64, String)],
     ) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active: Option<String> = tx
             .query_row(
                 "SELECT membership_id FROM taste_membership WHERE id = 1",
@@ -151,7 +153,9 @@ impl Store {
         membership: &str,
         hash: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active: Option<String> = tx
             .query_row(
                 "SELECT membership_id FROM taste_membership WHERE id = 1",
@@ -184,7 +188,9 @@ impl Store {
         if bytes.len() > 300 * 1024 {
             return Err(StorageError::Corrupt);
         }
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active: Option<String> = tx
             .query_row(
                 "SELECT membership_id FROM taste_membership WHERE id = 1",

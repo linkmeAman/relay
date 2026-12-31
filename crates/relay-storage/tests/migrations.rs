@@ -754,3 +754,60 @@ fn v10_upgrade_preserves_existing_data() {
     assert_eq!(version(&path), SCHEMA_VERSION);
     assert_eq!(all_rows(&path), before);
 }
+
+#[test]
+fn current_database_opens_while_another_connection_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(Store::open(&path, &KEY).unwrap());
+    let writer = raw(&path);
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.cursor().unwrap(), relay_domain::EventSeq(0));
+}
+
+/// Opens the database at `path` on 8 connections at once, with the real waits of
+/// `Store::open`; `lock_tests` forces each order of events.
+fn open_at_once(path: &std::path::Path) -> Vec<Store> {
+    let barrier = std::sync::Barrier::new(8);
+    let opened: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    Store::open(path, &KEY)
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(version(path), SCHEMA_VERSION);
+    opened.into_iter().map(Result::unwrap).collect()
+}
+
+#[test]
+fn connections_that_open_an_old_database_at_once_all_succeed() {
+    for journal_mode in ["WAL", "DELETE"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        fixture(&path, include_str!("fixtures/v9.sql"), 9);
+        raw(&path)
+            .pragma_update(None, "journal_mode", journal_mode)
+            .unwrap();
+        let before = all_rows(&path);
+        for store in open_at_once(&path) {
+            assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+        }
+        assert_eq!(all_rows(&path), before);
+    }
+}
+
+#[test]
+fn connections_that_create_a_database_at_once_all_succeed() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        for store in open_at_once(&dir.path().join("store.db")) {
+            assert_eq!(store.cursor().unwrap(), relay_domain::EventSeq(0));
+        }
+    }
+}
