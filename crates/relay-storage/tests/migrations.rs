@@ -692,7 +692,7 @@ fn all_rows(path: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn v9_upgrade_keeps_every_row_and_adds_two_empty_tables() {
-    assert_eq!(SCHEMA_VERSION, 10);
+    assert_eq!(SCHEMA_VERSION, 11);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     fixture(&path, include_str!("fixtures/v9.sql"), 9);
@@ -737,4 +737,20 @@ fn failed_v9_upgrade_leaves_the_old_schema() {
         )
         .unwrap();
     assert_eq!(games, 0);
+}
+
+#[test]
+fn v10_upgrade_preserves_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v9.sql"), 9);
+    let conn = raw(&path);
+    conn.execute_batch(include_str!("../migrations/0010_together.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 10).unwrap();
+    drop(conn);
+    let before = all_rows(&path);
+    drop(Store::open(&path, &KEY).unwrap());
+    assert_eq!(version(&path), SCHEMA_VERSION);
+    assert_eq!(all_rows(&path), before);
 }

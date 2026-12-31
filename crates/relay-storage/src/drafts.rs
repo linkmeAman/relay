@@ -144,6 +144,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM drafts WHERE session_id = ?1", [&session_id])?;
         tx.execute(
+            "DELETE FROM saved_messages WHERE session_id = ?1",
+            [&session_id],
+        )?;
+        tx.execute(
             "DELETE FROM taste_membership WHERE session_id = ?1",
             [&session_id],
         )?;
@@ -168,6 +172,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM drafts WHERE session_id <> ?2 OR EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
+            [ENDED_SESSION_KEY, &session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_messages WHERE session_id <> ?2 OR EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
             [ENDED_SESSION_KEY, &session_id],
         )?;
         tx.execute(
