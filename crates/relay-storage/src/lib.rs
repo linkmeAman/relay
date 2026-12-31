@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod drafts;
+#[cfg(test)]
+mod lock_tests;
 mod recovery;
 mod saved;
 mod taste;
@@ -16,7 +18,10 @@ pub use together::*;
 use relay_domain::{
     ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, SessionId, UserId,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::Type};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    types::Type,
+};
 use std::{
     collections::{HashMap, HashSet},
     fmt::{self, Write},
@@ -26,6 +31,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use thiserror::Error;
 
@@ -73,6 +79,38 @@ fn open_error(error: rusqlite::Error) -> StorageError {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::NotADatabase) => StorageError::Unreadable,
         _ => error.into(),
+    }
+}
+
+/// A lock that stays taken is no failed migration: that would start a recovery of a
+/// healthy database (CE-025).
+fn migration_error(error: rusqlite::Error) -> StorageError {
+    if is_busy(&error) {
+        StorageError::Database
+    } else {
+        StorageError::Migration
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
+/// How long [`use_wal`] tries again; as long as one wait of rusqlite for a lock.
+const WAL_LIMIT: Duration = Duration::from_secs(5);
+
+/// Switches the database to WAL, which changes nothing and takes no write lock when it
+/// already is. SQLite waits for readers here, but fails at once when another connection
+/// writes, so an empty write transaction does the waiting.
+fn use_wal(conn: &Connection) -> Result<(), StorageError> {
+    let started = Instant::now();
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(error) if is_busy(&error) && started.elapsed() < WAL_LIMIT => {
+                conn.execute_batch("BEGIN IMMEDIATE; COMMIT")?;
+            }
+            result => return Ok(result?),
+        }
     }
 }
 
@@ -504,6 +542,40 @@ pub(crate) fn open_keyed_connection(
     Ok(conn)
 }
 
+/// Checks the schema version of a keyed connection and upgrades an old database.
+fn upgrade(conn: &mut Connection) -> Result<(), StorageError> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(open_error)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(StorageError::NewerSchema);
+    }
+    conn.pragma_update(None, "foreign_keys", true)?;
+    if version < SCHEMA_VERSION {
+        // CE-023: every pending step runs in one transaction, then the version moves.
+        // Another connection may upgrade first, so the version is read again under the
+        // write lock.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(StorageError::NewerSchema);
+        }
+        if version < SCHEMA_VERSION {
+            let applied = usize::try_from(version).map_err(|_| StorageError::Corrupt)?;
+            for (step, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+                // CE-021: embedded migrations are constant SQL with no interpolation.
+                tx.execute_batch(sql).map_err(migration_error)?;
+                tx.pragma_update(None, "user_version", step as i64 + 1)
+                    .map_err(migration_error)?;
+            }
+            tx.commit().map_err(migration_error)?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Apply the block confirmed by a report and schedule its authoritative refresh.
     pub fn confirm_report_block(&mut self, id: ConversationId) -> Result<(), StorageError> {
@@ -517,35 +589,17 @@ impl Store {
     /// Opens or creates the encrypted database at `path` and applies any pending
     /// migrations (CE-019, CE-024).
     pub fn open(path: impl AsRef<Path>, key: &[u8; 32]) -> Result<Self, StorageError> {
-        let mut conn = open_keyed_connection(path.as_ref(), None, key)?;
-        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .map_err(open_error)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
-            return Err(StorageError::NewerSchema);
-        }
-        conn.pragma_update(None, "foreign_keys", true)?;
-        if version < SCHEMA_VERSION {
-            // CE-023: every pending step runs in one transaction, then the version moves.
-            let tx = conn.transaction().map_err(|_| StorageError::Migration)?;
-            let applied = usize::try_from(version).map_err(|_| StorageError::Corrupt)?;
-            for (step, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
-                // CE-021: embedded migrations are constant SQL with no interpolation.
-                tx.execute_batch(sql).map_err(|_| StorageError::Migration)?;
-                tx.pragma_update(None, "user_version", step as i64 + 1)
-                    .map_err(|_| StorageError::Migration)?;
-            }
-            tx.commit().map_err(|_| StorageError::Migration)?;
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::prepare(open_keyed_connection(path.as_ref(), None, key)?)
+    }
+    fn prepare(mut conn: Connection) -> Result<Self, StorageError> {
+        upgrade(&mut conn)?;
+        use_wal(&conn)?;
         Ok(Self { conn })
     }
     /// Inserts or updates one conversation row. Returns whether that moved a peer cursor
     /// or changed the contact state of a stored chat, or recorded a deleted peer.
     pub fn upsert_conversation(&self, c: &ConversationRow) -> Result<bool, StorageError> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let observe =
             |(committed, contact, deleted): (CommittedConversation, Option<ContactState>, bool)| {
                 (
@@ -810,7 +864,9 @@ impl Store {
         summaries: &[ConversationRow],
     ) -> Result<Vec<ConversationId>, StorageError> {
         let complete = !summaries.is_empty() && summaries.iter().all(|c| c.reported.complete());
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut changed = Vec::new();
         if !complete {
             for summary in summaries.iter().filter(|c| c.peer_deleted) {
@@ -852,7 +908,9 @@ impl Store {
         m: &ConfirmedMessage,
         self_user_id: UserId,
     ) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         upsert_message(&tx, m, self_user_id)?;
         tx.commit()?;
         Ok(())
@@ -1016,7 +1074,9 @@ impl Store {
         self_user_id: UserId,
     ) -> Result<BatchEffects, StorageError> {
         let cursor = encode_sequence(new_cursor.0)?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut affected_conversations = Vec::new();
         let mut referenced = Vec::new();
         let mut track_ref = |id: ConversationId| {
@@ -1122,7 +1182,9 @@ impl Store {
         summary: &ConversationRow,
         mark: i64,
     ) -> Result<AppliedContactSummary, StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = summary.id.to_string();
         let Some(before_row) = conversation_row_tx(&tx, summary.id)? else {
             return Ok(AppliedContactSummary::default());
@@ -1184,7 +1246,9 @@ impl Store {
         head: EventSeq,
     ) -> Result<(), StorageError> {
         let cursor = encode_sequence(head.0)?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for conversation in snapshot.conversations.iter().filter(|c| c.peer_deleted) {
             park_author(
                 &tx,
