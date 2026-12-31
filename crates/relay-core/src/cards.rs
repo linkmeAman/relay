@@ -9,12 +9,18 @@ use crate::{
 };
 
 /// One of the two answers to a daily fireside question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Choice {
     /// First choice (`a`).
     First,
     /// Second choice (`b`).
     Second,
+}
+
+impl fmt::Debug for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 /// A recognized shared card.
@@ -290,6 +296,15 @@ mod tests {
     use crate::questions::{self, Day};
 
     #[test]
+    fn choice_debug_does_not_reveal_the_answer() {
+        let first = format!("{:?}", Choice::First);
+        let second = format!("{:?}", Choice::Second);
+        assert_eq!(first, second);
+        assert!(!first.to_lowercase().contains("first"));
+        assert!(!first.to_lowercase().contains("second"));
+    }
+
+    #[test]
     fn cards_round_trip_and_reject_noncanonical_text() {
         let cards = [
             Card::Campfire {
@@ -360,6 +375,54 @@ mod tests {
     fn cards_have_fixed_texts() {
         let id = || "23456789ab".to_owned();
         for (card, body) in [
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 0,
+                },
+                "Campfire practice 48213-7: solved in 3:42, no hints.\n[relay campfire 1 p-48213-7 222 0]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 1,
+                },
+                "Campfire practice 48213-7: solved in 3:42, 1 hint.\n[relay campfire 1 p-48213-7 222 1]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "p-48213-7".parse().unwrap(),
+                    seconds: 222,
+                    hints: 2,
+                },
+                "Campfire practice 48213-7: solved in 3:42, 2 hints.\n[relay campfire 1 p-48213-7 222 2]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 0,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, no hints.\n[relay campfire 1 d-2026-12-31 3661 0]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 1,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, 1 hint.\n[relay campfire 1 d-2026-12-31 3661 1]",
+            ),
+            (
+                Card::Campfire {
+                    puzzle: "d-2026-12-31".parse().unwrap(),
+                    seconds: 3661,
+                    hints: 2,
+                },
+                "Campfire 2026-12-31: solved in 1:01:01, 2 hints.\n[relay campfire 1 d-2026-12-31 3661 2]",
+            ),
             (
                 Card::Reminder {
                     id: id(),

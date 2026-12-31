@@ -28,12 +28,18 @@ pub enum MessageCardKind {
 }
 
 /// One of the two choices of a fireside question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FiresideChoice {
     /// First choice.
     First,
     /// Second choice.
     Second,
+}
+
+impl fmt::Debug for FiresideChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 impl From<Choice> for FiresideChoice {
@@ -565,6 +571,15 @@ mod tests {
     use super::*;
     use relay_core::campfire::Puzzle;
     use std::sync::Arc;
+
+    #[test]
+    fn fireside_choice_debug_does_not_reveal_the_answer() {
+        let first = format!("{:?}", FiresideChoice::First);
+        let second = format!("{:?}", FiresideChoice::Second);
+        assert_eq!(first, second);
+        assert!(!first.to_lowercase().contains("first"));
+        assert!(!first.to_lowercase().contains("second"));
+    }
 
     #[test]
     fn cards_reach_the_app_with_their_fields_and_without_text_in_debug() {

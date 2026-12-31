@@ -14,6 +14,15 @@ use std::thread;
 const KEY: [u8; 32] = [51; 32];
 const NOW: i64 = 1_798_700_000;
 
+#[test]
+fn body_match_debug_does_not_reveal_the_answer() {
+    let first = format!("{:?}", BodyMatch::First);
+    let second = format!("{:?}", BodyMatch::Second);
+    assert_eq!(first, second);
+    assert!(!first.to_lowercase().contains("first"));
+    assert!(!first.to_lowercase().contains("second"));
+}
+
 fn id(n: u64) -> String {
     format!("00000000-0000-0000-0000-{n:012x}")
 }

@@ -77,12 +77,18 @@ pub enum ReminderAdded {
 }
 
 /// Which of the two exact bodies matched first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BodyMatch {
     /// The first body matched.
     First,
     /// The second body matched.
     Second,
+}
+
+impl fmt::Debug for BodyMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 /// Outcome of [`Store::queue_pick`].
