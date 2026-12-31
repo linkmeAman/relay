@@ -989,6 +989,7 @@ mod tests {
             state: PreviewState::Pending,
             unread_count: 3,
             draft_preview: Some("draft".into()),
+            card_text: None,
         };
         let dto: ChatSummary = overview.clone().into();
         assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));
