@@ -2432,4 +2432,109 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get togetherShareToday => 'Share today\'s puzzle';
+
+  @override
+  String get savedMessagesTitle => 'Saved messages';
+
+  @override
+  String get savedMessagesPrivacy =>
+      'Only on this phone. The other person doesn\'t see what you save.';
+
+  @override
+  String get savedMessagesSignOut => 'Signing out removes them.';
+
+  @override
+  String get savedMessagesSearch => 'Search saved messages';
+
+  @override
+  String get savedMessagesAll => 'All';
+
+  @override
+  String get savedMessagesLoading => 'Loading saved messages…';
+
+  @override
+  String get savedMessagesEmpty =>
+      'Hold a message and tap Save to find it here.';
+
+  @override
+  String get savedMessagesNothingFound => 'No saved messages found.';
+
+  @override
+  String get savedMessagesError => 'Couldn\'t load saved messages.';
+
+  @override
+  String get savedMessagesRemove => 'Remove from saved';
+
+  @override
+  String get savedMessagesRemoved => 'Removed from saved.';
+
+  @override
+  String get savedMessagesUndo => 'Undo';
+
+  @override
+  String get savedMessagesActionError =>
+      'Couldn\'t change saved messages. Try again.';
+
+  @override
+  String get savedMessagesFull =>
+      'You have 500 saved messages. Remove some to save more.';
+
+  @override
+  String get savedMessagesUnavailableName => 'Unknown person';
+
+  @override
+  String get savedMessagesLoad => 'Load';
+
+  @override
+  String get savedMessagesRemoveAll => 'Remove';
+
+  @override
+  String get savedMessagesRemoveTitle => 'Remove unavailable saved messages?';
+
+  @override
+  String get savedMessagesRemoveBody =>
+      'They won\'t be in your saved messages anymore.';
+
+  @override
+  String get savedMessagesGone =>
+      'Some saved messages are gone and can\'t be loaded.';
+
+  @override
+  String get savedMessagesLoadError =>
+      'Some saved messages couldn\'t be loaded. Try again.';
+
+  @override
+  String get savedMessagesRemoving => 'Removing saved messages…';
+
+  @override
+  String savedMessagesUnavailable(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count saved messages can\'t be shown right now',
+      one: '1 saved message can\'t be shown right now',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String savedMessagesProgress(int done, int total) {
+    return 'Loading $done of $total…';
+  }
+
+  @override
+  String get savedMessageOnlyYou => 'Only you see it';
+
+  @override
+  String get savedMessageSaved => 'Saved';
+
+  @override
+  String get savedMessageOpen => 'Open';
+
+  @override
+  String get savedMessageBookmark => 'Saved message';
+
+  @override
+  String get savedMessageNotOnPhone =>
+      'This message isn\'t on this phone right now.';
 }

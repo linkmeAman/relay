@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -35,6 +37,7 @@ import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../../application/conversation_controller.dart';
+import '../../application/saved_messages_providers.dart';
 import '../../application/timeline_builder.dart';
 import '../chat_extras.dart';
 import '../widgets/chat_connection_banner.dart';
@@ -42,6 +45,7 @@ import '../widgets/chat_header.dart';
 import '../widgets/composer_area.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 import '../widgets/peer_name.dart';
+import '../widgets/saved_message_bubble.dart';
 
 /// Scroll offset under which the newest message counts as in view, so the
 /// chat is marked read (`design/14` §3.2).
@@ -57,11 +61,13 @@ class ConversationScreen extends ConsumerStatefulWidget {
   const ConversationScreen({
     super.key,
     required this.conversationId,
+    this.messageId,
     this.credentialsUnsaved,
     this.pages,
   });
 
   final String conversationId;
+  final String? messageId;
   final ValueListenable<bool>? credentialsUnsaved;
 
   /// Tells whether another page lies over this chat, which then reads nothing
@@ -82,6 +88,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   final DateTime _openedAt = DateTime.now();
   bool _showJump = false;
   bool _measureScheduled = false;
+  ConversationTimeline? _openedTimeline;
+  int? _targetSequence;
+  bool _findingTarget = false;
+  bool _targetScheduled = false;
+  bool _highlightTarget = false;
+  int _openGeneration = 0;
+  int _searchGeneration = 0;
+  Timer? _highlightTimer;
+  StreamSubscription<void>? _savedChanges;
 
   /// What the user was reading while scrolled up, when messages arrived under
   /// a page: the sequence and how far the bubble ends above the bottom of the
@@ -109,6 +124,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   void _registerConfirmed(int sequence, BuildContext bubbleContext) {
     _confirmedBubbles[sequence] = bubbleContext;
     if (_readingPlace != null) _scheduleRestore();
+    if (_findingTarget && sequence == _targetSequence) _scheduleTarget();
   }
 
   void _unregisterConfirmed(int sequence, BuildContext bubbleContext) {
@@ -140,7 +156,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     final check = _check += 1;
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
-        if (!mounted || check != _check || _isCovered) return;
+        if (!mounted || check != _check || _isCovered || _findingTarget) return;
         // From here on the user scrolls: nothing older may move the list.
         if (!_restoreScheduled) _readingPlace = null;
         final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -236,7 +252,9 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       return;
     }
     // Pushed out of the part that is laid out: look one screen further up.
-    final timeline = ref.read(timelineProvider(widget.conversationId)).value;
+    final timeline =
+        _openedTimeline ??
+        ref.read(timelineProvider(widget.conversationId)).value;
     if (_rowOf(sequence, timeline) < 0 ||
         position.pixels >= position.maxScrollExtent) {
       _readingPlace = null;
@@ -255,7 +273,18 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   /// would pull it away. A finger that only rests starts no scroll yet, and a
   /// mouse wheel puts no finger down, so the list reports both. The jumps of
   /// the search itself have no direction.
-  void _onUserTakesList() => _readingPlace = null;
+  void _onUserTakesList() {
+    _readingPlace = null;
+    if (_findingTarget) {
+      _searchGeneration++;
+      if (_openedTimeline == null) {
+        _savedChanges?.cancel();
+        _savedChanges = null;
+      }
+      _findingTarget = false;
+      _checkAfterFrame();
+    }
+  }
 
   bool _onUserScroll(UserScrollNotification notification) {
     if (notification.depth == 0 &&
@@ -300,6 +329,12 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       },
     );
     widget.pages?.addListener(_onPagesChanged);
+    if (widget.messageId != null) {
+      _findingTarget = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _findingTarget) _openMessage();
+      });
+    }
     // After the first frame, when build keeps the controller alive.
     _checkAfterFrame();
   }
@@ -307,6 +342,16 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   @override
   void didUpdateWidget(ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.conversationId != widget.conversationId ||
+        oldWidget.messageId != widget.messageId) {
+      _clearOpenedMessage();
+      if (widget.messageId != null) {
+        _findingTarget = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _findingTarget) _openMessage();
+        });
+      }
+    }
     if (oldWidget.pages != widget.pages) {
       oldWidget.pages?.removeListener(_onPagesChanged);
       widget.pages?.addListener(_onPagesChanged);
@@ -319,6 +364,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   @override
   void dispose() {
+    _clearOpenedMessage();
     widget.pages?.removeListener(_onPagesChanged);
     _stopReporting();
     _lifecycle.dispose();
@@ -341,8 +387,10 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     _onScrollMetrics();
     // The list is reversed, so the top of the history is the end of its
     // extent (UIA-029).
-    if (_scroll.position.extentAfter < _loadOlderExtent) {
-      _controller.loadOlder();
+    if (!_findingTarget && _scroll.position.extentAfter < _loadOlderExtent) {
+      final entries = _openedTimeline?.entries;
+      final oldest = entries?.whereType<TimelineBubble>().lastOrNull;
+      _controller.loadOlder(beforeSequence: oldest?.item.sequence);
     }
   }
 
@@ -371,22 +419,186 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     }
   }
 
+  void _clearOpenedMessage() {
+    _openGeneration++;
+    _searchGeneration++;
+    _savedChanges?.cancel();
+    _savedChanges = null;
+    _highlightTimer?.cancel();
+    _openedTimeline = null;
+    _targetSequence = null;
+    _findingTarget = false;
+    _highlightTarget = false;
+  }
+
+  Future<void> _openMessage({bool refresh = false}) async {
+    final id = widget.messageId;
+    if (id == null || !ref.read(savedMessagesAvailableProvider)) {
+      _findingTarget = false;
+      _checkAfterFrame();
+      return;
+    }
+    final generation = ++_openGeneration;
+    final searchGeneration = _searchGeneration;
+    try {
+      final loader = ref.read(savedMessageLoaderProvider);
+      _savedChanges ??= loader.watchChanges().listen(
+        (_) => _openMessage(refresh: true),
+        onError: (Object _) {
+          if (!mounted) return;
+          _openGeneration++;
+          setState(() {
+            _openedTimeline = null;
+            _findingTarget = false;
+          });
+          _checkAfterFrame();
+          RelaySnackbar.show(
+            context,
+            message: AppLocalizations.of(context).savedMessagesActionError,
+          );
+        },
+      );
+      final window = await loader.messagesBackTo(widget.conversationId, id);
+      if (!mounted ||
+          generation != _openGeneration ||
+          (_openedTimeline == null && searchGeneration != _searchGeneration)) {
+        return;
+      }
+      final normal = ref.read(messagesProvider(widget.conversationId)).value;
+      final byId = <String, MessageItem>{
+        for (final message in window ?? <MessageItem>[]) message.id: message,
+      };
+      for (final item in normal ?? <MessageItem>[]) {
+        if (byId[item.id]?.parked != true) byId[item.id] = item;
+      }
+      final target = byId[id];
+      if (window == null || target == null || target.sequence == null) {
+        if (refresh) setState(() => _openedTimeline = null);
+        if (!refresh || _findingTarget) {
+          _findingTarget = false;
+          _checkAfterFrame();
+          RelaySnackbar.show(
+            context,
+            message: AppLocalizations.of(context).savedMessageNotOnPhone,
+          );
+        }
+        return;
+      }
+      final combined = byId.values.toList()
+        ..sort((a, b) {
+          if (a.sequence == null) return b.sequence == null ? 0 : -1;
+          if (b.sequence == null) return 1;
+          return b.sequence!.compareTo(a.sequence!);
+        });
+      final timeline = buildTimeline(
+        combined,
+        lastReadAtOpen:
+            ref
+                .read(conversationControllerProvider(widget.conversationId))
+                .lastReadAtOpen ??
+            0,
+      );
+      _keepReadingPlace(
+        _openedTimeline ??
+            ref.read(timelineProvider(widget.conversationId)).value,
+        timeline,
+      );
+      setState(() {
+        _openedTimeline = timeline;
+        _targetSequence = target.sequence;
+      });
+      if (_readingPlace != null) _scheduleRestore();
+      if (target.parked && _findingTarget) {
+        _findingTarget = false;
+        _checkAfterFrame();
+        RelaySnackbar.show(
+          context,
+          message: AppLocalizations.of(context).savedMessageNotOnPhone,
+        );
+      } else if (_findingTarget) {
+        _scheduleTarget();
+      }
+    } on Object {
+      if (!mounted ||
+          generation != _openGeneration ||
+          (_openedTimeline == null && searchGeneration != _searchGeneration)) {
+        return;
+      }
+      if (refresh) setState(() => _openedTimeline = null);
+      _findingTarget = false;
+      _checkAfterFrame();
+      RelaySnackbar.show(
+        context,
+        message: AppLocalizations.of(context).savedMessagesActionError,
+      );
+    }
+  }
+
+  void _scheduleTarget() {
+    if (_targetScheduled) return;
+    _targetScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _targetScheduled = false;
+      if (!mounted || !_findingTarget || !_scroll.hasClients) return;
+      final target = _confirmedBubbles[_targetSequence];
+      if (target != null && target.mounted) {
+        _findingTarget = false;
+        Scrollable.ensureVisible(target, alignment: 0.5);
+        _checkAfterFrame();
+        setState(() => _highlightTarget = true);
+        _highlightTimer?.cancel();
+        _highlightTimer = Timer(const Duration(seconds: 2), () {
+          if (mounted) setState(() => _highlightTarget = false);
+        });
+        return;
+      }
+      final position = _scroll.position;
+      if (position.pixels >= position.maxScrollExtent) {
+        _findingTarget = false;
+        _checkAfterFrame();
+        return;
+      }
+      _scroll.jumpTo(
+        (position.pixels + position.viewportDimension).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+      _scheduleTarget();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.messageId != null && ref.watch(savedMessagesAvailableProvider)) {
+      ref.watch(savedMessageLoaderProvider);
+      ref.listen(savedMessageLoaderProvider, (previous, next) {
+        if (previous != null && !identical(previous, next)) {
+          _clearOpenedMessage();
+        }
+      });
+    }
     // The controller owns markRead for as long as the chat is open. After an
     // account change it starts again, with its gate closed.
     ref.listen(
       conversationControllerProvider(widget.conversationId)
           .select((state) => state.generation),
       (_, _) {
+        _clearOpenedMessage();
         _readingPlace = null;
         _stopReporting();
         _checkAfterFrame();
       },
     );
     ref.listen(timelineProvider(widget.conversationId), (before, after) {
-      _keepReadingPlace(before?.value, after.value);
+      if (_openedTimeline == null) {
+        _keepReadingPlace(before?.value, after.value);
+      }
       _scheduleMeasure();
+      if (_openedTimeline != null || _findingTarget) {
+        _openMessage(refresh: true);
+      }
     });
     ref.watch(chatExtrasProvider)?.watchChat(ref, widget.conversationId);
     final router = GoRouter.maybeOf(context);
@@ -410,6 +622,10 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                     scroll: _scroll,
                     listKey: _listKey,
                     openedAt: _openedAt,
+                    openedTimeline: _openedTimeline,
+                    highlightedSequence: _highlightTarget
+                        ? _targetSequence
+                        : null,
                     onRegisterConfirmed: _registerConfirmed,
                     onUnregisterConfirmed: _unregisterConfirmed,
                   ),
@@ -526,6 +742,8 @@ class _Body extends ConsumerWidget {
     required this.scroll,
     required this.listKey,
     required this.openedAt,
+    required this.openedTimeline,
+    required this.highlightedSequence,
     required this.onRegisterConfirmed,
     required this.onUnregisterConfirmed,
   });
@@ -534,17 +752,21 @@ class _Body extends ConsumerWidget {
   final ScrollController scroll;
   final GlobalKey listKey;
   final DateTime openedAt;
+  final ConversationTimeline? openedTimeline;
+  final int? highlightedSequence;
   final void Function(int sequence, BuildContext context) onRegisterConfirmed;
   final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final shape = ref.watch(
-      timelineProvider(conversationId).select(
-        (state) => state.whenData((timeline) => timeline.entries.length),
-      ),
-    );
+    final shape = openedTimeline != null
+        ? AsyncData(openedTimeline!.entries.length)
+        : ref.watch(
+            timelineProvider(conversationId).select(
+              (state) => state.whenData((timeline) => timeline.entries.length),
+            ),
+          );
     return shape.when(
       loading: () => Center(
         child: RelayLoadingView(label: l10n.conversationLoading, compact: true),
@@ -572,6 +794,8 @@ class _Body extends ConsumerWidget {
               scroll: scroll,
               listKey: listKey,
               openedAt: openedAt,
+              openedTimeline: openedTimeline,
+              highlightedSequence: highlightedSequence,
               onRegisterConfirmed: onRegisterConfirmed,
               onUnregisterConfirmed: onUnregisterConfirmed,
             ),
@@ -657,6 +881,8 @@ class _Timeline extends ConsumerWidget {
     required this.scroll,
     required this.listKey,
     required this.openedAt,
+    required this.openedTimeline,
+    required this.highlightedSequence,
     required this.onRegisterConfirmed,
     required this.onUnregisterConfirmed,
   });
@@ -666,6 +892,8 @@ class _Timeline extends ConsumerWidget {
   final ScrollController scroll;
   final GlobalKey listKey;
   final DateTime openedAt;
+  final ConversationTimeline? openedTimeline;
+  final int? highlightedSequence;
   final void Function(int sequence, BuildContext context) onRegisterConfirmed;
   final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
@@ -675,20 +903,26 @@ class _Timeline extends ConsumerWidget {
       conversationControllerProvider(conversationId)
           .select((state) => state.loadingOlder),
     );
+    // An opened window gets its older rows some frames after the load has
+    // ended. Its loading row keeps its space, so that the list doesn't shrink
+    // in between and move what the user reads.
+    final hasLoadingRow = loadingOlder || openedTimeline != null;
     return ListView.builder(
       key: listKey,
       controller: scroll,
       reverse: true,
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.md),
-      itemCount: count + (loadingOlder ? 1 : 0),
+      itemCount: count + (hasLoadingRow ? 1 : 0),
       itemBuilder: (context, index) {
         final Widget row = index == count
-            ? const Padding(
-                padding: EdgeInsets.all(RelaySpacing.md),
+            ? Padding(
+                padding: const EdgeInsets.all(RelaySpacing.md),
                 child: Center(
                   child: SizedBox.square(
                     dimension: RelaySize.icon,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: loadingOlder
+                        ? const CircularProgressIndicator(strokeWidth: 2)
+                        : null,
                   ),
                 ),
               )
@@ -696,6 +930,8 @@ class _Timeline extends ConsumerWidget {
                 conversationId: conversationId,
                 index: index,
                 openedAt: openedAt,
+                openedTimeline: openedTimeline,
+                highlightedSequence: highlightedSequence,
                 onRegisterConfirmed: onRegisterConfirmed,
                 onUnregisterConfirmed: onUnregisterConfirmed,
               );
@@ -717,6 +953,8 @@ class _TimelineRow extends ConsumerWidget {
     required this.conversationId,
     required this.index,
     required this.openedAt,
+    required this.openedTimeline,
+    required this.highlightedSequence,
     required this.onRegisterConfirmed,
     required this.onUnregisterConfirmed,
   });
@@ -724,15 +962,19 @@ class _TimelineRow extends ConsumerWidget {
   final String conversationId;
   final int index;
   final DateTime openedAt;
+  final ConversationTimeline? openedTimeline;
+  final int? highlightedSequence;
   final void Function(int sequence, BuildContext context) onRegisterConfirmed;
   final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final entry = ref.watch(
-      timelineProvider(conversationId)
-          .select((state) => state.value?.entries.elementAtOrNull(index)),
-    );
+    final entry = openedTimeline != null
+        ? openedTimeline!.entries.elementAtOrNull(index)
+        : ref.watch(
+            timelineProvider(conversationId)
+                .select((state) => state.value?.entries.elementAtOrNull(index)),
+          );
     final l10n = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context);
     return switch (entry) {
@@ -761,12 +1003,32 @@ class _TimelineRow extends ConsumerWidget {
             sequence: seq,
             onRegister: onRegisterConfirmed,
             onUnregister: onUnregisterConfirmed,
-            child: _Bubble(
-              conversationId: conversationId,
-              item: item,
-              position: position,
-              openedAt: openedAt,
-            ),
+            child: highlightedSequence == seq
+                ? TweenAnimationBuilder<double>(
+                    key: const ValueKey('saved-message-highlight'),
+                    tween: Tween(begin: 0, end: 1),
+                    duration: RelayMotion.of(context, RelayMotion.medium),
+                    builder: (context, value, child) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.primaryContainer
+                            .withValues(alpha: 0.45 * value),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: child,
+                    ),
+                    child: _Bubble(
+                      conversationId: conversationId,
+                      item: item,
+                      position: position,
+                      openedAt: openedAt,
+                    ),
+                  )
+                : _Bubble(
+                    conversationId: conversationId,
+                    item: item,
+                    position: position,
+                    openedAt: openedAt,
+                  ),
           ),
           null => _Bubble(
             conversationId: conversationId,
@@ -899,12 +1161,24 @@ class _Bubble extends ConsumerWidget {
         item.text != null &&
         card == null &&
         !ownFailed;
-    final hasOptions = canCopy || canRemind || ownFailed;
+    final savedMessagesAvailable = ref.watch(savedMessagesAvailableProvider);
+    final canSave =
+        savedMessagesAvailable &&
+        !item.parked &&
+        item.text != null &&
+        card == null &&
+        item.sequence != null &&
+        item.state != MessageState.pending &&
+        item.state != MessageState.failed;
+    final busy =
+        canSave && ref.watch(savedMessageActionsProvider).contains(item.id);
+    final hasOptions = canCopy || canRemind || ownFailed || canSave;
     void openOptions() => _showOptions(
       context,
       ref,
       canCopy: canCopy,
       canRemind: canRemind,
+      canSave: canSave && !busy,
       failed: ownFailed,
     );
 
@@ -940,6 +1214,25 @@ class _Bubble extends ConsumerWidget {
                 senderIsMe: item.senderIsMe,
               ),
             )
+          : savedMessagesAvailable &&
+                item.saved &&
+                !item.parked &&
+                item.text != null &&
+                card == null &&
+                item.sequence != null &&
+                item.state != MessageState.pending &&
+                !failed
+          ? SavedMessageBubble(
+              text: item.text,
+              time: time,
+              outgoing: item.senderIsMe,
+              position: _relayPosition(position),
+              status: status,
+              statusLabel: statusLabel,
+              savedLabel: l10n.savedMessageBookmark,
+              senderLabel: senderLabel,
+              onLongPress: onLongPress,
+            )
           : RelayMessageBubble(
               text: item.text,
               time: time,
@@ -964,9 +1257,10 @@ class _Bubble extends ConsumerWidget {
     WidgetRef ref, {
     required bool canCopy,
     required bool canRemind,
+    required bool canSave,
     required bool failed,
   }) {
-    if (!canCopy && !canRemind && !failed) return;
+    if (!canCopy && !canRemind && !canSave && !failed) return;
     final l10n = AppLocalizations.of(context);
     final text = item.text;
     final extras = ref.read(chatExtrasProvider);
@@ -977,6 +1271,16 @@ class _Bubble extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (canSave)
+            RelaySettingsRow(
+              title: item.saved ? l10n.savedMessagesRemove : l10n.actionSave,
+              subtitle: item.saved ? null : l10n.savedMessageOnlyYou,
+              icon: Icons.bookmark_rounded,
+              onTap: () {
+                Navigator.of(context).pop();
+                _changeSaved(context, ref);
+              },
+            ),
           if (canCopy && text != null)
             RelaySettingsRow(
               title: l10n.actionCopyText,
@@ -1019,6 +1323,39 @@ class _Bubble extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _changeSaved(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    final actions = ref.read(savedMessageActionsProvider.notifier);
+    try {
+      if (item.saved) {
+        await actions.unsave(item.id);
+        return;
+      }
+      final result = await actions.save(conversationId, item.id);
+      if (!context.mounted || result == null) return;
+      switch (result) {
+        case SaveMessageResult.saved:
+          final router = GoRouter.maybeOf(context);
+          RelaySnackbar.show(
+            context,
+            message: l10n.savedMessageSaved,
+            actionLabel: router == null ? null : l10n.savedMessageOpen,
+            onAction: router == null
+                ? null
+                : () => router.pushNamed(AppRoutes.savedMessagesName),
+          );
+        case SaveMessageResult.full:
+          RelaySnackbar.show(context, message: l10n.savedMessagesFull);
+        case SaveMessageResult.notAvailable:
+          RelaySnackbar.show(context, message: l10n.savedMessageNotOnPhone);
+      }
+    } on Object {
+      if (context.mounted) {
+        RelaySnackbar.show(context, message: l10n.savedMessagesActionError);
+      }
+    }
   }
 
   Future<void> _retry(BuildContext context, WidgetRef ref) async {

@@ -4067,6 +4067,180 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Share today\'s puzzle'**
   String get togetherShareToday;
+
+  /// Title and entry for the saved messages page.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved messages'**
+  String get savedMessagesTitle;
+
+  /// Privacy note on saved messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Only on this phone. The other person doesn\'t see what you save.'**
+  String get savedMessagesPrivacy;
+
+  /// Sign out note on saved messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing out removes them.'**
+  String get savedMessagesSignOut;
+
+  /// Label of the saved message search field.
+  ///
+  /// In en, this message translates to:
+  /// **'Search saved messages'**
+  String get savedMessagesSearch;
+
+  /// Filter for all people.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get savedMessagesAll;
+
+  /// Loading label on saved messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading saved messages…'**
+  String get savedMessagesLoading;
+
+  /// Empty saved messages explanation.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold a message and tap Save to find it here.'**
+  String get savedMessagesEmpty;
+
+  /// Empty search result.
+  ///
+  /// In en, this message translates to:
+  /// **'No saved messages found.'**
+  String get savedMessagesNothingFound;
+
+  /// Saved messages read error.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t load saved messages.'**
+  String get savedMessagesError;
+
+  /// Button to remove one saved message.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from saved'**
+  String get savedMessagesRemove;
+
+  /// Confirmation after removing one saved message.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed from saved.'**
+  String get savedMessagesRemoved;
+
+  /// Undo removal of a saved message.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get savedMessagesUndo;
+
+  /// Saved message action failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t change saved messages. Try again.'**
+  String get savedMessagesActionError;
+
+  /// Saved message limit.
+  ///
+  /// In en, this message translates to:
+  /// **'You have 500 saved messages. Remove some to save more.'**
+  String get savedMessagesFull;
+
+  /// Fallback for a missing chat name.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown person'**
+  String get savedMessagesUnavailableName;
+
+  /// Load unavailable saved entries.
+  ///
+  /// In en, this message translates to:
+  /// **'Load'**
+  String get savedMessagesLoad;
+
+  /// Remove unavailable saved entries.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get savedMessagesRemoveAll;
+
+  /// Confirmation title for removing unavailable entries.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove unavailable saved messages?'**
+  String get savedMessagesRemoveTitle;
+
+  /// Confirmation body for removing unavailable entries.
+  ///
+  /// In en, this message translates to:
+  /// **'They won\'t be in your saved messages anymore.'**
+  String get savedMessagesRemoveBody;
+
+  /// Result when unavailable entries cannot be found.
+  ///
+  /// In en, this message translates to:
+  /// **'Some saved messages are gone and can\'t be loaded.'**
+  String get savedMessagesGone;
+
+  /// Result when loading some unavailable entries fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Some saved messages couldn\'t be loaded. Try again.'**
+  String get savedMessagesLoadError;
+
+  /// Progress label while removing unavailable entries.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing saved messages…'**
+  String get savedMessagesRemoving;
+
+  /// Count of saved entries whose messages cannot be shown.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 saved message can\'t be shown right now} other{{count} saved messages can\'t be shown right now}}'**
+  String savedMessagesUnavailable(int count);
+
+  /// Progress loading unavailable saved entries.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading {done} of {total}…'**
+  String savedMessagesProgress(int done, int total);
+
+  /// Help text for saving a message.
+  ///
+  /// In en, this message translates to:
+  /// **'Only you see it'**
+  String get savedMessageOnlyYou;
+
+  /// Confirmation that a message was saved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved'**
+  String get savedMessageSaved;
+
+  /// Open saved messages from the save confirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get savedMessageOpen;
+
+  /// Screen reader name for the bookmark beside a message time.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved message'**
+  String get savedMessageBookmark;
+
+  /// A saved message is unavailable on this phone.
+  ///
+  /// In en, this message translates to:
+  /// **'This message isn\'t on this phone right now.'**
+  String get savedMessageNotOnPhone;
 }
 
 class _AppLocalizationsDelegate

@@ -50,6 +50,7 @@ ChatMessage message({
   ChatMessageStatus status = ChatMessageStatus.sent,
   DateTime? at,
   bool parked = false,
+  bool saved = false,
   int? sequence,
   MessageCard? card,
 }) {
@@ -62,6 +63,7 @@ ChatMessage message({
     sentAt: at ?? DateTime(2026, 12, 9, 9, 41),
     status: status,
     parked: parked,
+    saved: saved,
     sequence: sequence,
     card: card,
   );
@@ -355,7 +357,7 @@ class FakeChatRepository implements ChatRepository {
   }
 
   @override
-  Future<void> loadOlder(String conversationId) async {
+  Future<void> loadOlder(String conversationId, {int? beforeSequence}) async {
     loadOlderCalls += 1;
     final gate = loadOlderGate;
     if (gate != null) await gate.future;

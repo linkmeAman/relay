@@ -14,6 +14,7 @@ import '../features/auth/application/session_state.dart';
 import '../features/chat/application/chat_providers.dart';
 import '../features/chat/application/contact_action_controller.dart';
 import '../features/chat/application/conversation_controller.dart';
+import '../features/chat/application/saved_messages_providers.dart';
 import '../features/taste/application/introduction_controller.dart';
 import '../features/taste/application/taste_access_controller.dart';
 import '../features/taste/application/taste_deck_controller.dart';
@@ -78,6 +79,11 @@ class _RelayAppState extends ConsumerState<RelayApp> {
         ..invalidate(composerProvider)
         ..invalidate(contactActionProvider)
         ..invalidate(conversationControllerProvider)
+        ..invalidate(savedMessagesReadProvider)
+        ..invalidate(savedMessagesProvider)
+        ..invalidate(savedMessageActionsProvider)
+        ..invalidate(savedMessageLoaderProvider)
+        ..invalidate(savedMessagesOnlineProvider)
         ..invalidate(tasteAccessProvider)
         ..invalidate(tasteDeckProvider)
         ..invalidate(introductionProvider),

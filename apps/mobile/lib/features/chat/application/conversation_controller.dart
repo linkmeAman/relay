@@ -319,11 +319,13 @@ class ConversationController extends Notifier<ConversationViewState> {
   }
 
   /// Fetches one older page, once per in-flight request (UIA-029).
-  Future<void> loadOlder() async {
+  Future<void> loadOlder({int? beforeSequence}) async {
     if (state.loadingOlder) return;
     state = state.copyWith(loadingOlder: true);
     try {
-      await ref.read(chatActionsProvider).loadOlder(_conversationId);
+      await ref
+          .read(chatActionsProvider)
+          .loadOlder(_conversationId, beforeSequence: beforeSequence);
     } on Object {
       // The loaded history still renders; the next scroll asks again.
     } finally {

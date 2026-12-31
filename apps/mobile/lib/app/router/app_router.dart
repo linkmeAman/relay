@@ -15,12 +15,14 @@ import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
 import '../../features/chat/application/chat_providers.dart';
+import '../../features/chat/application/saved_messages_providers.dart';
 import '../../features/chat/presentation/screens/blocked_people_screen.dart';
 import '../../features/chat/presentation/screens/chat_info_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/chat/presentation/screens/conversation_screen.dart';
 import '../../features/chat/presentation/screens/new_chat_screen.dart';
 import '../../features/chat/presentation/screens/report_sent_screen.dart';
+import '../../features/chat/presentation/screens/saved_messages_screen.dart';
 import '../../features/chat/presentation/widgets/credentials_unsaved_banner.dart';
 import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
@@ -69,6 +71,7 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.licenses,
   AppRoutes.look,
   AppRoutes.reminders,
+  AppRoutes.savedMessages,
 };
 
 /// A chat, one conversation-ID segment, its info page or the page after a
@@ -152,6 +155,7 @@ String? _email(GoRouterState state) =>
 /// injects them into You and Settings (`design/12` §6, UIA-010).
 final appRouterProvider = Provider<GoRouter>((ref) {
   final taste = ref.watch(tasteSwitchProvider);
+  final savedMessagesAvailable = ref.watch(savedMessagesAvailableProvider);
   final refresh = ValueNotifier<int>(0);
   final credentialsUnsaved = ValueNotifier<bool>(
     ref.read(sessionControllerProvider).credentialsUnsaved,
@@ -206,6 +210,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       state,
       YouScreen(
         tasteEnabled: taste,
+        savedMessagesAvailable: savedMessagesAvailable,
         onSignOut: () => ref.read(sessionControllerProvider.notifier).logout(),
         topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
       ),
@@ -410,6 +415,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         topBanner: () => CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
       ),
       GoRoute(
+        path: AppRoutes.savedMessages,
+        name: AppRoutes.savedMessagesName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          SavedMessagesScreen(
+            conversationId:
+                state.uri.queryParameters[AppRoutes.conversationIdParam],
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+          ),
+        ),
+      ),
+      GoRoute(
         path: AppRoutes.reminders,
         name: AppRoutes.remindersName,
         pageBuilder: (context, state) => _drillDown(
@@ -432,6 +449,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               // the state of the two apart.
               key: ValueKey(id),
               conversationId: id,
+              messageId: state.uri.queryParameters[AppRoutes.messageIdParam],
               credentialsUnsaved: credentialsUnsaved,
               pages: pages,
             ),

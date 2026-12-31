@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
@@ -18,6 +20,7 @@ import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/contact_action_controller.dart';
 import '../../application/conversation_controller.dart';
+import '../../application/saved_messages_providers.dart';
 import '../widgets/block_actions.dart';
 import '../widgets/copy_username.dart';
 import '../widgets/peer_name.dart';
@@ -52,6 +55,14 @@ class ChatInfoScreen extends ConsumerWidget {
       scroll: identity != null,
       child: identity != null
           ? _Identity(
+              onSaved: ref.watch(savedMessagesAvailableProvider)
+                  ? () => context.pushNamed(
+                      AppRoutes.savedMessagesName,
+                      queryParameters: {
+                        AppRoutes.conversationIdParam: conversationId,
+                      },
+                    )
+                  : null,
               handle: identity.handle,
               deleted: identity.deleted,
               start: start,
@@ -93,6 +104,7 @@ class ChatInfoScreen extends ConsumerWidget {
 
 class _Identity extends StatelessWidget {
   const _Identity({
+    required this.onSaved,
     required this.handle,
     required this.deleted,
     required this.start,
@@ -103,6 +115,7 @@ class _Identity extends StatelessWidget {
     required this.onReport,
   });
 
+  final VoidCallback? onSaved;
   final String handle;
   final bool deleted;
   final DateTime? start;
@@ -176,6 +189,19 @@ class _Identity extends StatelessWidget {
                 ),
               ],
             ),
+          if (onSaved != null) ...[
+            const SizedBox(height: RelaySpacing.lg),
+            RelaySection(
+              children: [
+                RelaySettingsRow(
+                  title: AppLocalizations.of(context).savedMessagesTitle,
+                  icon: Icons.bookmark_rounded,
+                  chevron: true,
+                  onTap: onSaved,
+                ),
+              ],
+            ),
+          ],
           if (canChange || onReport != null) ...[
             const SizedBox(height: RelaySpacing.lg),
             RelaySection(

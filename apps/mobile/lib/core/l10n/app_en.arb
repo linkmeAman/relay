@@ -3229,5 +3229,134 @@
   "togetherShareToday": "Share today's puzzle",
   "@togetherShareToday": {
     "description": "Choice of the + button in a chat: send the solved puzzle of the day to this chat."
+  },
+  "savedMessagesTitle": "Saved messages",
+  "@savedMessagesTitle": {
+    "description": "Title and entry for the saved messages page."
+  },
+  "savedMessagesPrivacy": "Only on this phone. The other person doesn't see what you save.",
+  "@savedMessagesPrivacy": {
+    "description": "Privacy note on saved messages."
+  },
+  "savedMessagesSignOut": "Signing out removes them.",
+  "@savedMessagesSignOut": {
+    "description": "Sign out note on saved messages."
+  },
+  "savedMessagesSearch": "Search saved messages",
+  "@savedMessagesSearch": {
+    "description": "Label of the saved message search field."
+  },
+  "savedMessagesAll": "All",
+  "@savedMessagesAll": {
+    "description": "Filter for all people."
+  },
+  "savedMessagesLoading": "Loading saved messages…",
+  "@savedMessagesLoading": {
+    "description": "Loading label on saved messages."
+  },
+  "savedMessagesEmpty": "Hold a message and tap Save to find it here.",
+  "@savedMessagesEmpty": {
+    "description": "Empty saved messages explanation."
+  },
+  "savedMessagesNothingFound": "No saved messages found.",
+  "@savedMessagesNothingFound": {
+    "description": "Empty search result."
+  },
+  "savedMessagesError": "Couldn't load saved messages.",
+  "@savedMessagesError": {
+    "description": "Saved messages read error."
+  },
+  "savedMessagesRemove": "Remove from saved",
+  "@savedMessagesRemove": {
+    "description": "Button to remove one saved message."
+  },
+  "savedMessagesRemoved": "Removed from saved.",
+  "@savedMessagesRemoved": {
+    "description": "Confirmation after removing one saved message."
+  },
+  "savedMessagesUndo": "Undo",
+  "@savedMessagesUndo": {
+    "description": "Undo removal of a saved message."
+  },
+  "savedMessagesActionError": "Couldn't change saved messages. Try again.",
+  "@savedMessagesActionError": {
+    "description": "Saved message action failed."
+  },
+  "savedMessagesFull": "You have 500 saved messages. Remove some to save more.",
+  "@savedMessagesFull": {
+    "description": "Saved message limit."
+  },
+  "savedMessagesUnavailableName": "Unknown person",
+  "@savedMessagesUnavailableName": {
+    "description": "Fallback for a missing chat name."
+  },
+  "savedMessagesLoad": "Load",
+  "@savedMessagesLoad": {
+    "description": "Load unavailable saved entries."
+  },
+  "savedMessagesRemoveAll": "Remove",
+  "@savedMessagesRemoveAll": {
+    "description": "Remove unavailable saved entries."
+  },
+  "savedMessagesRemoveTitle": "Remove unavailable saved messages?",
+  "@savedMessagesRemoveTitle": {
+    "description": "Confirmation title for removing unavailable entries."
+  },
+  "savedMessagesRemoveBody": "They won't be in your saved messages anymore.",
+  "@savedMessagesRemoveBody": {
+    "description": "Confirmation body for removing unavailable entries."
+  },
+  "savedMessagesGone": "Some saved messages are gone and can't be loaded.",
+  "@savedMessagesGone": {
+    "description": "Result when unavailable entries cannot be found."
+  },
+  "savedMessagesLoadError": "Some saved messages couldn't be loaded. Try again.",
+  "@savedMessagesLoadError": {
+    "description": "Result when loading some unavailable entries fails."
+  },
+  "savedMessagesRemoving": "Removing saved messages…",
+  "@savedMessagesRemoving": {
+    "description": "Progress label while removing unavailable entries."
+  },
+  "savedMessagesUnavailable": "{count, plural, one{1 saved message can't be shown right now} other{{count} saved messages can't be shown right now}}",
+  "@savedMessagesUnavailable": {
+    "description": "Count of saved entries whose messages cannot be shown.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "savedMessagesProgress": "Loading {done} of {total}…",
+  "@savedMessagesProgress": {
+    "description": "Progress loading unavailable saved entries.",
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "savedMessageOnlyYou": "Only you see it",
+  "@savedMessageOnlyYou": {
+    "description": "Help text for saving a message."
+  },
+  "savedMessageSaved": "Saved",
+  "@savedMessageSaved": {
+    "description": "Confirmation that a message was saved."
+  },
+  "savedMessageOpen": "Open",
+  "@savedMessageOpen": {
+    "description": "Open saved messages from the save confirmation."
+  },
+  "savedMessageBookmark": "Saved message",
+  "@savedMessageBookmark": {
+    "description": "Screen reader name for the bookmark beside a message time."
+  },
+  "savedMessageNotOnPhone": "This message isn't on this phone right now.",
+  "@savedMessageNotOnPhone": {
+    "description": "A saved message is unavailable on this phone."
   }
 }

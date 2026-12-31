@@ -122,6 +122,7 @@ class ChatMessage {
     this.sequence,
     this.status = ChatMessageStatus.pending,
     this.parked = false,
+    this.saved = false,
     this.card,
   });
 
@@ -141,6 +142,9 @@ class ChatMessage {
   /// True when the sender deleted the message; everyone sees a placeholder.
   final bool parked;
 
+  /// Whether this message is saved on this phone (ADR-080).
+  final bool saved;
+
   /// The card this message is shown as; null for ordinary text (ADR-075).
   final MessageCard? card;
 
@@ -155,6 +159,7 @@ class ChatMessage {
       sequence: sequence ?? this.sequence,
       status: status ?? this.status,
       parked: parked,
+      saved: saved,
       card: card,
     );
   }
