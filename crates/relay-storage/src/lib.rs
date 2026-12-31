@@ -1454,7 +1454,7 @@ fn decode_conversation_row(r: &Row<'_>) -> rusqlite::Result<ConversationRow> {
         peer_deleted: r.get(10)?,
     })
 }
-fn conversation_row_tx(
+pub(crate) fn conversation_row_tx(
     conn: &Connection,
     id: ConversationId,
 ) -> Result<Option<ConversationRow>, StorageError> {
