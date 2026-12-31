@@ -1,4 +1,3 @@
-import '../../features/campfire/presentation/campfire_routes.dart';
 import '../../features/taste/presentation/taste_routes.dart';
 import '../../features/reminders/presentation/reminders_routes.dart';
 import '../../features/settings/presentation/look_routes.dart';
@@ -27,7 +26,6 @@ abstract final class AppRoutes {
   static const String deleteAccountName = 'deleteAccount';
   static const String licensesName = 'licenses';
   static const String lookName = LookRoutes.name;
-  static const String campfireName = CampfireRoutes.name;
   static const String remindersName = RemindersRoutes.name;
 
   static const String boot = '/';

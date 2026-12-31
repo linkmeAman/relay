@@ -160,13 +160,28 @@ class TogetherExtras implements ChatExtras {
         ChatExtraAction(
           label: l10n.togetherShareToday,
           icon: campfireIcon,
-          onTap: () => unawaited(_shareHere(context, conversationId, today)),
+          onTap: () {
+            final current = _read(
+              context,
+              (c) => c.read(campfireDailyIdProvider)(),
+            );
+            unawaited(
+              current == today
+                  ? _shareHere(context, conversationId, current)
+                  : _play(context, current),
+            );
+          },
         )
       else
         ChatExtraAction(
           label: l10n.togetherPlayToday,
           icon: campfireIcon,
-          onTap: () => unawaited(_play(context, today)),
+          onTap: () => unawaited(
+            _play(
+              context,
+              _read(context, (c) => c.read(campfireDailyIdProvider)()),
+            ),
+          ),
         ),
       ChatExtraAction(
         label: l10n.firesideTitle,

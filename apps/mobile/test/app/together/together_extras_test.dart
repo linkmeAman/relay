@@ -225,6 +225,25 @@ void main() {
     );
   });
 
+  for (final solved in [false, true]) {
+    testWidgets('an open menu opens the new puzzle after midnight '
+        'when ${solved ? 'share' : 'play'} was offered', (tester) async {
+      var now = campfireDay;
+      final app = _Together(clock: () => now);
+      app.chat.setMessages('c-1', []);
+      if (solved) app.campfire.games[campfireDailyId] = solvedCampfireGame();
+      await app.pump(tester);
+      await openMenu(tester);
+      now = DateTime(2027);
+      await tester.tap(
+        find.text(solved ? l10n.togetherShareToday : l10n.togetherPlayToday),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('PUZZLE /campfire/d-2027-01-01'), findsOneWidget);
+      expect(app.chat.messages['c-1'] ?? [], isEmpty);
+    });
+  }
+
   testWidgets('the menu follows the day while the chat is open', (
     tester,
   ) async {

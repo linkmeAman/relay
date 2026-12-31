@@ -17,6 +17,7 @@ import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/campfire/application/campfire_providers.dart';
 import 'package:relay/features/campfire/data/campfire_repository.dart';
 import 'package:relay/features/campfire/domain/campfire_game.dart';
+import 'package:relay/features/campfire/presentation/campfire_routes.dart';
 import 'package:relay/features/campfire/presentation/screens/campfire_screen.dart';
 import 'package:relay/features/campfire/presentation/widgets/camp_square.dart';
 import 'package:relay/features/campfire/presentation/widgets/campfire_tile.dart';
@@ -96,7 +97,7 @@ void main() {
       final router = container.read(appRouterProvider);
       router
           .pushNamed(
-            AppRoutes.campfireName,
+            CampfireRoutes.name,
             pathParameters: {'puzzleId': campfireDailyId},
           )
           .ignore();
