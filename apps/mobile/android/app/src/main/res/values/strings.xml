@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Texts Android shows without Flutter: the alerts of reminders. -->
+<resources>
+    <string name="reminder_channel">Reminders</string>
+    <string name="reminder_label">Reminder</string>
+    <string name="reminder_unknown_title">You have a reminder</string>
+    <string name="reminder_unknown_body">Open Relay to see it.</string>
+</resources>
