@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/campfire_route.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/app/router/taste_routes.dart';
 import 'package:relay/app/screens/boot_screen.dart';
@@ -40,6 +41,7 @@ import 'package:relay/features/taste/application/taste_pictures.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
+import '../../support/campfire_app.dart';
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
@@ -59,6 +61,7 @@ const Map<String, String> sweepScreens = {
   'restore': AppRoutes.restore,
   'update required': AppRoutes.updateRequired,
   'chats': AppRoutes.chats,
+  'campfire': '/campfire/$campfireDailyId',
   'new chat': AppRoutes.newChat,
   'conversation': '/conversations/c-1',
   'chat info': '/conversations/c-1/info',
@@ -229,6 +232,11 @@ Future<GoRouter> pumpSweepScreen(
         name: AppRoutes.remindersName,
         builder: (context, state) => const RemindersScreen(),
       ),
+      campfireRoute(
+        page: (state, child) =>
+            MaterialPage<void>(key: state.pageKey, child: child),
+        topBanner: SizedBox.shrink,
+      ),
       if (taste != null)
         tasteRoute(
           page: (state, child) =>
@@ -243,6 +251,7 @@ Future<GoRouter> pumpSweepScreen(
       // Nothing of the screen before stays.
       key: UniqueKey(),
       overrides: [
+        ...campfireOverrides(knownCampfire(), elapsed: () => Duration.zero),
         authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
         sessionStoreProvider.overrideWithValue(store),
         chatRepositoryProvider.overrideWithValue(
