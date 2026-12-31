@@ -15,6 +15,7 @@ pub mod store;
 pub(crate) mod supervisor;
 pub mod sync_driver;
 pub mod timestamp;
+pub mod together;
 
 use crate::{AccountApi, AccountService, CoreError};
 use ports::ChatApi;
