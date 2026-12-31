@@ -67,6 +67,59 @@ void main() {
     },
   );
 
+  test(
+    'an old account answer cannot clear or signal the new account',
+    () async {
+      final first = FakeFiresideRepository()..answerGate = Completer<void>();
+      final second = FakeFiresideRepository()..answerGate = Completer<void>();
+      var repository = first;
+      var account = ('https://chat.example', 'u-1');
+      final container = ProviderContainer.test(
+        overrides: [
+          firesideAccountProvider.overrideWith((ref) => account),
+          firesideRepositoryProvider.overrideWith((ref) => repository),
+        ],
+      );
+      const key = (conversationId: 'c-1', day: firesideTodayId);
+      final actions = container.listen(firesideActionsProvider, (_, _) {});
+      final signal = container.listen(
+        firesideChatSignalProvider('c-1'),
+        (_, _) {},
+      );
+      addTearDown(actions.close);
+      addTearDown(signal.close);
+      final oldAnswer = container
+          .read(firesideActionsProvider.notifier)
+          .answer(
+            conversationId: key.conversationId,
+            day: key.day,
+            choice: FiresidePick.first,
+          );
+
+      account = ('https://chat.example', 'u-2');
+      repository = second;
+      container.invalidate(firesideAccountProvider);
+      container.invalidate(firesideRepositoryProvider);
+      expect(actions.read(), isEmpty);
+      expect(signal.read(), 0);
+      final newAnswer = container
+          .read(firesideActionsProvider.notifier)
+          .answer(
+            conversationId: key.conversationId,
+            day: key.day,
+            choice: FiresidePick.second,
+          );
+      first.answerGate!.complete();
+      await oldAnswer;
+      expect(actions.read()[key], FiresidePick.second);
+      expect(signal.read(), 0);
+      second.answerGate!.complete();
+      await newAnswer;
+      expect(actions.read(), isEmpty);
+      expect(signal.read(), 1);
+    },
+  );
+
   test('firesideTodayProvider rolls over at midnight', () {
     fakeAsync((async) {
       var now = DateTime(2026, 12, 31, 23, 59, 30);

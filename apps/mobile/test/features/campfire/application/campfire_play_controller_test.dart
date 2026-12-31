@@ -7,6 +7,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/campfire/application/campfire_play_controller.dart';
 import 'package:relay/features/campfire/application/campfire_play_state.dart';
 import 'package:relay/features/campfire/application/campfire_providers.dart';
+import 'package:relay/features/campfire/data/campfire_repository.dart';
 import 'package:relay/features/campfire/domain/campfire_game.dart';
 
 import '../../../support/campfire_fakes.dart';
@@ -234,6 +235,32 @@ void main() {
     page.container.dispose();
   });
 
+  _test('a final fire wins over undo while its save is pending', (async) {
+    final page = _Play(async);
+    final solution = solutionOf(7);
+    for (final cell in solution.take(solution.length - 1)) {
+      page.controller.setFire(cell);
+      async.flushMicrotasks();
+    }
+    async.elapse(const Duration(seconds: 9));
+    final gate = page.repository.gate = Completer<void>();
+    page.controller.setFire(solution.last);
+    async.flushMicrotasks();
+    final saves = page.repository.saves.length;
+    page.controller.undo();
+    expect(page.game.cells[solution.last], FireCell.empty);
+    page.repository.gate = null;
+    gate.complete();
+    async.flushMicrotasks();
+    expect(page.game.isSolved, isTrue);
+    expect(page.game.cells[solution.last], FireCell.fire);
+    expect(page.game.seconds, 9);
+    async.elapse(const Duration(seconds: 9));
+    expect(page.game.seconds, 9);
+    expect(page.repository.saves, hasLength(saves));
+    page.container.dispose();
+  });
+
   _test('a failed save is told, and Retry keeps the board', (async) {
     final page = _Play(async);
     page.repository.failure = const RelayFailure(RelayErrorCode.storage);
@@ -367,6 +394,47 @@ void main() {
   });
 
   group('How to play opens by itself', () {
+    test('resets only when the account repository changes', () async {
+      var repository = FakeCampfireRepository();
+      final container = ProviderContainer(
+        overrides: [
+          campfireRepositoryProvider.overrideWith((ref) => repository),
+          campfireClockProvider.overrideWithValue(() => campfireDay),
+        ],
+      );
+      addTearDown(container.dispose);
+      final help = container.read(campfireHelpProvider.notifier);
+      help.markShown();
+      container.invalidate(campfireClockProvider);
+      expect(await help.isWanted(campfireGame()), isFalse);
+      expect(container.read(campfireHelpProvider), isTrue);
+
+      repository = FakeCampfireRepository();
+      container.invalidate(campfireRepositoryProvider);
+      expect(container.read(campfireHelpProvider), isFalse);
+      expect(await help.isWanted(campfireGame()), isTrue);
+    });
+
+    test('a pending help request cannot answer for a new account', () async {
+      final first = FakeCampfireRepository()..daysGate = Completer<void>();
+      var repository = first;
+      final container = ProviderContainer(
+        overrides: [
+          campfireRepositoryProvider.overrideWith((ref) => repository),
+          campfireClockProvider.overrideWithValue(() => campfireDay),
+        ],
+      );
+      addTearDown(container.dispose);
+      final help = container.read(campfireHelpProvider.notifier);
+      final oldRequest = help.isWanted(campfireGame());
+      repository = FakeCampfireRepository();
+      container.invalidate(campfireRepositoryProvider);
+      expect(container.read(campfireHelpProvider), isFalse);
+      first.daysGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(await help.isWanted(campfireGame()), isTrue);
+    });
+
     Future<bool> wanted(
       FakeCampfireRepository repository,
       CampfireGame game,

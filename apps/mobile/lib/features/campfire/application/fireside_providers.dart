@@ -131,10 +131,13 @@ final firesideActionsProvider =
     >(FiresideActions.new);
 
 class FiresideActions extends Notifier<Map<FiresideKey, FiresidePick>> {
+  int _generation = 0;
+
   @override
   Map<FiresideKey, FiresidePick> build() {
     ref.watch(firesideAccountProvider);
     ref.watch(firesideRepositoryProvider);
+    _generation += 1;
     return const {};
   }
 
@@ -148,15 +151,16 @@ class FiresideActions extends Notifier<Map<FiresideKey, FiresidePick>> {
     final key = (conversationId: conversationId, day: day);
     if (state.containsKey(key)) return null;
     final repository = ref.read(firesideRepositoryProvider);
+    final generation = _generation;
     state = {...state, key: choice};
     try {
       final result = await repository.answer(conversationId, day, choice);
-      if (ref.mounted) {
+      if (ref.mounted && generation == _generation) {
         ref.read(firesideChatSignalProvider(conversationId).notifier).bump();
       }
       return result;
     } finally {
-      if (ref.mounted) {
+      if (ref.mounted && generation == _generation) {
         state = {...state}..remove(key);
       }
     }

@@ -311,7 +311,8 @@ class CampfirePlayController extends Notifier<CampfireState> {
     );
   }
 
-  /// A solved game stays as it is; whatever else waited is over.
+  /// The last correct fire solves the game even if a square changes before its
+  /// save returns; the board stays open for taps during saves.
   bool _finish(CampfireGame solved) {
     _holdTime();
     _boardWaits = _hintWaits = false;

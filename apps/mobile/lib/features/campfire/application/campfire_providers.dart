@@ -90,18 +90,28 @@ final campfireHelpProvider = NotifierProvider<CampfireHelp, bool>(
 );
 
 class CampfireHelp extends Notifier<bool> {
+  int _generation = 0;
+
   @override
-  bool build() => false;
+  bool build() {
+    ref.watch(campfireRepositoryProvider);
+    _generation += 1;
+    return false;
+  }
 
   /// Whether to explain the game: the person never solved a daily puzzle and
   /// has done nothing in [game]. There is no stored "seen" for it.
   Future<bool> isWanted(CampfireGame game) async {
     if (state || !game.isUntouched) return false;
+    final generation = _generation;
     try {
       final solved = await ref
           .read(campfireRepositoryProvider)
           .solvedDays(DateTime(2026), ref.read(campfireClockProvider)());
-      return !state && solved.isEmpty;
+      return ref.mounted &&
+          generation == _generation &&
+          !state &&
+          solved.isEmpty;
     } on Object {
       return false;
     }
