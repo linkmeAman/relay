@@ -3485,6 +3485,498 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Keep writing'**
   String get remindersDiscardKeep;
+
+  /// Name of the small daily puzzle; title of its page, tile and card.
+  ///
+  /// In en, this message translates to:
+  /// **'Campfire'**
+  String get campfireTitle;
+
+  /// Shown while a puzzle is opened.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading the puzzle…'**
+  String get campfireLoading;
+
+  /// Title of the error page of a puzzle.
+  ///
+  /// In en, this message translates to:
+  /// **'This puzzle didn\'t open'**
+  String get campfireLoadFailed;
+
+  /// The puzzle of today, without a word about how far it is.
+  ///
+  /// In en, this message translates to:
+  /// **'Today\'s puzzle'**
+  String get campfireToday;
+
+  /// Marks a puzzle that is not a daily one.
+  ///
+  /// In en, this message translates to:
+  /// **'Practice'**
+  String get campfirePractice;
+
+  /// Line above the board: which puzzle, and how many camps it has.
+  ///
+  /// In en, this message translates to:
+  /// **'{puzzle} · {camps}'**
+  String campfireInfo(String puzzle, String camps);
+
+  /// How many camps a board has.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 camp} other{{count} camps}}'**
+  String campfireCamps(int count);
+
+  /// A time for screen readers, such as 1 minute 24 seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes, plural, =0{} =1{1 minute } other{{minutes} minutes }}{seconds, plural, =1{1 second} other{{seconds} seconds}}'**
+  String campfireTimeSpoken(int minutes, int seconds);
+
+  /// Screen reader label of the running timer.
+  ///
+  /// In en, this message translates to:
+  /// **'Time: {time}'**
+  String campfireTimer(String time);
+
+  /// The rules in one line under the board.
+  ///
+  /// In en, this message translates to:
+  /// **'One fire in each row, column and camp. Fires never touch.'**
+  String get campfireRule;
+
+  /// Shown when fires break this rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Two fires are in the same row.'**
+  String get campfireWrongRow;
+
+  /// Shown when fires break this rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Two fires are in the same column.'**
+  String get campfireWrongColumn;
+
+  /// Shown when fires break this rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Two fires are in the same camp.'**
+  String get campfireWrongCamp;
+
+  /// Shown when fires stand on neighbouring squares, also at a corner.
+  ///
+  /// In en, this message translates to:
+  /// **'Two fires touch.'**
+  String get campfireWrongTouch;
+
+  /// What a hint did.
+  ///
+  /// In en, this message translates to:
+  /// **'Hint: a fire goes in row {row}, column {column}.'**
+  String campfireHintPlaced(int row, int column);
+
+  /// What a hint did: it took the fire away.
+  ///
+  /// In en, this message translates to:
+  /// **'Hint: the fire in row {row}, column {column} was wrong.'**
+  String campfireHintRemoved(int row, int column);
+
+  /// Shown when the phone could not keep the board.
+  ///
+  /// In en, this message translates to:
+  /// **'Your last change isn\'t saved.'**
+  String get campfireSaveFailed;
+
+  /// Shown when a hint could not be given because of an error.
+  ///
+  /// In en, this message translates to:
+  /// **'No hint this time.'**
+  String get campfireHintFailed;
+
+  /// Screen reader name of the board.
+  ///
+  /// In en, this message translates to:
+  /// **'Board with {count} rows and {count} columns'**
+  String campfireBoard(int count);
+
+  /// Screen reader label of a square.
+  ///
+  /// In en, this message translates to:
+  /// **'Row {row}, column {column}, camp {camp}'**
+  String campfireCell(int row, int column, int camp);
+
+  /// A square with nothing on it.
+  ///
+  /// In en, this message translates to:
+  /// **'Empty'**
+  String get campfireCellEmpty;
+
+  /// A square marked with a cross.
+  ///
+  /// In en, this message translates to:
+  /// **'Cross'**
+  String get campfireCellMark;
+
+  /// A square with a fire.
+  ///
+  /// In en, this message translates to:
+  /// **'Fire'**
+  String get campfireCellFire;
+
+  /// A square with a fire that breaks a rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Fire, breaks a rule'**
+  String get campfireCellWrong;
+
+  /// Follows Double tap to… in a screen reader.
+  ///
+  /// In en, this message translates to:
+  /// **'change it'**
+  String get campfireCellTap;
+
+  /// Follows Double tap and hold to… in a screen reader.
+  ///
+  /// In en, this message translates to:
+  /// **'set a fire'**
+  String get campfireCellHold;
+
+  /// Takes the last change back.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get campfireUndo;
+
+  /// Asks for help with the puzzle.
+  ///
+  /// In en, this message translates to:
+  /// **'Hint'**
+  String get campfireHint;
+
+  /// Empties the board.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get campfireClear;
+
+  /// Question before a board with several filled squares is emptied.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear the board?'**
+  String get campfireClearTitle;
+
+  /// Explains what Clear does.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo brings it back while the puzzle is open.'**
+  String get campfireClearBody;
+
+  /// Title of the rules, and the button that opens them.
+  ///
+  /// In en, this message translates to:
+  /// **'How to play'**
+  String get campfireHelp;
+
+  /// First rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Put one fire in each row, each column and each camp. A camp is an area with a thick edge.'**
+  String get campfireHelpGoal;
+
+  /// Second rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Fires never touch, not even at a corner.'**
+  String get campfireHelpTouch;
+
+  /// How to use the board.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a square for a cross, where no fire can be. Tap again for a fire. Hold it to set a fire at once.'**
+  String get campfireHelpTap;
+
+  /// What a hint does.
+  ///
+  /// In en, this message translates to:
+  /// **'Stuck? A hint sets the next fire or takes a wrong one away.'**
+  String get campfireHelpHint;
+
+  /// Screen reader label of the picture in the rules.
+  ///
+  /// In en, this message translates to:
+  /// **'Example: a board with four camps and one fire in each row, column and camp.'**
+  String get campfireHelpExample;
+
+  /// Closes the rules.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it'**
+  String get campfireHelpDone;
+
+  /// Title when a puzzle is solved.
+  ///
+  /// In en, this message translates to:
+  /// **'Solved!'**
+  String get campfireSolved;
+
+  /// How many hints were used.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{no hints} =1{1 hint} other{{count} hints}}'**
+  String campfireHints(int count);
+
+  /// On how many days of this week the daily puzzle was solved.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{No daily puzzle this week yet} =1{1 day this week} other{{count} days this week}}'**
+  String campfireWeek(int count);
+
+  /// Screen reader sentence for the seven dots: the number of days, then their names.
+  ///
+  /// In en, this message translates to:
+  /// **'{week}: {days}'**
+  String campfireWeekSpoken(String week, String days);
+
+  /// Sends the solved puzzle to a chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Share in a chat'**
+  String get campfireShare;
+
+  /// Opens the choice of practice puzzles.
+  ///
+  /// In en, this message translates to:
+  /// **'Play another one'**
+  String get campfireAnother;
+
+  /// Title of the choice of practice puzzles.
+  ///
+  /// In en, this message translates to:
+  /// **'Practice puzzle'**
+  String get campfirePracticeTitle;
+
+  /// Practice puzzle with 6 camps.
+  ///
+  /// In en, this message translates to:
+  /// **'Small'**
+  String get campfireSmall;
+
+  /// Practice puzzle with 7 camps.
+  ///
+  /// In en, this message translates to:
+  /// **'Medium'**
+  String get campfireMedium;
+
+  /// Practice puzzle with 8 camps.
+  ///
+  /// In en, this message translates to:
+  /// **'Large'**
+  String get campfireLarge;
+
+  /// Shown in the choice of a chat to share in.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your chats…'**
+  String get campfireChatsLoading;
+
+  /// Shown when there is no chat to share in.
+  ///
+  /// In en, this message translates to:
+  /// **'You have no chats yet.'**
+  String get campfireChatsEmpty;
+
+  /// Shown after a solved puzzle was sent to a chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent to {name}'**
+  String campfireShared(String name);
+
+  /// Tile on Chats: not started.
+  ///
+  /// In en, this message translates to:
+  /// **'Today\'s puzzle is ready'**
+  String get campfireTileReady;
+
+  /// Tile on Chats: started, with the time so far.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep going, {time}'**
+  String campfireTileGoing(String time);
+
+  /// Tile on Chats: solved, with the time.
+  ///
+  /// In en, this message translates to:
+  /// **'Solved in {time}'**
+  String campfireTileSolved(String time);
+
+  /// Title of a card in a chat: a date, or Practice.
+  ///
+  /// In en, this message translates to:
+  /// **'Campfire · {puzzle}'**
+  String campfireCardTitle(String puzzle);
+
+  /// Your own card in a chat.
+  ///
+  /// In en, this message translates to:
+  /// **'You solved it in {time}'**
+  String campfireCardMine(String time);
+
+  /// Card of somebody else while you have not solved it. Never says the time.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} solved it. Solve it too to compare.'**
+  String campfireCardTheirs(String name);
+
+  /// Card of somebody else after you solved it, above both times.
+  ///
+  /// In en, this message translates to:
+  /// **'You both solved it'**
+  String get campfireCardBoth;
+
+  /// Your line in the comparison of times.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get campfireCardYou;
+
+  /// A time and the number of hints.
+  ///
+  /// In en, this message translates to:
+  /// **'{time} · {hints}'**
+  String campfireCardResult(String time, String hints);
+
+  /// Opens the puzzle of a card.
+  ///
+  /// In en, this message translates to:
+  /// **'Play'**
+  String get campfireCardPlay;
+
+  /// Name of a night with no extra rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear night'**
+  String get campfireNightClearTitle;
+
+  /// Rule sentence in the strip for a clear night.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing extra tonight.'**
+  String get campfireNightClearBody;
+
+  /// Name of a night with wet squares.
+  ///
+  /// In en, this message translates to:
+  /// **'Rainy night'**
+  String get campfireNightRainTitle;
+
+  /// Rule sentence for a rainy night.
+  ///
+  /// In en, this message translates to:
+  /// **'No fire burns on a wet square.'**
+  String get campfireNightRainBody;
+
+  /// Name of a night with diagonal wind.
+  ///
+  /// In en, this message translates to:
+  /// **'Windy night'**
+  String get campfireNightWindTitle;
+
+  /// Rule sentence in the strip when wind blows from top left to bottom right.
+  ///
+  /// In en, this message translates to:
+  /// **'No two fires on one line of the wind. It blows from top left to bottom right.'**
+  String get campfireNightWindFalling;
+
+  /// Rule sentence in the strip when wind blows from top right to bottom left.
+  ///
+  /// In en, this message translates to:
+  /// **'No two fires on one line of the wind. It blows from top right to bottom left.'**
+  String get campfireNightWindRising;
+
+  /// Name of a night with smoking squares.
+  ///
+  /// In en, this message translates to:
+  /// **'Smoky night'**
+  String get campfireNightSmokeTitle;
+
+  /// Rule sentence in the strip for a smoky night.
+  ///
+  /// In en, this message translates to:
+  /// **'One fire next to each smoking square (corners count), none on it.'**
+  String get campfireNightSmokeBody;
+
+  /// Shown when a fire stands on a wet square.
+  ///
+  /// In en, this message translates to:
+  /// **'A fire is on a wet square.'**
+  String get campfireNightWrongWet;
+
+  /// Shown when two fires share a line of the wind.
+  ///
+  /// In en, this message translates to:
+  /// **'Two fires are on one line of the wind.'**
+  String get campfireNightWrongWind;
+
+  /// Shown when a fire stands on a smoking square.
+  ///
+  /// In en, this message translates to:
+  /// **'A fire is on a smoking square.'**
+  String get campfireNightWrongSmokeSquare;
+
+  /// Shown when too many fires sit next to a smoking square.
+  ///
+  /// In en, this message translates to:
+  /// **'More than one fire is next to a smoking square.'**
+  String get campfireNightWrongSmoke;
+
+  /// Shown once every row has a fire and a smoking square still has no fire next to it.
+  ///
+  /// In en, this message translates to:
+  /// **'A smoking square has no fire next to it.'**
+  String get campfireNightWrongSmokeMissing;
+
+  /// Adds wet to a square's screen reader label.
+  ///
+  /// In en, this message translates to:
+  /// **'{cell}, wet'**
+  String campfireNightCellWet(String cell);
+
+  /// Adds smoking to a square's screen reader label.
+  ///
+  /// In en, this message translates to:
+  /// **'{cell}, smoking'**
+  String campfireNightCellSmoking(String cell);
+
+  /// Heading of the nights section in How to play.
+  ///
+  /// In en, this message translates to:
+  /// **'Every day is another night'**
+  String get campfireNightHelpTitle;
+
+  /// Short rule for clear night in How to play.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing extra.'**
+  String get campfireNightHelpClear;
+
+  /// Short rule for windy night in How to play.
+  ///
+  /// In en, this message translates to:
+  /// **'No two fires on one line of the wind.'**
+  String get campfireNightHelpWind;
+
+  /// Short rule for smoky night in How to play.
+  ///
+  /// In en, this message translates to:
+  /// **'Exactly one fire next to each smoking square (corners count), none on it.'**
+  String get campfireNightHelpSmoke;
+
+  /// Line under the week dots after solving today's puzzle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tomorrow is another night.'**
+  String get campfireNightTomorrow;
 }
 
 class _AppLocalizationsDelegate
