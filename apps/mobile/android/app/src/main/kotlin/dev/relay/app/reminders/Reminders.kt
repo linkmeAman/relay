@@ -87,6 +87,8 @@ class Reminders(private val system: ReminderSystem, private val now: () -> Long)
         // Shown first: after a crash in between, twice is better than never.
         system.show(id, at, text)
         system.save(times - id)
+        // Android keeps the text with an alarm that went off until somebody cancels it.
+        system.cancel(id)
     }
 }
 
