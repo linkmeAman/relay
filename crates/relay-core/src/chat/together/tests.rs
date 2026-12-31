@@ -194,6 +194,12 @@ async fn refused_reminders_leave_nothing_behind() {
     assert_eq!(refused, Err(ReminderRefused::TimePast));
     let refused = service.add_reminder(new("a\u{7}b", false)).await.unwrap();
     assert_eq!(refused, Err(ReminderRefused::Text));
+    let empty = NewReminder {
+        text: " ".into(),
+        ..new("both", true)
+    };
+    let refused = service.accept_reminder("23456789ab".into(), empty).await;
+    assert_eq!(refused.unwrap(), Err(ReminderRefused::Text));
     let late = NewReminder {
         conversation_id: Some(conversation()),
         ..past

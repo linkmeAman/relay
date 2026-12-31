@@ -187,7 +187,9 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     ) -> Result<Result<(), ReminderRefused>, CoreError> {
         let now = unix_seconds()?;
         let chat = new.conversation_id.ok_or(CoreError::InvalidInput)?;
-        let text = cards::clean_text(&new.text)?;
+        let Ok(text) = cards::clean_text(&new.text) else {
+            return Ok(Err(ReminderRefused::Text));
+        };
         Card::Reminder {
             id: id.clone(),
             text: text.clone(),
