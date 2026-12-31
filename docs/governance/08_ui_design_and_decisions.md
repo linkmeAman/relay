@@ -272,9 +272,9 @@
 
 ### UID-033 — Persisted and server-derived state lives in engine SQLite
 - **Level:** MUST
-- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules). There are two exceptions. The chosen look is one key in the phone's key-value store, because it is needed before the engine opens (ADR-073). The state of an app update is a private Android preference file without account data, because the installing job runs without the engine (ADR-074).
+- **Rule:** Persisted or server-derived state MUST reside in Rust engine SQLite, be read by `features/<feature>/data/` repositories upon engine `"changed"` notifications, and flow to UI via Riverpod providers (see `07_ui_structure.md`, UIA rules). There are three exceptions. The chosen look is one key in the phone's key-value store, because it is needed before the engine opens (ADR-073). The state of an app update is a private Android preference file without account data, because the installing job runs without the engine (ADR-074). The IDs and times of open reminders, without their text, are a private Android file, because the alarms must be set again after a restart of the phone without the engine (ADR-077).
 - **Why:** Prevents split-brain state duplication across the FFI boundary.
-- **Source:** doc 02 §2; ADR-018; ADR-021; ADR-073; ADR-074
+- **Source:** doc 02 §2; ADR-018; ADR-021; ADR-073; ADR-074; ADR-077
 - **Enforced by:** ci:check_dart_architecture.py; review:Is persisted state queried from SQLite via data/ repositories on engine notifications?
 - **Gate:** G6
 

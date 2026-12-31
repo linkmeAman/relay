@@ -1,6 +1,6 @@
 # ADR-041: Current-device push registration and FCM delivery
 
-- **Status:** Accepted (owner, 2026-12-28)
+- **Status:** Accepted (owner, 2026-12-28); partially superseded by [ADR-077](ADR-077-reminders-with-phone-alarms.md) (a first reminder asks for the notification permission, also on a server without push)
 - **Date:** 2026-12-28
 - **Deciders:** project owner
 
