@@ -2036,6 +2036,52 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remindersCardNoThanks => 'No thanks';
 
   @override
+  String get firesideTitle => 'Fireside question';
+
+  @override
+  String firesideCardTitle(String date) {
+    return 'Fireside question · $date';
+  }
+
+  @override
+  String firesideQuestion(String first, String second) {
+    return '$first or $second?';
+  }
+
+  @override
+  String firesideMine(String choice) {
+    return 'You chose $choice.';
+  }
+
+  @override
+  String firesideTheirs(String name) {
+    return '$name answered. And you?';
+  }
+
+  @override
+  String get firesideTheirsUnnamed => 'Answered. And you?';
+
+  @override
+  String firesideBothChose(String choice) {
+    return 'You both chose $choice!';
+  }
+
+  @override
+  String get firesideThem => 'The other person';
+
+  @override
+  String get firesideYou => 'You';
+
+  @override
+  String get firesideCannotAnswer => 'You can\'t answer in this chat any more.';
+
+  @override
+  String get firesideTomorrow => 'Tomorrow there is a new one.';
+
+  @override
+  String get firesideLoading => 'Loading today\'s question';
+
+  @override
   String get remindersDiscardTitle => 'Discard this reminder?';
 
   @override
