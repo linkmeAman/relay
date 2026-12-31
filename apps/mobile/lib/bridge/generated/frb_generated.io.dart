@@ -60,6 +60,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw);
 
+@protected FiresideChoice dco_decode_box_autoadd_fireside_choice(dynamic raw);
+
 @protected PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
 @protected Me dco_decode_box_autoadd_me(dynamic raw);
@@ -81,6 +83,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected UpdateOffer dco_decode_box_autoadd_update_offer(dynamic raw);
 
 @protected BridgeError dco_decode_bridge_error(dynamic raw);
+
+@protected CampfireBoard dco_decode_campfire_board(dynamic raw);
+
+@protected CampfireNight dco_decode_campfire_night(dynamic raw);
 
 @protected ChatChangeEvent dco_decode_chat_change_event(dynamic raw);
 
@@ -109,6 +115,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected DraftSendResult dco_decode_draft_send_result(dynamic raw);
 
 @protected EngineConfig dco_decode_engine_config(dynamic raw);
+
+@protected FiresideAnswers dco_decode_fireside_answers(dynamic raw);
+
+@protected FiresideChoice dco_decode_fireside_choice(dynamic raw);
+
+@protected FiresideQuestion dco_decode_fireside_question(dynamic raw);
+
+@protected FiresideResult dco_decode_fireside_result(dynamic raw);
 
 @protected int dco_decode_i_32(dynamic raw);
 
@@ -153,6 +167,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected ChatContactState? dco_decode_opt_box_autoadd_chat_contact_state(dynamic raw);
 
 @protected ChatSummary? dco_decode_opt_box_autoadd_chat_summary(dynamic raw);
+
+@protected FiresideChoice? dco_decode_opt_box_autoadd_fireside_choice(dynamic raw);
 
 @protected PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
@@ -250,6 +266,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer);
 
+@protected FiresideChoice sse_decode_box_autoadd_fireside_choice(SseDeserializer deserializer);
+
 @protected PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
 @protected Me sse_decode_box_autoadd_me(SseDeserializer deserializer);
@@ -271,6 +289,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected UpdateOffer sse_decode_box_autoadd_update_offer(SseDeserializer deserializer);
 
 @protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
+
+@protected CampfireBoard sse_decode_campfire_board(SseDeserializer deserializer);
+
+@protected CampfireNight sse_decode_campfire_night(SseDeserializer deserializer);
 
 @protected ChatChangeEvent sse_decode_chat_change_event(SseDeserializer deserializer);
 
@@ -299,6 +321,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected DraftSendResult sse_decode_draft_send_result(SseDeserializer deserializer);
 
 @protected EngineConfig sse_decode_engine_config(SseDeserializer deserializer);
+
+@protected FiresideAnswers sse_decode_fireside_answers(SseDeserializer deserializer);
+
+@protected FiresideChoice sse_decode_fireside_choice(SseDeserializer deserializer);
+
+@protected FiresideQuestion sse_decode_fireside_question(SseDeserializer deserializer);
+
+@protected FiresideResult sse_decode_fireside_result(SseDeserializer deserializer);
 
 @protected int sse_decode_i_32(SseDeserializer deserializer);
 
@@ -343,6 +373,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected ChatContactState? sse_decode_opt_box_autoadd_chat_contact_state(SseDeserializer deserializer);
 
 @protected ChatSummary? sse_decode_opt_box_autoadd_chat_summary(SseDeserializer deserializer);
+
+@protected FiresideChoice? sse_decode_opt_box_autoadd_fireside_choice(SseDeserializer deserializer);
 
 @protected PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
@@ -440,6 +472,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer);
 
+@protected void sse_encode_box_autoadd_fireside_choice(FiresideChoice self, SseSerializer serializer);
+
 @protected void sse_encode_box_autoadd_i_64(PlatformInt64 self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_me(Me self, SseSerializer serializer);
@@ -461,6 +495,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_box_autoadd_update_offer(UpdateOffer self, SseSerializer serializer);
 
 @protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
+
+@protected void sse_encode_campfire_board(CampfireBoard self, SseSerializer serializer);
+
+@protected void sse_encode_campfire_night(CampfireNight self, SseSerializer serializer);
 
 @protected void sse_encode_chat_change_event(ChatChangeEvent self, SseSerializer serializer);
 
@@ -489,6 +527,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_draft_send_result(DraftSendResult self, SseSerializer serializer);
 
 @protected void sse_encode_engine_config(EngineConfig self, SseSerializer serializer);
+
+@protected void sse_encode_fireside_answers(FiresideAnswers self, SseSerializer serializer);
+
+@protected void sse_encode_fireside_choice(FiresideChoice self, SseSerializer serializer);
+
+@protected void sse_encode_fireside_question(FiresideQuestion self, SseSerializer serializer);
+
+@protected void sse_encode_fireside_result(FiresideResult self, SseSerializer serializer);
 
 @protected void sse_encode_i_32(int self, SseSerializer serializer);
 
@@ -533,6 +579,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_opt_box_autoadd_chat_contact_state(ChatContactState? self, SseSerializer serializer);
 
 @protected void sse_encode_opt_box_autoadd_chat_summary(ChatSummary? self, SseSerializer serializer);
+
+@protected void sse_encode_opt_box_autoadd_fireside_choice(FiresideChoice? self, SseSerializer serializer);
 
 @protected void sse_encode_opt_box_autoadd_i_64(PlatformInt64? self, SseSerializer serializer);
 

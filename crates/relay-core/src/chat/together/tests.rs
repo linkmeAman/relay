@@ -4,9 +4,9 @@ use crate::{
     chat::local_drafts::tests::{App, conversation},
     chat_runtime::support::{Fake, stored},
 };
-use relay_domain::{EventSeq, SequenceNumber};
+use relay_domain::{EventSeq, SequenceNumber, UserId};
 use relay_storage::{ConfirmedMessage, ContactState, ConversationRow, ReportedCursors};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 type Service = Arc<ChatService<NetworkChatApi, Fake>>;
 
@@ -18,9 +18,18 @@ async fn app(dir: &Path) -> (App, Service) {
 }
 
 async fn set_chat(service: &Service, contact_state: Option<ContactState>) {
+    set_chat_id(service, conversation(), contact_state, false).await;
+}
+
+async fn set_chat_id(
+    service: &Service,
+    id: ConversationId,
+    contact_state: Option<ContactState>,
+    peer_deleted: bool,
+) {
     let chat = ConversationRow {
-        peer_deleted: false,
-        id: conversation(),
+        peer_deleted,
+        id,
         peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
         peer_handle: "bob".into(),
         last_sequence: SequenceNumber(0),
@@ -35,13 +44,18 @@ async fn set_chat(service: &Service, contact_state: Option<ContactState>) {
 
 /// A message of the other person arrives.
 async fn arrives(service: &Service, body: String) {
+    let peer: UserId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+    arrives_as(service, conversation(), peer, body).await;
+}
+
+async fn arrives_as(service: &Service, chat: ConversationId, sender_id: UserId, body: String) {
     let own = stored("").user_id;
     let arrived = service.store.run(move |s| {
         let n = s.cursor()?.0 + 1;
         let message = ConfirmedMessage {
             id: format!("00000000-0000-0000-0001-{n:012}").parse().unwrap(),
-            conversation_id: conversation(),
-            sender_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            conversation_id: chat,
+            sender_id,
             client_message_id: format!("00000000-0000-0000-0002-{n:012}").parse().unwrap(),
             sequence_number: SequenceNumber(n),
             body: body.into_bytes(),
@@ -93,6 +107,57 @@ fn new_ids_are_accepted_by_cards_and_differ() {
         };
         assert!(card.body().is_ok());
     }
+}
+
+#[tokio::test]
+async fn a_game_is_kept_helped_solved_and_then_final() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, service) = app(dir.path()).await;
+    let id: PuzzleId = "d-2026-12-31".parse().unwrap();
+    let start = service.game(id).await.unwrap();
+    let cells = start.puzzle.areas.len();
+    assert_eq!(
+        (start.cells.as_str(), start.active_ms),
+        (".".repeat(cells).as_str(), 0)
+    );
+    assert_eq!(service.game_card(id).await, Err(CoreError::InvalidInput));
+
+    // Two fires side by side break the rules, and a hint takes a wrong one away.
+    let board = format!("ff{}", ".".repeat(cells - 2));
+    let wrong = service.save_game(id, board, 5_000).await.unwrap();
+    assert_eq!(wrong.conflicts, [0, 1]);
+    let hinted = service.hint_game(id, 4_000).await.unwrap();
+    assert_eq!((hinted.hints, hinted.active_ms), (1, 5_000));
+    assert_eq!(hinted.cells.matches('f').count(), 1);
+    for bad in ["f", &"g".repeat(cells)] {
+        let saved = service.save_game(id, bad.into(), 9_000).await;
+        assert_eq!(saved, Err(CoreError::InvalidInput));
+    }
+
+    let mut game = hinted;
+    while game.solved_at.is_none() {
+        assert!(game.hints < 20);
+        game = service.hint_game(id, 222_900).await.unwrap();
+    }
+    assert!(game.conflicts.is_empty());
+    let after = service.save_game(id, ".".repeat(cells), 900_000).await;
+    assert_eq!(after.unwrap(), game);
+    assert_eq!(service.hint_game(id, 900_000).await.unwrap(), game);
+    assert_eq!(service.game(id).await.unwrap(), game);
+
+    let body = service.game_card(id).await.unwrap();
+    let card = Card::Campfire {
+        puzzle: id,
+        seconds: 222,
+        hints: game.hints,
+    };
+    assert_eq!(cards::parse(&body), Some(card));
+    let day = |id: &str| id.parse::<PuzzleId>().unwrap();
+    let days = service.solved_days(day("d-2026-12-01"), id).await.unwrap();
+    assert_eq!(days, [id]);
+    let practice = day("p-48213-7");
+    let solved = service.solved_games(vec![practice, id]).await.unwrap();
+    assert_eq!(solved, [id]);
 }
 
 #[tokio::test]
@@ -237,4 +302,236 @@ async fn refused_reminders_leave_nothing_behind() {
     let refused = service.add_reminder(new("one more", false)).await.unwrap();
     assert_eq!(refused, Err(ReminderRefused::Full));
     assert_eq!(service.reminders().await.unwrap().len(), 101);
+}
+
+#[tokio::test]
+async fn fireside_picks_support_crossing_waiting_and_repeated_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, service) = app(dir.path()).await;
+    let day: Day = "2026-12-31".parse().unwrap();
+    assert_eq!(question_today(day), ("quiz", "puzzle"));
+
+    let own = stored("").user_id;
+    let other_chat: ConversationId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    set_chat_id(&service, other_chat, None, false).await;
+
+    // Peer sends plain text containing our words and then sends their real pick card first
+    // (crossing answer before we pick).
+    arrives(&service, "I choose quiz.".into()).await;
+    assert_eq!(
+        service.picks(conversation(), day).await.unwrap(),
+        (None, None)
+    );
+
+    let peer_first = Card::Pick {
+        day,
+        choice: Choice::First,
+    }
+    .body()
+    .unwrap();
+    arrives(&service, peer_first.clone()).await;
+    // Another person's body with our exact card words counts only as theirs, not mine.
+    assert_eq!(
+        service.picks(conversation(), day).await.unwrap(),
+        (None, Some(Choice::First))
+    );
+    // Repeated peer answer: first counts.
+    let peer_second = Card::Pick {
+        day,
+        choice: Choice::Second,
+    }
+    .body()
+    .unwrap();
+    arrives(&service, peer_second).await;
+    assert_eq!(
+        service.picks(conversation(), day).await.unwrap(),
+        (None, Some(Choice::First))
+    );
+
+    // Concurrent quick taps send only one card, which counts while waiting to be sent.
+    let (a, b) = tokio::join!(
+        service.pick_send(conversation(), day, Choice::Second),
+        service.pick_send(conversation(), day, Choice::First)
+    );
+    let results = [a.unwrap(), b.unwrap()];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| **r == Err(PickRefused::AlreadyAnswered))
+            .count(),
+        1
+    );
+    let sent_choice = if results[0].is_ok() {
+        Choice::Second
+    } else {
+        Choice::First
+    };
+    assert_eq!(queued(&service).await.len(), 1);
+    assert_eq!(
+        service.picks(conversation(), day).await.unwrap(),
+        (Some(sent_choice), Some(Choice::First))
+    );
+    // A second sequential call is also refused.
+    assert_eq!(
+        service
+            .pick_send(conversation(), day, Choice::First)
+            .await
+            .unwrap(),
+        Err(PickRefused::AlreadyAnswered)
+    );
+
+    // Another chat on the same day is independent; repeated confirmed own answer keeps first.
+    assert_eq!(service.picks(other_chat, day).await.unwrap(), (None, None));
+    arrives_as(&service, other_chat, own, peer_first).await;
+    arrives_as(
+        &service,
+        other_chat,
+        own,
+        Card::Pick {
+            day,
+            choice: Choice::Second,
+        }
+        .body()
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        service.picks(other_chat, day).await.unwrap(),
+        (Some(Choice::First), None)
+    );
+
+    // Crossing the other way: my waiting answer exists before theirs arrives.
+    let first_day: Day = "2026-01-01".parse().unwrap();
+    assert!(
+        service
+            .pick_send(other_chat, first_day, Choice::Second)
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(
+        service.picks(other_chat, first_day).await.unwrap(),
+        (Some(Choice::Second), None)
+    );
+    let peer: UserId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+    arrives_as(
+        &service,
+        other_chat,
+        peer,
+        Card::Pick {
+            day: first_day,
+            choice: Choice::First,
+        }
+        .body()
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        service.picks(other_chat, first_day).await.unwrap(),
+        (Some(Choice::Second), Some(Choice::First))
+    );
+
+    // Another day in the first chat is still open, unless the chat is blocked or ended.
+    let next_day: Day = "2027-01-01".parse().unwrap();
+    set_chat(
+        &service,
+        Some(ContactState {
+            blocked_by_me: true,
+            ended_by_me: false,
+            can_block: true,
+            can_report: true,
+        }),
+    )
+    .await;
+    assert_eq!(
+        service
+            .pick_send(conversation(), next_day, Choice::First)
+            .await
+            .unwrap(),
+        Err(PickRefused::CannotShare)
+    );
+    set_chat(
+        &service,
+        Some(ContactState {
+            blocked_by_me: false,
+            ended_by_me: true,
+            can_block: false,
+            can_report: false,
+        }),
+    )
+    .await;
+    assert_eq!(
+        service
+            .pick_send(conversation(), next_day, Choice::First)
+            .await
+            .unwrap(),
+        Err(PickRefused::CannotShare)
+    );
+    set_chat_id(&service, other_chat, None, true).await;
+    assert_eq!(
+        service
+            .pick_send(other_chat, next_day, Choice::First)
+            .await
+            .unwrap(),
+        Err(PickRefused::CannotShare)
+    );
+    assert_eq!(queued(&service).await.len(), 2);
+}
+
+#[tokio::test]
+async fn game_state_reports_night_broken_for_rain_and_smoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, service) = app(dir.path()).await;
+
+    // 2027-01-07 is a 7x7 rain night with wet square 1.
+    let rain_id: PuzzleId = "d-2027-01-07".parse().unwrap();
+    let start = service.game(rain_id).await.unwrap();
+    assert!(!start.night_broken);
+    let cells = start.puzzle.areas.len();
+    let mut wet_board = vec![b'.'; cells];
+    wet_board[1] = b'f';
+    let wet = service
+        .save_game(rain_id, String::from_utf8(wet_board).unwrap(), 1_000)
+        .await
+        .unwrap();
+    assert!(wet.night_broken);
+    assert_eq!(wet.conflicts, [1]);
+
+    // 2027-01-02 is a 7x7 rising-wind night: (0, 3) = 3 and (3, 0) = 21 share a rising line.
+    let wind_id: PuzzleId = "d-2027-01-02".parse().unwrap();
+    let wind_cells = service.game(wind_id).await.unwrap().puzzle.areas.len();
+    let mut wind_ok = vec![b'.'; wind_cells];
+    wind_ok[2] = b'f';
+    wind_ok[21] = b'f';
+    let ok = service
+        .save_game(wind_id, String::from_utf8(wind_ok).unwrap(), 1_000)
+        .await
+        .unwrap();
+    assert!(!ok.night_broken);
+    assert!(ok.conflicts.is_empty());
+
+    let mut wind_hit = vec![b'.'; wind_cells];
+    wind_hit[3] = b'f';
+    wind_hit[21] = b'f';
+    let hit = service
+        .save_game(wind_id, String::from_utf8(wind_hit).unwrap(), 2_000)
+        .await
+        .unwrap();
+    assert!(hit.night_broken);
+    assert_eq!(hit.conflicts, [3, 21]);
+
+    // 2027-01-01 is a 7x7 smoke night with smoking squares 25 (row 3) and 40 (row 5).
+    // Placing one fire in column 0 of every row leaves both smoke squares without a nearby fire.
+    let smoke_id: PuzzleId = "d-2027-01-01".parse().unwrap();
+    let size = usize::from(service.game(smoke_id).await.unwrap().puzzle.size);
+    let mut row_fires = vec![b'.'; size * size];
+    for row in 0..size {
+        row_fires[row * size] = b'f';
+    }
+    let broken = service
+        .save_game(smoke_id, String::from_utf8(row_fires).unwrap(), 1_000)
+        .await
+        .unwrap();
+    assert!(broken.night_broken);
 }
