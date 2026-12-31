@@ -67,16 +67,18 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
 
   Future<void> _pick(String day, FiresidePick choice) async {
     final l10n = AppLocalizations.of(context);
+    final conversationId = widget.conversationId;
     setState(() => _error = null);
     try {
       final result = await ref
           .read(firesideActionsProvider.notifier)
-          .answer(
-            conversationId: widget.conversationId,
-            day: day,
-            choice: choice,
-          );
-      if (!mounted || result == null) return;
+          .answer(conversationId: conversationId, day: day, choice: choice);
+      if (!mounted ||
+          widget.conversationId != conversationId ||
+          ref.read(firesideTodayProvider) != day ||
+          result == null) {
+        return;
+      }
       switch (result) {
         case FiresideAnswerResult.sent:
           if (ModalRoute.of(context)?.isCurrent ?? false) {
@@ -88,8 +90,12 @@ class _FiresideSheetState extends ConsumerState<FiresideSheet> {
           break;
       }
     } on Object catch (error) {
-      if (!mounted || ref.read(firesideTodayProvider) != day) return;
-      final key = (conversationId: widget.conversationId, day: day);
+      if (!mounted ||
+          widget.conversationId != conversationId ||
+          ref.read(firesideTodayProvider) != day) {
+        return;
+      }
+      final key = (conversationId: conversationId, day: day);
       if (ref.read(firesideAnswersProvider(key)).value?.mine != null) return;
       setState(() {
         _error = firesideFailureMessage(l10n, error);

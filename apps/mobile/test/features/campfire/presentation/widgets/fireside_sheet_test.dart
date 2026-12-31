@@ -49,6 +49,7 @@ Future<void> _openSheet(
   Size size = const Size(392, 800),
   TextScaler textScaler = TextScaler.noScaling,
   TextDirection direction = TextDirection.ltr,
+  bool loading = false,
 }) async {
   tester.view
     ..physicalSize = size
@@ -67,7 +68,29 @@ Future<void> _openSheet(
   );
   await tester.pumpAndSettle();
   await tester.tap(find.text('open'));
-  await tester.pumpAndSettle();
+  if (loading) {
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+  } else {
+    await tester.pumpAndSettle();
+  }
+}
+
+String _everything(WidgetTester tester) {
+  final words = StringBuffer();
+  for (final text in tester.widgetList<Text>(find.byType(Text))) {
+    words.writeln('${text.data}|${text.semanticsLabel}');
+  }
+  void visit(SemanticsNode node) {
+    words.writeln('${node.label}|${node.value}|${node.hint}|${node.tooltip}');
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(find.byType(MaterialApp)));
+  return '$words';
 }
 
 void main() {
@@ -159,6 +182,35 @@ void main() {
     expect(find.byType(RelayBanner), findsNothing);
     expect(find.widgetWithText(RelayButton, 'Mountains'), findsOneWidget);
     expect(find.widgetWithText(RelayButton, 'Sea'), findsOneWidget);
+  });
+
+  testWidgets('peer choice stays private before my answer', (tester) async {
+    final handle = tester.ensureSemantics();
+    for (final state in ['loaded', 'loading', 'error']) {
+      final trees = <String>[];
+      for (final choice in FiresidePick.values) {
+        final repo = FakeFiresideRepository()
+          ..setAnswers('c-1', firesideTodayId, theirs: choice)
+          ..silent = state == 'loading';
+        if (state == 'error') {
+          repo.answersFailure = const RelayFailure(RelayErrorCode.network);
+        }
+        await _openSheet(tester, repository: repo, loading: state == 'loading');
+        for (final text in tester.widgetList<Text>(find.byType(Text))) {
+          for (final value in [text.data, text.semanticsLabel]) {
+            if (value != null &&
+                RegExp('mountains|sea', caseSensitive: false).hasMatch(value)) {
+              expect(value, isIn(['Mountains or sea?', 'Mountains', 'Sea']));
+            }
+          }
+        }
+        trees.add(_everything(tester));
+        expect(trees.last.toLowerCase(), isNot(contains('chose')));
+        await tester.pumpWidget(const SizedBox());
+      }
+      expect(trees[0], trees[1], reason: state);
+    }
+    handle.dispose();
   });
 
   testWidgets('announces result once after answer and not on opening', (
@@ -304,6 +356,34 @@ void main() {
     expect(find.text('Early morning'), findsOneWidget);
     expect(find.text('Late night'), findsOneWidget);
     expect(find.text('Tomorrow there is a new one.'), findsNothing);
+  });
+
+  testWidgets('late send results do not change the next day sheet', (
+    tester,
+  ) async {
+    for (final cannotShare in [false, true]) {
+      var now = DateTime(2026, 12, 31, 23, 59, 30);
+      final repo = FakeFiresideRepository()..cannotShare = cannotShare;
+      final gate = repo.answerGate = Completer<void>();
+      await _openSheet(tester, repository: repo, clock: () => now);
+      await tester.tap(find.text('Sea'));
+      await tester.pump();
+      now = DateTime(2027, 1, 1, 0, 0, 5);
+      await tester.pump(const Duration(seconds: 35));
+      await tester.pumpAndSettle();
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FiresideSheet), findsOneWidget);
+      expect(find.text('Early morning or late night?'), findsOneWidget);
+      for (final label in ['Early morning', 'Late night']) {
+        final button = tester.widget<RelayButton>(
+          find.widgetWithText(RelayButton, label),
+        );
+        expect(button.onPressed, isNotNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('sheet fits 320 wide at 200% text and meets 48 dp targets', (
