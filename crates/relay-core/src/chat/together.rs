@@ -1,5 +1,5 @@
 //! Campfire games (ADR-076) and reminders (ADR-077) of this store's user.
-use super::{ChatService, pending_send};
+use super::{ChatService, pending_send, store::StoreHandle};
 use crate::{
     AccountApi, CoreError,
     campfire::{self, Hint, Puzzle, PuzzleId},
@@ -184,7 +184,18 @@ fn told_done(s: &Store, chat: ConversationId, reminder: &Reminder) -> Result<boo
         .map_or(Ok(false), |body| s.has_message(chat, &body))
 }
 
-impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+/// Local Campfire games in one store, independent of a chat session.
+pub struct CampfireGames {
+    store: StoreHandle,
+    clock: fn() -> Result<i64, CoreError>,
+}
+
+impl CampfireGames {
+    /// Uses the given store and a clock returning Unix seconds.
+    pub fn new(store: StoreHandle, clock: fn() -> Result<i64, CoreError>) -> Self {
+        Self { store, clock }
+    }
+
     /// One puzzle with what was done before.
     pub async fn game(&self, id: PuzzleId) -> Result<GameState, CoreError> {
         self.on_game(id, |_, _| false).await
@@ -232,7 +243,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         change: impl FnOnce(&Puzzle, &mut Game) -> bool + Send + 'static,
     ) -> Result<GameState, CoreError> {
         let puzzle = puzzle(id).await?;
-        let now = unix_seconds()?;
+        let now = (self.clock)()?;
         self.store
             .run(move |s| {
                 let mut game = stored_game(s, &puzzle)?;
@@ -268,6 +279,46 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             .iter()
             .filter_map(|game| game.puzzle_id.parse().ok())
             .collect())
+    }
+}
+
+impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+    fn campfire_games(&self) -> CampfireGames {
+        CampfireGames::new(self.store.clone(), unix_seconds)
+    }
+
+    /// One puzzle with what was done before.
+    pub async fn game(&self, id: PuzzleId) -> Result<GameState, CoreError> {
+        self.campfire_games().game(id).await
+    }
+
+    /// Keeps the board. A solved game never changes any more.
+    pub async fn save_game(
+        &self,
+        id: PuzzleId,
+        cells: String,
+        active_ms: i64,
+    ) -> Result<GameState, CoreError> {
+        self.campfire_games().save_game(id, cells, active_ms).await
+    }
+
+    /// Places the next fire or takes a wrong one away, and counts it as a hint.
+    pub async fn hint_game(&self, id: PuzzleId, active_ms: i64) -> Result<GameState, CoreError> {
+        self.campfire_games().hint_game(id, active_ms).await
+    }
+
+    /// The days from `from` to `to`, both included, whose daily puzzle is solved.
+    pub async fn solved_days(
+        &self,
+        from: PuzzleId,
+        to: PuzzleId,
+    ) -> Result<Vec<PuzzleId>, CoreError> {
+        self.campfire_games().solved_days(from, to).await
+    }
+
+    /// Which of these puzzles are solved. At most 200 are looked up.
+    pub async fn solved_games(&self, ids: Vec<PuzzleId>) -> Result<Vec<PuzzleId>, CoreError> {
+        self.campfire_games().solved_games(ids).await
     }
 
     /// The message that shares a solved puzzle.

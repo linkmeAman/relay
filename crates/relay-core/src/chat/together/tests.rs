@@ -160,6 +160,47 @@ async fn a_game_is_kept_helped_solved_and_then_final() {
     assert_eq!(solved, [id]);
 }
 
+#[tokio::test]
+async fn games_need_only_a_store_and_clock_for_every_night() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("games.db"), [3; 32])
+        .await
+        .unwrap();
+    let games = CampfireGames::new(store, || Ok(12345));
+    let ids = [
+        "d-2027-01-01",
+        "d-2027-01-02",
+        "d-2027-01-03",
+        "d-2027-01-07",
+    ]
+    .map(|id| id.parse::<PuzzleId>().unwrap());
+
+    for (index, id) in ids.iter().copied().enumerate() {
+        let start = games.game(id).await.unwrap();
+        assert!(matches!(
+            (&start.puzzle.night, index),
+            (campfire::Night::Smoke(_), 0)
+                | (campfire::Night::Wind(_), 1)
+                | (campfire::Night::Clear, 2)
+                | (campfire::Night::Rain(_), 3)
+        ));
+        let board = format!("x{}", ".".repeat(start.cells.len() - 1));
+        let saved = games.save_game(id, board.clone(), 1000).await.unwrap();
+        assert_eq!(saved.cells, board);
+        assert_eq!(games.game(id).await.unwrap(), saved);
+        let mut game = saved;
+        while game.solved_at.is_none() {
+            assert!(game.hints < 20);
+            game = games.hint_game(id, 2000).await.unwrap();
+        }
+        assert_eq!(game.solved_at, Some(12345));
+        assert_eq!(games.game(id).await.unwrap(), game);
+        assert_eq!(games.hint_game(id, 3000).await.unwrap(), game);
+    }
+    assert_eq!(games.solved_days(ids[0], ids[3]).await.unwrap(), ids);
+    assert_eq!(games.solved_games(ids.to_vec()).await.unwrap(), ids);
+}
+
 /// The database accepts any time, and a recovery copies the rows as they are.
 #[tokio::test]
 async fn a_stored_time_over_the_limit_never_stops_a_game() {
