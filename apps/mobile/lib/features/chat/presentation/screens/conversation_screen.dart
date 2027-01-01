@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show ScrollDirection, SliverMultiBoxAdaptorParentData;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +56,53 @@ const double _bottomSlop = 48;
 /// Distance from the top of the history that asks for an older page.
 const double _loadOlderExtent = 600;
 
+/// Screens one layout may search for the reading place. Flutter allows a list
+/// ten layouts a frame; the rest is for its own corrections.
+const int _searchScreens = 6;
+
+/// Lets the page move the list while it is laid out, before anything is
+/// painted. Unlike a scroll this tells no listener.
+class _ReadingScrollController extends ScrollController {
+  _ReadingScrollController(this.correction);
+
+  /// The offset the list should have, given its new extent; null when it is
+  /// right.
+  final double? Function(ScrollPosition position, double max) correction;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _ReadingScrollPosition(
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+    correction: correction,
+  );
+}
+
+class _ReadingScrollPosition extends ScrollPositionWithSingleContext {
+  _ReadingScrollPosition({
+    required super.physics,
+    required super.context,
+    required super.oldPosition,
+    required this.correction,
+  });
+
+  final double? Function(ScrollPosition position, double max) correction;
+
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final target = correction(this, maxScrollExtent);
+    if (target == null || target == pixels) {
+      return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    }
+    correctPixels(target);
+    return false; // The list is laid out again in this frame.
+  }
+}
+
 /// A one-to-one chat (`design/14` §3): the header with the peer's username,
 /// the timeline with date chips and the unread divider, jump-to-latest and the
 /// composer (UID-019, UID-020, UID-027, UIA-029).
@@ -79,7 +128,7 @@ class ConversationScreen extends ConsumerStatefulWidget {
 }
 
 class _ConversationScreenState extends ConsumerState<ConversationScreen> {
-  final _scroll = ScrollController();
+  late final _scroll = _ReadingScrollController(_correctReadingPlace);
   final GlobalKey _listKey = GlobalKey();
   final Map<int, BuildContext> _confirmedBubbles = {};
   late final AppLifecycleListener _lifecycle;
@@ -98,12 +147,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   Timer? _highlightTimer;
   StreamSubscription<void>? _savedChanges;
 
-  /// What the user was reading while scrolled up, when messages arrived under
-  /// a page: the sequence and how far the bubble ends above the bottom of the
-  /// list. New rows push the others away, so [_restoreReadingPlace] brings it
-  /// back once they are laid out.
-  (int sequence, double fromBottom)? _readingPlace;
-  bool _restoreScheduled = false;
+  /// Whether the reader has left the newest message. Only the reader changes
+  /// it: a layout that moves the list (a correction, the keyboard) does not,
+  /// unless the list then stands at its very end.
+  bool _away = false;
+
+  /// What is being read when rows are about to change: a message, where it ends
+  /// in the list and the offset of the list. The next layout moves the list by
+  /// as much as the message has moved ([_correctReadingPlace]).
+  ({int sequence, double end, double offset})? _readingPlace;
 
   /// The page of this chat in the navigator.
   Route<dynamic>? _route;
@@ -123,7 +175,6 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   void _registerConfirmed(int sequence, BuildContext bubbleContext) {
     _confirmedBubbles[sequence] = bubbleContext;
-    if (_readingPlace != null) _scheduleRestore();
     if (_findingTarget && sequence == _targetSequence) _scheduleTarget();
   }
 
@@ -157,17 +208,14 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         if (!mounted || check != _check || _isCovered || _findingTarget) return;
-        // From here on the user scrolls: nothing older may move the list.
-        if (!_restoreScheduled) _readingPlace = null;
         final lifecycle = WidgetsBinding.instance.lifecycleState;
         final resumed =
             lifecycle == null || lifecycle == AppLifecycleState.resumed;
         final controller = _controller..setResumed(resumed);
         if (!resumed) return;
-        final measured = _scroll.hasClients && _scroll.position.hasPixels;
         controller.openGate(
           this,
-          atBottom: !measured || _scroll.position.pixels < _bottomSlop,
+          atBottom: !_away,
           visibleConfirmed: _highestVisible(),
         );
         _reportsTo = controller;
@@ -185,88 +233,93 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     });
   }
 
-  /// How far the bubble of [sequence] ends above the bottom of the list; null
-  /// while it is not laid out.
-  double? _fromBottom(int sequence) {
-    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+  /// Where the bubble of [sequence] ends, from the newest end of the list; null
+  /// while it is not laid out. Read from the list's own layout data, because
+  /// global positions are not allowed during layout.
+  double? _endOf(int sequence) {
     final bubble = _confirmedBubbles[sequence];
-    if (list == null || !list.hasSize || bubble == null || !bubble.mounted) {
-      return null;
+    var row = bubble?.findRenderObject();
+    while (row != null && row.parentData is! SliverMultiBoxAdaptorParentData) {
+      row = row.parent;
     }
-    final box = bubble.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize || !box.attached) return null;
-    final bottom = box.localToGlobal(
-      box.size.bottomLeft(Offset.zero),
-      ancestor: list,
-    );
-    return list.size.height - bottom.dy;
+    final data = row?.parentData as SliverMultiBoxAdaptorParentData?;
+    final offset = data?.layoutOffset;
+    if (offset == null || data!.keptAlive) return null;
+    return offset + (bubble!.widget as _ConfirmedSequenceObserver).bottomGap;
   }
 
-  /// Called when the timeline has changed and its rows have not yet. Only a
-  /// message that gets another row needs to be brought back.
-  void _keepReadingPlace(
-    ConversationTimeline? before,
-    ConversationTimeline? after,
-  ) {
-    if (_readingPlace != null || !_isCovered) return;
-    if (!_scroll.hasClients || _scroll.position.pixels < _bottomSlop) return;
+  /// Called when the timeline has changed and its rows have not yet. A list
+  /// that scrolls is left alone: the scroll decides where it goes.
+  void _keepReadingPlace(ConversationTimeline? after) {
+    if (_readingPlace != null || _findingTarget || !_away) return;
+    if (!_scroll.hasClients || _scroll.position.isScrollingNotifier.value) {
+      return;
+    }
     final sequence = _highestVisible();
-    final row = _rowOf(sequence, after);
-    if (row < 0 || row == _rowOf(sequence, before)) return;
-    final fromBottom = _fromBottom(sequence);
-    if (fromBottom != null) _readingPlace = (sequence, fromBottom);
+    final end = _endOf(sequence);
+    if (end == null || !_holds(after, sequence)) return;
+    _readingPlace = (
+      sequence: sequence,
+      end: end,
+      offset: _scroll.position.pixels,
+    );
   }
 
-  /// The row of the message with [sequence], or -1.
-  static int _rowOf(int sequence, ConversationTimeline? timeline) =>
-      timeline?.entries.indexWhere(
+  static bool _holds(ConversationTimeline? timeline, int sequence) =>
+      timeline?.entries.any(
         (entry) => entry is TimelineBubble && entry.item.sequence == sequence,
       ) ??
-      -1;
+      false;
 
-  void _scheduleRestore() {
-    if (_restoreScheduled) return;
-    _restoreScheduled = true;
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        _restoreScheduled = false;
-        if (mounted) _restoreReadingPlace();
-      })
-      ..ensureVisualUpdate();
+  /// Runs in the layout of the list, again after each offset it returns. A
+  /// message pushed out of the part that is laid out is looked for one screen
+  /// further up each time.
+  double? _correctReadingPlace(ScrollPosition position, double max) {
+    final place = _readingPlace;
+    if (place == null) return null;
+    final end = _endOf(place.sequence);
+    if (end != null) {
+      _readingPlace = null;
+      return (place.offset + end - place.end).clamp(0.0, max);
+    }
+    // A history that was away for a moment comes back as a new list, at 0.
+    if (position.pixels < math.min(place.offset, max)) {
+      return math.min(place.offset, max);
+    }
+    final screen = position.viewportDimension;
+    final searched = (position.pixels - place.offset) / screen;
+    if (position.pixels < max && searched < _searchScreens - 0.5) {
+      return math.min(position.pixels + screen, max);
+    }
+    if (position.pixels < max) {
+      _searchInNextFrame();
+      return null;
+    }
+    _readingPlace = null;
+    return place.offset;
   }
 
-  void _restoreReadingPlace() {
-    final place = _readingPlace;
-    if (place == null || !_scroll.hasClients) return;
-    final (sequence, wanted) = place;
-    final position = _scroll.position;
-    final fromBottom = _fromBottom(sequence);
-    if (fromBottom != null) {
-      _readingPlace = null;
-      _scroll.jumpTo(
-        (position.pixels + fromBottom - wanted).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        ),
-      );
-      return;
-    }
-    // Pushed out of the part that is laid out: look one screen further up.
-    final timeline =
-        _openedTimeline ??
-        ref.read(timelineProvider(widget.conversationId)).value;
-    if (_rowOf(sequence, timeline) < 0 ||
-        position.pixels >= position.maxScrollExtent) {
-      _readingPlace = null;
-      return;
-    }
-    _scroll.jumpTo(
-      (position.pixels + position.viewportDimension).clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      ),
-    );
-    _scheduleRestore();
+  /// More can arrive at once than one layout can search. Then the search goes
+  /// on, a screen per frame, until the user takes the list or the message is
+  /// gone. [_onScroll] doesn't hear of it: it is not the reader who scrolls.
+  void _searchInNextFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final place = _readingPlace;
+      if (!mounted || place == null || !_scroll.hasClients) return;
+      final timeline =
+          _openedTimeline ??
+          ref.read(timelineProvider(widget.conversationId)).value;
+      final found = _holds(timeline, place.sequence);
+      if (!found) _readingPlace = null;
+      final position = _scroll.position;
+      final next = found
+          ? position.pixels + position.viewportDimension
+          : place.offset;
+      _scroll
+        ..removeListener(_onScroll)
+        ..jumpTo(math.min(next, position.maxScrollExtent))
+        ..addListener(_onScroll);
+    });
   }
 
   /// The user takes the list: the search for the reading place ends, which
@@ -325,6 +378,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         } else {
           _stopReporting();
           _controller.setResumed(false);
+          // Ends a drag whose finger may never be reported as lifted.
+          if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.pixels);
         }
       },
     );
@@ -376,7 +431,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   void _onScrollMetrics() {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    _reportsTo?.setAtBottom(position.pixels < _bottomSlop);
+    if (position.pixels <= position.minScrollExtent) _away = false;
+    _reportsTo?.setAtBottom(!_away);
     _scheduleMeasure();
     final showJump = position.pixels > position.viewportDimension;
     if (showJump != _showJump) setState(() => _showJump = showJump);
@@ -384,6 +440,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
+    _readingPlace = null;
+    _away = _scroll.position.pixels >= _bottomSlop;
     _onScrollMetrics();
     // The list is reversed, so the top of the history is the end of its
     // extent (UIA-029).
@@ -414,9 +472,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   void _onSent() {
     _readingPlace = null;
-    if (_scroll.hasClients && _scroll.position.pixels >= _bottomSlop) {
-      _scroll.jumpTo(0);
-    }
+    if (_scroll.hasClients && _away) _scroll.jumpTo(0);
   }
 
   void _clearOpenedMessage() {
@@ -498,16 +554,11 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                 .lastReadAtOpen ??
             0,
       );
-      _keepReadingPlace(
-        _openedTimeline ??
-            ref.read(timelineProvider(widget.conversationId)).value,
-        timeline,
-      );
+      _keepReadingPlace(timeline);
       setState(() {
         _openedTimeline = timeline;
         _targetSequence = target.sequence;
       });
-      if (_readingPlace != null) _scheduleRestore();
       if (target.parked && _findingTarget) {
         _findingTarget = false;
         _checkAfterFrame();
@@ -587,14 +638,13 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       (_, _) {
         _clearOpenedMessage();
         _readingPlace = null;
+        _away = _scroll.hasClients && _scroll.position.pixels >= _bottomSlop;
         _stopReporting();
         _checkAfterFrame();
       },
     );
-    ref.listen(timelineProvider(widget.conversationId), (before, after) {
-      if (_openedTimeline == null) {
-        _keepReadingPlace(before?.value, after.value);
-      }
+    ref.listen(timelineProvider(widget.conversationId), (_, after) {
+      if (_openedTimeline == null) _keepReadingPlace(after.value);
       _scheduleMeasure();
       if (_openedTimeline != null || _findingTarget) {
         _openMessage(refresh: true);
@@ -1001,6 +1051,9 @@ class _TimelineRow extends ConsumerWidget {
         child: switch (item.sequence) {
           final seq? => _ConfirmedSequenceObserver(
             sequence: seq,
+            bottomGap: RelayMessageBubble.spacingAfter(
+              _relayPosition(position),
+            ),
             onRegister: onRegisterConfirmed,
             onUnregister: onUnregisterConfirmed,
             child: highlightedSequence == seq
@@ -1053,12 +1106,14 @@ RelayBubblePosition _relayPosition(BubblePosition position) =>
 class _ConfirmedSequenceObserver extends StatefulWidget {
   const _ConfirmedSequenceObserver({
     required this.sequence,
+    required this.bottomGap,
     required this.onRegister,
     required this.onUnregister,
     required this.child,
   });
 
   final int sequence;
+  final double bottomGap;
   final void Function(int sequence, BuildContext context) onRegister;
   final void Function(int sequence, BuildContext context) onUnregister;
   final Widget child;
@@ -1086,9 +1141,15 @@ class _ConfirmedSequenceObserverState
   }
 
   @override
-  void dispose() {
+  void deactivate() {
     widget.onUnregister(widget.sequence, context);
-    super.dispose();
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    widget.onRegister(widget.sequence, context);
   }
 
   @override

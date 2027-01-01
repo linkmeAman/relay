@@ -9,6 +9,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Retrying automatic sign-in shows progress immediately and prevents repeated attempts.
 - The local data reset warning now lists saved messages, reminders and this account's Campfire progress.
 - Messages delayed by a connection limit are sent again after reconnecting.
+- New messages no longer move the place being read in a chat.
 
 ## [0.4.1] - 2027-01-01
 
