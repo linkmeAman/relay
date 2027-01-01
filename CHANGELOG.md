@@ -4,11 +4,25 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-01
+
+Update the app to play Campfire without an account. The app works with the v0.3.0 and v0.4.0 servers. If you run a server: only the sign-out fix below needs a server update. It changes the database and can't simply be undone, so read "Upgrade from v0.4.0 to v0.4.1" in `docs/release.md` first. The file `relay-v0.4.1-android.apk` fits every supported phone; the smaller files are each for one processor type.
+
 ### Added
-- Play Campfire without an account: "Play without an account" on the first page opens today's puzzle. It needs no server and no connection. The progress stays on this phone, and anyone who uses the phone can see it; "Clear guest progress" in the puzzle's menu removes it. After you sign in or sign up, Relay asks once whether to save this progress to your account on this phone. You can also do it later from the puzzle's menu.
+- Play Campfire without an account: "Play without an account" on the first page opens today's puzzle. It needs no server and no connection. The progress stays on this phone, and anyone who uses the phone can see it; "Clear guest progress" in the puzzle's menu removes it. If it has something your account doesn't have yet, Relay asks once after you sign in or sign up whether to add it to your account on this phone. You can also do it later from the puzzle's menu.
+- For people who run a server: scripts that fetch an encrypted copy of the server, every day if you set that up on a Mac, and restore it. The backup refuses to run while account deletion or Memes is switched on. Everything after the last copy is lost in a restore. The guide is `docs/runbooks/server-backup-restore.md`.
 
 ### Fixed
-- A short loss of connection while the app renews its sign-in no longer signs you out. This needs the server update.
+- When the connection drops for a moment while the app renews its sign-in, the app can try again and in many cases no longer signs you out. That works for five minutes after the server renewed the sign-in. This needs the server update.
+
+### Known limitations
+- New messages do not send an alert; keep the app open and connected to receive them. Reminders can alert you without a connection, but Android can delay them, by 15 minutes or more when the phone lies unused. They need notifications to be allowed.
+- After switching between Wi-Fi and mobile data, reconnecting can take a while. Reopening the app helps.
+- Messages are not end-to-end encrypted: the person running the server could read them.
+- The app doesn't tell you when a new version is out. Download it from the release page.
+- Android only.
+- For development testing only, on a server run by someone you know. Do not send sensitive information.
+- When the app can't repair damaged saved chats by itself, you have to reset them by hand with "Reset local data on this device"; unsent text, messages that were not sent yet, saved messages, reminders and this account's Campfire progress are then lost. Guest progress stays.
 
 ## [0.4.0] - 2027-01-01
 

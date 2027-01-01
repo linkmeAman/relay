@@ -10,7 +10,7 @@ Use SemVer `MAJOR.MINOR.PATCH` for the version name and a monotonically increasi
 - [ ] In the version-bump PR, update the required matching section in [CHANGELOG.md](../CHANGELOG.md) and change `## [X.Y.Z] - Unreleased` to `## [X.Y.Z] - YYYY-MM-DD` on release day. The section becomes the release notes (ADR-037).
 - [ ] Decide the default server: the current workflow passes no `RELAY_DEFAULT_SERVER_URL`, so it is empty and each tester enters an HTTPS URL. A baked-in URL requires a separately reviewed workflow change; a quick tunnel URL changes at restart.
 - [ ] Complete the applicable gate evidence and owner sign-off. Before hand-sharing to at most five named development testers on the owner's dev server, ADR-033 D1 requires the owner to record the chosen development-testing reasoning in `docs/gates/G2.md`. This does not grant G7 tester deployment clearance (REL-001).
-- [ ] Coming from `v0.1.1`, roll out in this order and record each step outside the repository. Read all of it before you tag; do it after the APK is published and verified, because the phones need that APK:
+- [ ] Historical v0.1.1 to v0.2.0 cutover, only when coming from `v0.1.1`: roll out in this order and record each step outside the repository. Read all of it before you tag; do it after the APK is published and verified, because the phones need that APK:
   1. Build and keep two servers: the readers-only build that the [receipt rollout](runbooks/receipt-writers-rollout.md) requires, from commit `1731633` (the last one before the receipt writers), and the `v0.2.0` server. Record the commit and SHA-256 of each. Verify the readers-only build on a disposable database as that runbook says.
   2. Follow the [authentication cutover](runbooks/auth-cutover-adr-050-051.md): close access and stop the server. With it stopped, the count in [reset past an event that cannot be sent](protocol/README.md#reset-past-an-event-that-cannot-be-sent-adr-056-be-014-pro-038) must be 0. Otherwise stop here and keep the server closed.
   3. Update every phone to the `v0.2.0` APK and every terminal client to a build of the tag `v0.2.0`, or delete it. No `v0.1.1` client may stay in use. Complete the client lists of the [4012 rollout](runbooks/connection-replacement-rollout.md) and of the receipt rollout.
@@ -103,15 +103,19 @@ An older server still starts on this database, so check which version you start.
 
 ## Upgrade from v0.3.0 to v0.4.0
 
-1. From `v0.3.0`, no server update, migration, new setting or restart is needed. The [server](../server/relay-server/) and [protocol](../crates/relay-protocol/) code are unchanged from the tag; both use [protocol version 1](../crates/relay-protocol/src/lib.rs). The `v0.3.0` server works with both apps, and the current server works with both apps. The `v0.3.0` terminal client also works. The new cards are [ordinary text messages](adr/ADR-075-cards-from-readable-text-messages.md); older clients show the text and a technical line, without the card actions.
+1. From `v0.3.0`, no server update, migration, new setting or restart is needed. The [server](https://github.com/linkmeAman/relay/tree/v0.4.0/server/relay-server) and [protocol](https://github.com/linkmeAman/relay/tree/v0.4.0/crates/relay-protocol) code of `v0.4.0` are unchanged from `v0.3.0`; both use protocol version 1. The `v0.3.0` and `v0.4.0` servers work with both apps. The `v0.3.0` terminal client also works. The new cards are [ordinary text messages](adr/ADR-075-cards-from-readable-text-messages.md); older clients show the text and a technical line, without the card actions.
 2. Publish and verify the new APK, then update the phones using the same signing key and a higher build number. Each phone upgrades its database from schema 9 to 11 on opening. Check a phone with existing chats using [Update from the version before](qa/phone-test.md#update-from-the-version-before) before sharing.
 3. Do not go back to the `v0.3.0` app after it has opened the upgraded database. That app rejects a database newer than schema 9 and leaves it in place; it cannot open the saved chats. Android also generally refuses an older APK over a newer one. Do not uninstall to downgrade: that can remove local data.
 
-## Upgrade to the next version
+## Upgrade from v0.4.0 to v0.4.1
 
-This fix needs a server update and migration 0019. Stop the old server completely and make a backup before running the new server's migration. Start the new server only after the migration succeeds; never run the old and new versions side by side or let the new server accept logins while the old server is still running.
+The 0.4.1 app works with the v0.3.0 and v0.4.0 servers. Guest Campfire needs no server. The fix for a lost refresh reply needs the new server and also helps existing apps; ADR-081 has its limits.
 
-Migrations only go forward, so if something is wrong, repair it with the server stopped. Going back is only possible with the complete restore in the [backup runbook](runbooks/server-backup-restore.md), which ends every session and password and loses everything since the copy. Never just put the old database back: that would revive removed devices and old passwords. Do not run the old program on the migrated database.
+To install the server fix, stop the old server, make a copy, run `cargo run --locked -p relay-server -- migrate` with the new server's settings, verify migration 0019 completed, then start the new server. Do not run old and new servers together. See [server copies and recovery](runbooks/server-backup-restore.md) and [ADR-081](adr/ADR-081-retryable-session-refresh.md).
+
+If the upgrade fails, keep the server stopped and repair forward. To return to the old server, use only the complete safeguarded restore in the recovery runbook. It loses changes since the copy, ends sessions and invalidates passwords; reconcile deletion and Memes history before reopening. Never just put the old database back: that would revive removed devices and old passwords. Do not run the old program on the migrated database.
+
+Publish and verify the APK, then install it over v0.4.0 with the same signing key and a higher build number. Test an existing account, chats, pending sends, drafts and Campfire progress before sharing. Both versions use account database schema 11; Android generally will not install an older APK over the new one. Do not uninstall to downgrade: local data can be lost.
 
 ## Account deletion job
 
