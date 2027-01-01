@@ -211,6 +211,7 @@ impl Script {
 struct Harness {
     _dir: tempfile::TempDir,
     path: PathBuf,
+    fake: support::Fake,
     api: SnapshotApi,
     account: Arc<AccountService<support::Fake>>,
     outbound: Arc<tokio::sync::Notify>,
@@ -249,7 +250,8 @@ impl Harness {
         }
         let pending = store.list_in_creation_order().unwrap();
         drop(store);
-        let account = Arc::new(AccountService::new(support::Fake::default()));
+        let fake = support::Fake::default();
+        let account = Arc::new(AccountService::new(fake.clone()));
         account.restore(support::stored("saved")).await.unwrap();
         let api = SnapshotApi(Arc::new(Mutex::new(script)));
         let (hello, hellos) = mpsc::unbounded_channel();
@@ -278,6 +280,7 @@ impl Harness {
         let mut harness = Self {
             _dir: dir,
             path,
+            fake,
             api,
             account,
             outbound,
@@ -1150,6 +1153,100 @@ async fn reset_keeps_contact_state_pending_sends_and_draft() {
             h.handle.changes.recv().await.unwrap(),
             ChatChange::MessagesChanged(a.id)
         );
+    }
+    h.script_consumed().await;
+}
+
+/// ADR-082: a server restored from a copy refuses the phone's session and has lost messages the
+/// phone already had. After the new sign-in the phone loads its chats again and only then sends
+/// what was waiting, from before the forced sign-out.
+#[tokio::test]
+async fn a_phone_signed_out_by_a_restored_server_reloads_and_sends_its_queue() {
+    // The restore moves every event counter to the current time in microseconds.
+    let head = EventSeq(1_798_761_600_000_000);
+    let mut a = conversation(10);
+    a.last_sequence = SequenceNumber(0);
+    let mut script = Script::default();
+    script.list(None, vec![a.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    let mut h = Harness::start(script).await;
+
+    h.fake
+        .refresh_error(CoreError::Api(HttpErrorCode::InvalidToken));
+    h.incoming[0]
+        .send(Err(WsError::Unauthorized))
+        .await
+        .unwrap();
+    h.state(SyncState::SignedOut).await;
+    assert_eq!(h.account.whoami().await, Err(CoreError::NotSignedIn));
+    h.unchanged();
+
+    // The new sign-in is another session on another device id. The app ends and begins the
+    // sessions of the store itself.
+    let old = support::stored("").session_id;
+    let mut session = support::stored("new");
+    session.session_id = "00000000-0000-0000-0000-000000000005".parse().unwrap();
+    session.device_id = support::other_device();
+    let mut store = h.store();
+    assert!(store.end_session(old, || true).unwrap());
+    store.begin_session(session.session_id).unwrap();
+    drop(store);
+    let identity = relay_core::SessionIdentity {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+    };
+    h.account.restore(session).await.unwrap();
+    let (tx, rx) = mpsc::channel(16);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        SnapshotTransport {
+            connections: Mutex::new([rx].into()),
+            hello,
+            sent,
+        },
+        h.api.clone(),
+        h.account.clone(),
+        StoreHandle::open(h.path.clone(), [3; 32]).await.unwrap(),
+        identity,
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    let hello = support::within("hello after sign-in", hellos.recv()).await;
+    assert_eq!(hello, Some(EventSeq(100)));
+    tx.send(Ok(ServerFrame::SyncResetRequired {
+        request_id: None,
+        payload: SyncResetRequired { head: Some(head) },
+    }))
+    .await
+    .unwrap();
+    let hello = support::within("hello after the reload", hellos.recv()).await;
+    assert_eq!(hello, Some(head));
+    let store = h.store();
+    assert_eq!(store.cursor().unwrap(), head);
+    assert_eq!(store.conversations().unwrap().len(), 1);
+    assert_eq!(store.page(a.id, None, 50).unwrap(), vec![]);
+    assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+    drop(store);
+    assert!(sends.try_recv().is_err(), "sent before it was caught up");
+
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head },
+    }))
+    .await
+    .unwrap();
+    support::within("live", async {
+        while *handle.state.borrow_and_update() != SyncState::Live {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await;
+    for pending in &h.pending {
+        let sent = support::within("waiting send", sends.recv()).await.unwrap();
+        assert_eq!(sent.client_message_id, pending.client_message_id);
+        assert_eq!(sent.body.as_bytes(), pending.body);
     }
     h.script_consumed().await;
 }
