@@ -68,6 +68,7 @@ CREATE TABLE taste_pictures (
 );
 ALTER TABLE conversations ADD COLUMN can_report INTEGER NOT NULL DEFAULT 0 CHECK(can_report IN (0, 1));
 UPDATE conversations SET blocked_by_me = 0, ended_by_me = 1, can_block = 1, can_report = 1 WHERE id = '00000000-0000-0000-0000-00000000000c';
+UPDATE conversations SET blocked_by_me = 1, ended_by_me = 0, can_block = 0, can_report = 1 WHERE id = '00000000-0000-0000-0000-00000000000d';
 INSERT INTO deleted_authors VALUES ('00000000-0000-0000-0000-00000000000d', '00000000-0000-0000-0000-0000000000d0');
 INSERT INTO taste_membership VALUES (1, '00000000-0000-0000-0000-00000000000d', 'membership');
 INSERT INTO taste_cards VALUES ('membership', 'card', 1, 'payload');

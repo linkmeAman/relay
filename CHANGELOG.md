@@ -15,6 +15,9 @@ An older version of the app can't open the chats on the phone afterwards. The se
 - Save a message: hold it and tap "Save". You find it again under You > Saved messages, with search and a filter by person, or in the info of its chat, and a tap opens the chat at that message. Saved messages are only on this phone and the other person doesn't see what you save. You can keep up to 500; signing out removes them.
 - Older apps and the terminal client show reminders, Campfire and fireside question cards as normal messages with one technical line at the end; the answer is readable there.
 
+### Fixed
+- Tapping a button twice quickly no longer opens the same page twice. Message bars with a button now disappear after eight seconds, or wait when a screen reader is in use.
+
 ## [0.3.0] - 2026-12-28
 
 Update the server first, then the app and the terminal client. An older version of the app can't open the chats on the phone afterwards. The file `relay-v0.3.0-android.apk` fits every supported phone; the smaller files are each for one processor type.
