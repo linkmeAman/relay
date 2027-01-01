@@ -17,6 +17,7 @@ class SessionState {
     this.credentialsUnsaved = false,
     this.credentialsNotCleared = false,
     this.accountDeleted = false,
+    this.interactive = false,
   });
 
   final SessionStatus status;
@@ -26,6 +27,9 @@ class SessionState {
   final bool busy;
   final RelayFailure? failure;
   final bool accountDeleted;
+
+  /// This session was established by an interactive sign-in or sign-up.
+  final bool interactive;
 
   /// False when the engine has no usable server, so Welcome must ask for one
   /// before sign-up or sign-in (`ADR-033` §2).
@@ -54,6 +58,7 @@ class SessionState {
     bool? credentialsUnsaved,
     bool? credentialsNotCleared,
     bool? accountDeleted,
+    bool? interactive,
   }) {
     return SessionState(
       status: status ?? this.status,
@@ -65,6 +70,7 @@ class SessionState {
       credentialsNotCleared:
           credentialsNotCleared ?? this.credentialsNotCleared,
       accountDeleted: accountDeleted ?? this.accountDeleted,
+      interactive: interactive ?? this.interactive,
     );
   }
 }

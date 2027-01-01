@@ -33,7 +33,10 @@ class SignInScreen extends ConsumerStatefulWidget {
     this.handle,
     this.verified = false,
     this.releaseMode = kReleaseMode,
+    this.guestEntry,
   });
+
+  final Widget? guestEntry;
 
   final String? handle;
   final bool verified;
@@ -295,6 +298,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen>
                   : () => pushOnce(context, AppRoutes.verifyEmailName),
             ),
             ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
+            ?widget.guestEntry,
           ],
         ),
       ),

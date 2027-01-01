@@ -517,6 +517,7 @@ class SessionController extends Notifier<SessionState> {
         state = SessionState(
           status: SessionStatus.signedIn,
           identity: identity,
+          interactive: true,
           serverConfigured: true,
           credentialsUnsaved: engine?.credentialsUnsaved ?? false,
           credentialsNotCleared: engine?.credentialsNotCleared ?? false,

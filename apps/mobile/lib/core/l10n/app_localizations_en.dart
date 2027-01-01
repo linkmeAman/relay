@@ -2537,4 +2537,86 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get savedMessageNotOnPhone =>
       'This message isn\'t on this phone right now.';
+
+  @override
+  String get guestPlay => 'Play without an account';
+
+  @override
+  String get guestEntryBody => 'Today\'s puzzle and practice. Works offline.';
+
+  @override
+  String get guestInfo =>
+      'Playing as a guest. Anyone who uses this phone can see it.';
+
+  @override
+  String get guestSignInToShare => 'Sign in to share';
+
+  @override
+  String get guestMenu => 'More options';
+
+  @override
+  String get guestClear => 'Clear guest progress';
+
+  @override
+  String get guestClearTitle => 'Clear guest progress?';
+
+  @override
+  String get guestClearBody =>
+      'All puzzles played without an account on this phone are removed. Progress saved to an account stays.';
+
+  @override
+  String get guestClearFailed => 'Guest progress couldn\'t be cleared.';
+
+  @override
+  String get guestRecovery => 'Earlier guest progress could not be read.';
+
+  @override
+  String guestSaveTitle(String handle) {
+    return 'Save guest progress to @$handle?';
+  }
+
+  @override
+  String get guestSaveBody =>
+      'You or someone else played on this phone without an account. Add it to this account, so it counts here. It stays on this phone and doesn\'t come back on a new one.';
+
+  @override
+  String guestSolvedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count puzzles solved',
+      one: '1 puzzle solved',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String guestStartedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count puzzles started',
+      one: '1 puzzle started',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get guestSharedPhone =>
+      'Shared phone? Only save what you played yourself.';
+
+  @override
+  String get guestSave => 'Save progress';
+
+  @override
+  String get guestNotNow => 'Not now';
+
+  @override
+  String get guestSaveLater => 'You can do this later in Campfire.';
+
+  @override
+  String get guestSaveMenu => 'Save guest progress';
+
+  @override
+  String get guestSaved => 'Guest progress saved.';
 }

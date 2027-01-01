@@ -3786,7 +3786,7 @@ abstract class AppLocalizations {
   /// **'Example: a board with four camps and one fire in each row, column and camp.'**
   String get campfireHelpExample;
 
-  /// Closes the rules.
+  /// Closes the rules, and confirms guestRecovery.
   ///
   /// In en, this message translates to:
   /// **'Got it'**
@@ -4241,6 +4241,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This message isn\'t on this phone right now.'**
   String get savedMessageNotOnPhone;
+
+  /// Opens today's puzzle without signing in: title of the card on Welcome, button on Sign in and on the page for a session that can't be restored.
+  ///
+  /// In en, this message translates to:
+  /// **'Play without an account'**
+  String get guestPlay;
+
+  /// Second line of the card on Welcome, under guestPlay.
+  ///
+  /// In en, this message translates to:
+  /// **'Today\'s puzzle and practice. Works offline.'**
+  String get guestEntryBody;
+
+  /// Row on the puzzle page while nobody is signed in. 'It' is the progress. The action beside it is actionSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Playing as a guest. Anyone who uses this phone can see it.'**
+  String get guestInfo;
+
+  /// Button on a solved puzzle where an account would share it in a chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to share'**
+  String get guestSignInToShare;
+
+  /// Name of the menu button on the puzzle page when it holds guest actions.
+  ///
+  /// In en, this message translates to:
+  /// **'More options'**
+  String get guestMenu;
+
+  /// Menu entry, button on the error page and confirm button: removes all puzzles played without an account on this phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear guest progress'**
+  String get guestClear;
+
+  /// Title of the question before guest progress is removed.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear guest progress?'**
+  String get guestClearTitle;
+
+  /// Text of the question before guest progress is removed.
+  ///
+  /// In en, this message translates to:
+  /// **'All puzzles played without an account on this phone are removed. Progress saved to an account stays.'**
+  String get guestClearBody;
+
+  /// Banner when removing guest progress failed, with a retry.
+  ///
+  /// In en, this message translates to:
+  /// **'Guest progress couldn\'t be cleared.'**
+  String get guestClearFailed;
+
+  /// Banner after the damaged guest store was replaced by an empty one. It stays until the player confirms it with campfireHelpDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier guest progress could not be read.'**
+  String get guestRecovery;
+
+  /// Title of the sheet that offers to copy guest progress into the account that just signed in.
+  ///
+  /// In en, this message translates to:
+  /// **'Save guest progress to @{handle}?'**
+  String guestSaveTitle(String handle);
+
+  /// Explains what saving does and that neither copy comes back on a new phone.
+  ///
+  /// In en, this message translates to:
+  /// **'You or someone else played on this phone without an account. Add it to this account, so it counts here. It stays on this phone and doesn\'t come back on a new one.'**
+  String get guestSaveBody;
+
+  /// Row in the save sheet: how many puzzles the guest solved.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 puzzle solved} other{{count} puzzles solved}}'**
+  String guestSolvedCount(int count);
+
+  /// Row in the save sheet: how many puzzles the guest started and did not solve.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 puzzle started} other{{count} puzzles started}}'**
+  String guestStartedCount(int count);
+
+  /// Warning in the save sheet: the progress can be another person's.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared phone? Only save what you played yourself.'**
+  String get guestSharedPhone;
+
+  /// Main button of the save sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Save progress'**
+  String get guestSave;
+
+  /// Closes the save sheet without saving.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get guestNotNow;
+
+  /// Under the buttons of the save sheet: where to find it again.
+  ///
+  /// In en, this message translates to:
+  /// **'You can do this later in Campfire.'**
+  String get guestSaveLater;
+
+  /// Menu entry on the puzzle page of an account that opens the save sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Save guest progress'**
+  String get guestSaveMenu;
+
+  /// Short message after the progress was copied into the account.
+  ///
+  /// In en, this message translates to:
+  /// **'Guest progress saved.'**
+  String get guestSaved;
 }
 
 class _AppLocalizationsDelegate

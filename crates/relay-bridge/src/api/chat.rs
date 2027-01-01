@@ -449,13 +449,24 @@ pub(crate) async fn with_chat<T, F>(
 where
     F: std::future::Future<Output = Result<T, BridgeError>>,
 {
+    with_chat_session(|chat, stamp| action(chat, stamp.identity.user_id)).await
+}
+
+// The session stamp is captured under the same guard as the selected chat.
+#[frb(ignore)]
+pub(crate) async fn with_chat_session<T, F>(
+    action: impl FnOnce(Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, SessionStamp) -> F,
+) -> Result<T, BridgeError>
+where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
     let _session = super::ACCOUNT_SWITCH.read().await;
     let SignedInChat {
         chat,
         account,
         stamp,
     } = signed_in_chat().await?;
-    let result = action(chat, stamp.identity.user_id).await;
+    let result = action(chat, stamp).await;
     if account.active_stamp().await.ok() != Some(stamp) {
         return Err(CoreError::NotSignedIn.into());
     }

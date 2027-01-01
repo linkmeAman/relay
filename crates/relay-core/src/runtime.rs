@@ -189,6 +189,15 @@ impl EngineRuntime {
         ENGINE.get_or_init(Self::create).clone()
     }
 
+    /// Whether the active engine is configured for this server.
+    pub fn matches_server(&self, server: &str) -> Result<bool, CoreError> {
+        let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        Ok(life
+            .config
+            .as_ref()
+            .is_some_and(|config| config.server_url == server))
+    }
+
     /// Start, or reattach when a new Dart side finds the engine active (hot
     /// restart, or the app reopened after Android Back). Reattaching keeps the
     /// state: a paused engine stays `Paused` until [`Self::resume`]. A changed

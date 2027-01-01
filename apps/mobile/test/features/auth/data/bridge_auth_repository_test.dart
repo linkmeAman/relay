@@ -14,10 +14,27 @@ import 'package:relay/features/auth/data/bridge_auth_repository.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
+import 'package:relay/services/secure_storage/secure_key_value_store.dart';
+import 'package:relay/services/secure_storage/guest_database_key_store.dart';
 
 import '../../../services/engine/engine_service_test.dart';
 import '../../../support/fake_rust_lib_api.dart';
 import '../../../support/fakes.dart';
+
+class _KeyValues implements SecureKeyValueStore {
+  final values = <String, String>{};
+  @override
+  Future<String?> read(String key) async => values[key];
+  @override
+  Future<void> write(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    values.remove(key);
+  }
+}
 
 class _KeyStore implements DatabaseKeyStore {
   Object? readError;
@@ -305,6 +322,28 @@ void main() {
       expect(calls, ['configure']);
     });
   });
+
+  test(
+    'account deletion and sign-out leave the guest key in secure storage',
+    () async {
+      final storage = _KeyValues();
+      final guestKeys = GuestDatabaseKeyStore(storage, '/private/data');
+      final key = await guestKeys.readOrCreate();
+      final auth = BridgeAuthRepository(
+        engineService: engineService,
+        keyStore: SecureDatabaseKeyStore(storage),
+        dataDirectory: () async => '/private/data',
+      );
+      api.onDeleteAccount = ({required password}) async =>
+          bridge_account.AccountDeletionResult.deleted;
+      api.onLogout = ({required sessionId}) async {};
+      expect(await auth.deleteAccount('password'), isTrue);
+      await auth.signOutRunningEngine(sessionId: 's-1');
+      await SecureSessionStore(storage).clearSession();
+      expect(await guestKeys.readOrCreate(), key);
+      expect(storage.values.containsKey('relay.guest_db_key.v1'), isTrue);
+    },
+  );
 
   // The engine's task starts with this call, so a stop of the engine ends it. A
   // wait before the call could let it reach the next account instead.

@@ -12,7 +12,8 @@ enum RelayBannerKind { info, success, warning, error }
 /// Inline status banner (`design/11` §3). An icon always accompanies the
 /// container color, so status is never color alone (UID-013). It is a live
 /// region. The optional action sits on the right, or under the text when the
-/// text scale is large; with [actionEnabled] false it keeps its place but
+/// text scale is large or both don't fit on one line; [actionBeside] breaks
+/// the text instead and is slimmer, for a page that needs its height. With [actionEnabled] false it keeps its place but
 /// can't be used, for example while the action runs.
 class RelayBanner extends StatelessWidget {
   const RelayBanner({
@@ -22,6 +23,7 @@ class RelayBanner extends StatelessWidget {
     this.actionLabel,
     this.onAction,
     this.actionEnabled = true,
+    this.actionBeside = false,
   });
 
   final String message;
@@ -29,6 +31,7 @@ class RelayBanner extends StatelessWidget {
   final String? actionLabel;
   final VoidCallback? onAction;
   final bool actionEnabled;
+  final bool actionBeside;
 
   @override
   Widget build(BuildContext context) {
@@ -79,9 +82,9 @@ class RelayBanner extends StatelessWidget {
       liveRegion: true,
       container: true,
       child: Container(
-        padding: const EdgeInsets.symmetric(
+        padding: EdgeInsets.symmetric(
           horizontal: RelaySpacing.lg,
-          vertical: RelaySpacing.md,
+          vertical: actionBeside ? RelaySpacing.xs : RelaySpacing.md,
         ),
         decoration: BoxDecoration(
           color: background,
@@ -103,6 +106,7 @@ class RelayBanner extends StatelessWidget {
             final stacked =
                 MediaQuery.textScalerOf(context).scale(1) > 1.5 ||
                 (action != null &&
+                    !actionBeside &&
                     textWidth(message, theme.textTheme.bodyMedium) +
                             textWidth(label!, RelayTypography.labelLarge) +
                             RelaySize.icon +

@@ -8,6 +8,7 @@ import 'api/account.dart';
 import 'api/chat.dart';
 import 'api/draft.dart';
 import 'api/engine.dart';
+import 'api/guest.dart';
 import 'api/taste.dart';
 import 'api/together.dart';
 import 'api/update.dart';
@@ -125,6 +126,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected FiresideQuestion dco_decode_fireside_question(dynamic raw);
 
 @protected FiresideResult dco_decode_fireside_result(dynamic raw);
+
+@protected GuestProgress dco_decode_guest_progress(dynamic raw);
 
 @protected int dco_decode_i_32(dynamic raw);
 
@@ -352,6 +355,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected FiresideResult sse_decode_fireside_result(SseDeserializer deserializer);
 
+@protected GuestProgress sse_decode_guest_progress(SseDeserializer deserializer);
+
 @protected int sse_decode_i_32(SseDeserializer deserializer);
 
 @protected PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
@@ -577,6 +582,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_fireside_question(FiresideQuestion self, SseSerializer serializer);
 
 @protected void sse_encode_fireside_result(FiresideResult self, SseSerializer serializer);
+
+@protected void sse_encode_guest_progress(GuestProgress self, SseSerializer serializer);
 
 @protected void sse_encode_i_32(int self, SseSerializer serializer);
 

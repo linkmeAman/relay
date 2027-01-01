@@ -25,10 +25,15 @@ const double _wordmarkHeight = 28;
 /// ways in and the server chip. A remote sign-out shows a banner (UID-021).
 /// With no usable server saved, both ways in open the Server sheet first.
 class WelcomeScreen extends ConsumerWidget {
-  const WelcomeScreen({super.key, this.releaseMode = kReleaseMode});
+  const WelcomeScreen({
+    super.key,
+    this.releaseMode = kReleaseMode,
+    this.guestEntry,
+  });
 
   /// Whether `http` servers are refused; tests inject it.
   final bool releaseMode;
+  final Widget? guestEntry;
 
   static bool _signedOutRemotely(RelayFailure? failure) =>
       switch (failure?.code) {
@@ -126,6 +131,7 @@ class WelcomeScreen extends ConsumerWidget {
                     ],
                   ),
                   const _Introduction(),
+                  ?guestEntry,
                   const SizedBox(height: RelaySpacing.lg),
                 ],
               ),

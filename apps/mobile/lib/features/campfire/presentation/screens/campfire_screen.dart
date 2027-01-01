@@ -7,10 +7,14 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
+import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/campfire_play_controller.dart';
 import '../../application/campfire_play_state.dart';
 import '../../application/campfire_providers.dart';
@@ -29,6 +33,10 @@ class CampfireScreen extends ConsumerStatefulWidget {
     required this.puzzleId,
     this.onShare,
     this.topBanner,
+    this.guest = false,
+    this.onSignIn,
+    this.onGuestBack,
+    this.onSaveGuest,
   });
 
   final String puzzleId;
@@ -36,12 +44,22 @@ class CampfireScreen extends ConsumerStatefulWidget {
   /// Shares the solved puzzle in a chat; without it the page offers none.
   final ValueChanged<String>? onShare;
   final Widget? topBanner;
+  final bool guest;
+  final VoidCallback? onSignIn;
+
+  /// Leaves the first page of the app, which has no way back of its own.
+  final VoidCallback? onGuestBack;
+  final VoidCallback? onSaveGuest;
 
   @override
   ConsumerState<CampfireScreen> createState() => _CampfireScreenState();
 }
 
 class _CampfireScreenState extends ConsumerState<CampfireScreen> {
+  /// With less height a fixed guest row would make the squares of the board
+  /// smaller than ADR-079 allows, or hide some.
+  static const double _roomForGuestRow = 700;
+
   late final AppLifecycleListener _lifecycle;
 
   /// The puzzle stays today's while the page is open, also after midnight.
@@ -53,12 +71,75 @@ class _CampfireScreenState extends ConsumerState<CampfireScreen> {
 
   /// "How to play" is due but has not been shown yet.
   bool _helpWaits = false;
+  bool _clearFailed = false;
+  bool _clearing = false;
 
   @override
   void initState() {
     super.initState();
     _openedOn = ref.read(campfireClockProvider)();
     _lifecycle = AppLifecycleListener(onStateChange: (_) => _follow());
+    if (widget.guest) _askForRecoveryNotice();
+  }
+
+  @override
+  void didUpdateWidget(CampfireScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.guest && !oldWidget.guest) _askForRecoveryNotice();
+    if (!widget.guest && oldWidget.guest) _clearFailed = false;
+  }
+
+  void _askForRecoveryNotice() =>
+      unawaited(ref.read(guestRecoveryProvider.notifier).ask());
+
+  Future<void> _clearGuest({bool confirm = true}) async {
+    final l10n = AppLocalizations.of(context);
+    if (confirm &&
+        !await RelayDialog.confirm(
+          context,
+          title: l10n.guestClearTitle,
+          body: l10n.guestClearBody,
+          confirmLabel: l10n.guestClear,
+          cancelLabel: l10n.actionCancel,
+          destructive: true,
+        )) {
+      return;
+    }
+    if (!mounted || !widget.guest || _clearing) return;
+    setState(() {
+      _clearing = true;
+      _clearFailed = false;
+    });
+    // The page can close meanwhile, and its ref with it.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final actions = ref.read(guestCampfireActionsProvider);
+    var failed = false;
+    try {
+      await ref
+          .read(campfirePlayProvider(widget.puzzleId).notifier)
+          .prepareForClear();
+      await actions.clear();
+      // For an account that signed in meanwhile nothing changed.
+      if (actions.areOpen) refreshCampfire(container.invalidate);
+    } on Object {
+      failed = true;
+    }
+    if (!mounted) return;
+    final today = ref.read(campfireDailyIdProvider)();
+    final current = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!failed && widget.guest && current && widget.puzzleId != today) {
+      // [_clearing] stays: this page is leaving and its timer must not start.
+      context.pushReplacementNamed(
+        CampfireRoutes.name,
+        pathParameters: {CampfireRoutes.puzzleParam: today},
+      );
+      return;
+    }
+    setState(() {
+      _clearing = false;
+      _clearFailed = failed && widget.guest;
+    });
+    _follow();
   }
 
   @override
@@ -80,7 +161,7 @@ class _CampfireScreenState extends ConsumerState<CampfireScreen> {
         _controller ?? ref.read(campfirePlayProvider(widget.puzzleId).notifier);
     _controller = controller;
     controller.setInSight(
-      _onTop && (app == null || app == AppLifecycleState.resumed),
+      _onTop && !_clearing && (app == null || app == AppLifecycleState.resumed),
     );
   }
 
@@ -95,6 +176,9 @@ class _CampfireScreenState extends ConsumerState<CampfireScreen> {
     if (now is! CampfirePlay) return;
     if (before is! CampfirePlay) {
       unawaited(_helpOnFirstVisit(now));
+      // The request fails with a store that can't be opened, and a retry can
+      // open a recovered one.
+      if (widget.guest) _askForRecoveryNotice();
     } else if (now.game.isSolved && !before.game.isSolved) {
       unawaited(RelayHaptics.success());
     }
@@ -158,18 +242,106 @@ class _CampfireScreenState extends ConsumerState<CampfireScreen> {
       tooltip: l10n.campfireHelp,
       onPressed: _showHelp,
     );
-    if (loading || failure != null) {
+    final leading = widget.onGuestBack == null
+        ? null
+        : IconButton(
+            tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: widget.onGuestBack,
+          );
+    final banners = widget.guest
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RelayBanner(
+                message: l10n.guestInfo,
+                kind: RelayBannerKind.info,
+                actionLabel: l10n.actionSignIn,
+                actionBeside: true,
+                onAction: widget.onSignIn,
+              ),
+              if (ref.watch(guestRecoveryProvider))
+                RelayBanner(
+                  message: l10n.guestRecovery,
+                  kind: RelayBannerKind.info,
+                  actionLabel: l10n.campfireHelpDone,
+                  onAction: ref.read(guestRecoveryProvider.notifier).confirm,
+                ),
+              if (_clearFailed)
+                RelayBanner(
+                  message: l10n.guestClearFailed,
+                  kind: RelayBannerKind.error,
+                  actionLabel: l10n.actionRetry,
+                  onAction: () => _clearGuest(confirm: false),
+                ),
+            ],
+          )
+        : widget.topBanner;
+    // Large text and low pages leave the puzzle no room under a fixed row.
+    final height =
+        MediaQuery.sizeOf(context).height -
+        MediaQuery.viewPaddingOf(context).vertical;
+    final scrolls =
+        widget.guest &&
+        (height < _roomForGuestRow ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.2);
+    final topBanner = scrolls ? null : banners;
+    Widget underBanners(Widget child) => scrolls
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ?banners,
+              const SizedBox(height: RelaySpacing.lg),
+              child,
+            ],
+          )
+        : child;
+    final menu = widget.guest || widget.onSaveGuest != null
+        ? PopupMenuButton<String>(
+            tooltip: l10n.guestMenu,
+            onSelected: (value) {
+              if (value == 'help') {
+                _showHelp();
+              } else if (value == 'save') {
+                widget.onSaveGuest?.call();
+              } else {
+                unawaited(_clearGuest());
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 'help', child: Text(l10n.campfireHelp)),
+              if (widget.guest)
+                PopupMenuItem(value: 'clear', child: Text(l10n.guestClear)),
+              if (widget.onSaveGuest != null)
+                PopupMenuItem(value: 'save', child: Text(l10n.guestSaveMenu)),
+            ],
+          )
+        : help;
+    if (loading || failure != null || _clearing) {
       return RelayScaffold(
         title: l10n.campfireTitle,
-        topBanner: widget.topBanner,
-        child: failure == null
+        leading: leading,
+        topBanner: topBanner,
+        child: failure == null || _clearing
             ? RelayLoadingView(label: l10n.campfireLoading)
-            : RelayErrorView(
-                title: l10n.campfireLoadFailed,
-                message: relayFailureText(l10n, failure),
-                onRetry: relayFailureRetryable(failure)
-                    ? () => ref.read(provider.notifier).reload()
-                    : null,
+            : underBanners(
+                Column(
+                  children: [
+                    RelayErrorView(
+                      title: l10n.campfireLoadFailed,
+                      message: relayFailureText(l10n, failure),
+                      onRetry: widget.guest || relayFailureRetryable(failure)
+                          ? () => ref.read(provider.notifier).reload()
+                          : null,
+                    ),
+                    if (widget.guest)
+                      RelayButton(
+                        label: l10n.guestClear,
+                        variant: RelayButtonVariant.text,
+                        onPressed: _clearGuest,
+                      ),
+                  ],
+                ),
               ),
       );
     }
@@ -178,23 +350,34 @@ class _CampfireScreenState extends ConsumerState<CampfireScreen> {
       return RelayScaffold(
         key: const ValueKey('solved'),
         title: l10n.campfireTitle,
-        actions: [help],
-        topBanner: widget.topBanner,
+        leading: leading,
+        actions: [menu],
+        topBanner: topBanner,
         bottomBar: CampfireSolvedActions(
-          onShare: onShare == null ? null : () => onShare(widget.puzzleId),
+          guest: widget.guest,
+          onShare: widget.guest
+              ? widget.onSignIn
+              : onShare == null
+              ? null
+              : () => onShare(widget.puzzleId),
           onAnother: _playAnother,
         ),
-        child: CampfireSolvedView(game: solved, today: _openedOn),
+        child: underBanners(CampfireSolvedView(game: solved, today: _openedOn)),
       );
     }
     return RelayScaffold(
       key: const ValueKey('board'),
       title: l10n.campfireTitle,
-      actions: [help],
-      topBanner: widget.topBanner,
+      leading: leading,
+      actions: [menu],
+      topBanner: topBanner,
       scroll: false,
       bottomBar: CampfireActions(widget.puzzleId),
-      child: CampfirePlayView(puzzleId: widget.puzzleId, today: _openedOn),
+      child: CampfirePlayView(
+        puzzleId: widget.puzzleId,
+        today: _openedOn,
+        header: scrolls ? banners : null,
+      ),
     );
   }
 }

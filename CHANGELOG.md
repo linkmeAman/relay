@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+- Play Campfire without an account: "Play without an account" on the first page opens today's puzzle. It needs no server and no connection. The progress stays on this phone, and anyone who uses the phone can see it; "Clear guest progress" in the puzzle's menu removes it. After you sign in or sign up, Relay asks once whether to save this progress to your account on this phone. You can also do it later from the puzzle's menu.
+
 ### Fixed
 - A short loss of connection while the app renews its sign-in no longer signs you out. This needs the server update.
 

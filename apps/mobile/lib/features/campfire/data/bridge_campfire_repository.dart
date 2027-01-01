@@ -21,29 +21,30 @@ class BridgeCampfireRepository implements CampfireRepository {
 
   @override
   Future<CampfireGame> open(String puzzleId) async =>
-      _game(await _engine.runForAccount(() => _api.open(puzzleId)));
+      mapCampfireGame(await _engine.runForAccount(() => _api.open(puzzleId)));
 
   @override
   Future<CampfireGame> save(
     String puzzleId,
     List<FireCell> cells,
     Duration active,
-  ) async => _game(
+  ) async => mapCampfireGame(
     await _engine.runForAccount(
       () => _api.save(
         puzzleId: puzzleId,
-        cells: cells.map(_letter).join(),
+        cells: cells.map(campfireCellLetter).join(),
         activeMs: active.inMilliseconds,
       ),
     ),
   );
 
   @override
-  Future<CampfireGame> hint(String puzzleId, Duration active) async => _game(
-    await _engine.runForAccount(
-      () => _api.hint(puzzleId: puzzleId, activeMs: active.inMilliseconds),
-    ),
-  );
+  Future<CampfireGame> hint(String puzzleId, Duration active) async =>
+      mapCampfireGame(
+        await _engine.runForAccount(
+          () => _api.hint(puzzleId: puzzleId, activeMs: active.inMilliseconds),
+        ),
+      );
 
   @override
   Future<List<DateTime>> solvedDays(DateTime from, DateTime to) async {
@@ -61,45 +62,48 @@ class BridgeCampfireRepository implements CampfireRepository {
       _engine.runForAccount(() => _api.shareText(puzzleId));
 
   @override
-  String dailyId(DateTime day) {
+  String dailyId(DateTime day) => campfireDailyId(day);
+
+  static String campfireDailyId(DateTime day) {
     String digits(int number, int width) => '$number'.padLeft(width, '0');
     final local = day.toLocal();
     return 'd-${digits(local.year, 4)}-${digits(local.month, 2)}-'
         '${digits(local.day, 2)}';
   }
 
-  static String _letter(FireCell cell) => switch (cell) {
+  static String campfireCellLetter(FireCell cell) => switch (cell) {
     FireCell.empty => '.',
     FireCell.mark => 'x',
     FireCell.fire => 'f',
   };
 
-  static CampfireGame _game(bridge.CampfireBoard board) => CampfireGame(
-    puzzleId: board.puzzleId,
-    size: board.size,
-    areas: board.areas,
-    cells: [
-      for (final letter in board.cells.split(''))
-        switch (letter) {
-          'x' => FireCell.mark,
-          'f' => FireCell.fire,
-          _ => FireCell.empty,
+  static CampfireGame mapCampfireGame(bridge.CampfireBoard board) =>
+      CampfireGame(
+        puzzleId: board.puzzleId,
+        size: board.size,
+        areas: board.areas,
+        cells: [
+          for (final letter in board.cells.split(''))
+            switch (letter) {
+              'x' => FireCell.mark,
+              'f' => FireCell.fire,
+              _ => FireCell.empty,
+            },
+        ],
+        active: Duration(milliseconds: board.activeMs.toInt()),
+        hints: board.hints,
+        solvedAt: switch (board.solvedAt) {
+          final at? => DateTime.fromMillisecondsSinceEpoch(at.toInt() * 1000),
+          null => null,
         },
-    ],
-    active: Duration(milliseconds: board.activeMs.toInt()),
-    hints: board.hints,
-    solvedAt: switch (board.solvedAt) {
-      final at? => DateTime.fromMillisecondsSinceEpoch(at.toInt() * 1000),
-      null => null,
-    },
-    conflicts: board.conflicts.toSet(),
-    night: switch (board.night) {
-      bridge.CampfireNight.clear => const ClearNight(),
-      bridge.CampfireNight.rain => RainNight(board.nightCells),
-      bridge.CampfireNight.windFalling => const WindNight(falling: true),
-      bridge.CampfireNight.windRising => const WindNight(falling: false),
-      bridge.CampfireNight.smoke => SmokeNight(board.nightCells),
-    },
-    nightBroken: board.nightBroken,
-  );
+        conflicts: board.conflicts.toSet(),
+        night: switch (board.night) {
+          bridge.CampfireNight.clear => const ClearNight(),
+          bridge.CampfireNight.rain => RainNight(board.nightCells),
+          bridge.CampfireNight.windFalling => const WindNight(falling: true),
+          bridge.CampfireNight.windRising => const WindNight(falling: false),
+          bridge.CampfireNight.smoke => SmokeNight(board.nightCells),
+        },
+        nightBroken: board.nightBroken,
+      );
 }
