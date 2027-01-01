@@ -1,6 +1,6 @@
 # ADR-024: Backend Authentication, Cryptography, and Data Stack
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-081](ADR-081-retryable-session-refresh.md) (only the clause that every reuse of an already-rotated refresh token revokes the family); the rest stays in force
 - **Date:** 2026-12-07
 - **Deciders:** project owner
 

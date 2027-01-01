@@ -48,9 +48,9 @@
 
 ### SEC-006 — Refresh family rotation
 - **Level:** MUST
-- **Rule:** Refresh tokens MUST rotate on each use and reuse of a rotated token MUST revoke the entire family.
+- **Rule:** Refresh tokens MUST rotate on each use and reuse of a rotated token MUST revoke the entire family, except for a retry that ADR-081 allows: within five minutes of the rotation and only while its successor was never used. A replaced successor MUST NOT authorize anything, and presenting its refresh token MUST revoke the family.
 - **Why:** Detects and contains stolen refresh tokens.
-- **Source:** ADR-017
+- **Source:** ADR-017; ADR-081
 - **Enforced by:** test:refresh_family_reuse
 - **Gate:** G2
 

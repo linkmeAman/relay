@@ -138,9 +138,9 @@
 
 ### REL-015 — Refresh token rotation with reuse detection tested
 - **Level:** MUST
-- **Rule:** Before Gate `G2` passes, server integration tests against real PostgreSQL MUST pass refresh-token rotation (30-day hashed opaque tokens) and confirm that replaying a rotated token revokes the entire token family.
+- **Rule:** Before Gate `G2` passes, server integration tests against real PostgreSQL MUST pass refresh-token rotation (30-day hashed opaque tokens) and confirm that replaying a rotated token revokes the entire token family, except for the retry that ADR-081 allows, which MUST be tested too.
 - **Why:** Prevents silent replay of stolen refresh credentials across devices.
-- **Source:** doc 01 §4; doc 03 §6; ADR-017
+- **Source:** doc 01 §4; doc 03 §6; ADR-017; ADR-081
 - **Enforced by:** gate-review:G2; ci:cargo-test; test:token-reuse-and-revocation
 - **Gate:** G2
 

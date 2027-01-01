@@ -156,9 +156,9 @@ Redis integration tests and the Compose digest pin are outstanding; existing Pos
 
 ### TST-019 — Refresh-token reuse detection and live revocation tests
 - **Level:** MUST
-- **Rule:** `server/relay-server/tests/` MUST verify that presenting a rotated refresh token revokes the entire session family and that revoking a device closes its live WebSocket connections and rejects subsequent requests. Redis tests MUST cover cross-instance revocation, ADR-054's connection/command timeouts, jittered reconnect, recovery pacing/batch/query/subscription/epoch limits and pre-expiry fail-closed check including pool stalls, together with ADR-052's blocked-sink closure deadline.
+- **Rule:** `server/relay-server/tests/` MUST verify that presenting a rotated refresh token revokes the entire session family unless ADR-081 allows the retry, that a replaced successor authorizes nothing, and that revoking a device closes its live WebSocket connections and rejects subsequent requests. Redis tests MUST cover cross-instance revocation, ADR-054's connection/command timeouts, jittered reconnect, recovery pacing/batch/query/subscription/epoch limits and pre-expiry fail-closed check including pool stalls, together with ADR-052's blocked-sink closure deadline.
 - **Why:** Prevents silent replay of stolen refresh tokens or lingering access on revoked devices.
-- **Source:** doc 01 §4; doc 01 §6; doc 03 §6; ADR-017; ADR-052; ADR-054; ADR-055
+- **Source:** doc 01 §4; doc 01 §6; doc 03 §6; ADR-017; ADR-052; ADR-054; ADR-055; ADR-081
 - **Enforced by:** ci:cargo-test; test:token-reuse-and-revocation
 - **Gate:** G4
 
