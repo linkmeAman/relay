@@ -3,7 +3,7 @@
 use relay_domain::EventSeq;
 use relay_storage::{
     Game, OpenOutcome, PendingSend, PendingStatus, Reminder, ReminderAdded, SCHEMA_VERSION,
-    StorageError, Store, open_or_recover,
+    StorageError, Store, clear_store, open_or_recover,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -173,6 +173,8 @@ fn newer_schema_never_recovers_or_changes_bytes() {
         Err(StorageError::NewerSchema)
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    clear_store(&path).unwrap();
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
 
 #[test]
@@ -296,6 +298,40 @@ fn empty_pending_table_can_be_recovered() {
     );
     assert!(store.list_in_creation_order().unwrap().is_empty());
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
+}
+
+#[test]
+fn interrupted_move_aside_keeps_live_wal_pending_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    drop(Store::open(&path, &KEY).unwrap());
+    let conn = connection(&path);
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    let row = pending(1, PendingStatus::Pending);
+    let store = Store::open(&path, &KEY).unwrap();
+    store.enqueue(&row).unwrap();
+    std::fs::copy(&path, dir.path().join("saved-main")).unwrap();
+    std::fs::copy(
+        dir.path().join("store.db-wal"),
+        dir.path().join("saved-wal"),
+    )
+    .unwrap();
+    drop(store);
+    drop(conn);
+    std::fs::rename(
+        dir.path().join("saved-main"),
+        dir.path().join("store.db.corrupt"),
+    )
+    .unwrap();
+    std::fs::rename(
+        dir.path().join("saved-wal"),
+        dir.path().join("store.db-wal"),
+    )
+    .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let (store, _) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), vec![row]);
 }
 
 #[test]
