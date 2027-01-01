@@ -4,6 +4,11 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Fixed
+- A taken username no longer carries over when verifying a different email.
+- Retrying automatic sign-in shows progress immediately and prevents repeated attempts.
+- The local data reset warning now lists saved messages, reminders and this account's Campfire progress.
+
 ## [0.4.1] - 2027-01-01
 
 Update the app to play Campfire without an account. The app works with the v0.3.0 and v0.4.0 servers. If you run a server: only the sign-out fix below needs a server update. It changes the database and can't simply be undone, so read "Upgrade from v0.4.0 to v0.4.1" in `docs/release.md` first. The file `relay-v0.4.1-android.apk` fits every supported phone; the smaller files are each for one processor type.

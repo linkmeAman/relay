@@ -108,7 +108,11 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
     final entry = ref.watch(
       codeEntryControllerProvider(VerifyEmailForm.purpose),
     );
-    final failure = entry.failure;
+    final failure =
+        entry.failure?.code == RelayErrorCode.handleTaken &&
+            !asksHandle(_email.text)
+        ? null
+        : entry.failure;
     final wrongCode = failure?.code == RelayErrorCode.invalidCode;
     final emailError =
         _showEmailError && !AuthFieldRules.isEmail(_email.text.trim())
@@ -120,7 +124,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
         size: RelayButtonSize.large,
         expand: true,
         loading: entry.busy,
-        onPressed: formReady && !entry.resending ? _submit : null,
+        onPressed: formReady(_email.text) && !entry.resending ? _submit : null,
       ),
       child: AutofillGroup(
         // A password that was not accepted is never offered for saving.
@@ -143,7 +147,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
               ),
               const SizedBox(height: RelaySpacing.lg),
             ],
-            if (asksHandle) ...[
+            if (asksHandle(_email.text)) ...[
               ReplacementHandleField(
                 controller: handleText,
                 focusNode: handleFocus,
