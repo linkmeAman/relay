@@ -106,7 +106,7 @@ fn guest_merge_conflicts_repeat_and_rollback() {
     }
 }
 #[test]
-fn guest_empty_boards_and_timestamp_only_changes() {
+fn guest_empty_boards_bring_nothing() {
     let (_dir, _, mut account) = new_store();
     let mut empty = game("p-1-6", None);
     empty.cells = ".".repeat(36);
@@ -124,12 +124,44 @@ fn guest_empty_boards_and_timestamp_only_changes() {
     assert_eq!(kept.cells, "x".repeat(36));
     assert!(!account.games_would_change(&[empty.clone()]).unwrap());
     account.merge_games(&[empty]).unwrap();
-    assert_eq!(account.game("p-1-6").unwrap(), Some(kept.clone()));
-    let mut later = kept.clone();
-    later.updated_at += 10;
-    assert!(!account.games_would_change(&[later.clone()]).unwrap());
-    account.merge_games(&[later]).unwrap();
     assert_eq!(account.game("p-1-6").unwrap(), Some(kept));
+}
+#[test]
+fn a_later_change_time_alone_is_kept_but_is_no_gain() {
+    for solved_at in [None, Some(50)] {
+        let (_dir, _, mut account) = new_store();
+        let mut mine = game("p-1-6", solved_at);
+        mine.updated_at = 100;
+        account.save_game(&mine).unwrap();
+        let later = Game {
+            updated_at: 200,
+            ..mine.clone()
+        };
+        // The second copy changes nothing, and an earlier time never wins.
+        for copied in [&later, &later, &mine] {
+            let copied = std::slice::from_ref(copied);
+            assert!(!account.games_would_change(copied).unwrap());
+            account.merge_games(copied).unwrap();
+            assert_eq!(account.game("p-1-6").unwrap(), Some(later.clone()));
+        }
+    }
+}
+#[test]
+fn guest_hint_on_an_empty_board_never_replaces_marks() {
+    let (_dir, _, mut account) = new_store();
+    let marked = game("p-1-6", None);
+    account.save_game(&marked).unwrap();
+    let mut hinted = game("p-1-6", None);
+    hinted.cells = ".".repeat(36);
+    hinted.hints = 1;
+    hinted.updated_at += 10;
+    account.merge_games(&[hinted.clone()]).unwrap();
+    let expected = Game {
+        hints: 1,
+        updated_at: hinted.updated_at,
+        ..marked
+    };
+    assert_eq!(account.game("p-1-6").unwrap(), Some(expected));
 }
 
 /// A reminder of the user alone; `n` below 900 gives a valid id.

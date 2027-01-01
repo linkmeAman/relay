@@ -201,6 +201,14 @@ pub struct GuestCopySummary {
     pub gains: bool,
 }
 
+/// Solved puzzles, and unsolved ones with marks or hints.
+fn solved_and_started(games: &[Game]) -> (usize, usize) {
+    let solved = games.iter().filter(|g| g.solved_at.is_some()).count();
+    let begun = |g: &&Game| g.hints > 0 || g.cells.bytes().any(|c| c != b'.');
+    let open = games.iter().filter(|g| g.solved_at.is_none());
+    (solved, open.filter(begun).count())
+}
+
 /// Guest-only games. Callers must keep one instance for this directory.
 pub struct GuestGames {
     path: std::path::PathBuf,
@@ -326,6 +334,25 @@ impl GuestGames {
         .await
     }
 
+    /// Count progress without an account.
+    pub async fn progress(&self) -> Result<GuestCopySummary, CoreError> {
+        self.run(move |games| async move {
+            let snapshot = games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .store
+                .run(|s| s.game_snapshot())
+                .await?;
+            let (solved, started) = solved_and_started(&snapshot);
+            Ok(GuestCopySummary {
+                solved,
+                started,
+                gains: false,
+            })
+        })
+        .await
+    }
+
     /// Count guest progress and check whether the agreed session would gain anything.
     pub async fn copy_summary<A: ChatApi, B: AccountApi>(
         &self,
@@ -340,14 +367,7 @@ impl GuestGames {
                 .store
                 .run(|s| s.game_snapshot())
                 .await?;
-            let snapshot: Vec<_> = snapshot
-                .into_iter()
-                .filter(|g| {
-                    g.solved_at.is_some() || g.hints > 0 || g.cells.bytes().any(|c| c != b'.')
-                })
-                .collect();
-            let solved = snapshot.iter().filter(|g| g.solved_at.is_some()).count();
-            let started = snapshot.len() - solved;
+            let (solved, started) = solved_and_started(&snapshot);
             let service = account.upgrade().ok_or(CoreError::NotSignedIn)?;
             let owner = service.account.clone();
             if session.identity.user_id != service.self_user_id {

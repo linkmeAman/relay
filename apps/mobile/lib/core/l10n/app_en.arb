@@ -481,7 +481,9 @@
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."
   },
   "newChatYourUsername": "Your username",
-  "@newChatYourUsername": {"description": "Label for the signed-in username on New chat."},
+  "@newChatYourUsername": {
+    "description": "Label for the signed-in username on New chat."
+  },
   "newChatHelp": "Relay finds people by their exact username. Ask your friend for theirs.",
   "@newChatHelp": {
     "description": "Helper under the empty New chat field (design/14 §2)."
@@ -851,11 +853,17 @@
     "description": "internal or unknown errors on the auth screens (design/13 §4.3)."
   },
   "authCodeHelp": "No code? Check your spam folder or request a new one.",
-  "@authCodeHelp": {"description": "Guidance when an email code does not arrive."},
+  "@authCodeHelp": {
+    "description": "Guidance when an email code does not arrive."
+  },
   "authResetStepCode": "Get a code by email",
-  "@authResetStepCode": {"description": "First of the two steps for resetting a password, on Forgot password."},
+  "@authResetStepCode": {
+    "description": "First of the two steps for resetting a password, on Forgot password."
+  },
   "authResetStepPassword": "Enter the code and choose a new password",
-  "@authResetStepPassword": {"description": "Second of the two steps for resetting a password, on Forgot password."},
+  "@authResetStepPassword": {
+    "description": "Second of the two steps for resetting a password, on Forgot password."
+  },
   "codeTitle": "Check your inbox",
   "@codeTitle": {
     "description": "Title of the sign-up code step (design/13 §4.4)."
@@ -1257,11 +1265,17 @@
     "description": "Loading label while fetching another page of blocked people."
   },
   "blockedPeopleHiddenName": "Somebody from Memes",
-  "@blockedPeopleHiddenName": {"description": "Name for a blocked introduction whose identity is hidden."},
+  "@blockedPeopleHiddenName": {
+    "description": "Name for a blocked introduction whose identity is hidden."
+  },
   "blockedPeopleHiddenUnblocked": "Unblocked somebody from Memes.",
-  "@blockedPeopleHiddenUnblocked": {"description": "Snackbar after unblocking a person whose name is hidden."},
+  "@blockedPeopleHiddenUnblocked": {
+    "description": "Snackbar after unblocking a person whose name is hidden."
+  },
   "blockedPeopleHiddenUnblockFailed": "Couldn't unblock somebody from Memes. Try again.",
-  "@blockedPeopleHiddenUnblockFailed": {"description": "Error after failing to unblock a person whose name is hidden."},
+  "@blockedPeopleHiddenUnblockFailed": {
+    "description": "Error after failing to unblock a person whose name is hidden."
+  },
   "blockedPeopleUnblocked": "Unblocked @{handle}.",
   "@blockedPeopleUnblocked": {
     "description": "Snackbar shown after unblocking someone from Blocked people.",
@@ -2281,12 +2295,20 @@
   "chatCardReminder": "Reminder: {text}",
   "@chatCardReminder": {
     "description": "Chat list: the newest message is a reminder for both people.",
-    "placeholders": { "text": { "type": "String" } }
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
   },
   "chatCardReminderDone": "Done: {text}",
   "@chatCardReminderDone": {
     "description": "Chat list: the newest message says that a shared reminder is done.",
-    "placeholders": { "text": { "type": "String" } }
+    "placeholders": {
+      "text": {
+        "type": "String"
+      }
+    }
   },
   "chatCardPuzzle": "Campfire puzzle solved",
   "@chatCardPuzzle": {
@@ -2978,7 +3000,7 @@
   },
   "campfireHelpDone": "Got it",
   "@campfireHelpDone": {
-    "description": "Closes the rules."
+    "description": "Closes the rules, and confirms guestRecovery."
   },
   "campfireSolved": "Solved!",
   "@campfireSolved": {
@@ -3358,5 +3380,100 @@
   "savedMessageNotOnPhone": "This message isn't on this phone right now.",
   "@savedMessageNotOnPhone": {
     "description": "A saved message is unavailable on this phone."
+  },
+  "guestPlay": "Play without an account",
+  "@guestPlay": {
+    "description": "Opens today's puzzle without signing in: title of the card on Welcome, button on Sign in and on the page for a session that can't be restored."
+  },
+  "guestEntryBody": "Today's puzzle and practice. Works offline.",
+  "@guestEntryBody": {
+    "description": "Second line of the card on Welcome, under guestPlay."
+  },
+  "guestInfo": "Playing as a guest. Anyone who uses this phone can see it.",
+  "@guestInfo": {
+    "description": "Row on the puzzle page while nobody is signed in. 'It' is the progress. The action beside it is actionSignIn."
+  },
+  "guestSignInToShare": "Sign in to share",
+  "@guestSignInToShare": {
+    "description": "Button on a solved puzzle where an account would share it in a chat."
+  },
+  "guestMenu": "More options",
+  "@guestMenu": {
+    "description": "Name of the menu button on the puzzle page when it holds guest actions."
+  },
+  "guestClear": "Clear guest progress",
+  "@guestClear": {
+    "description": "Menu entry, button on the error page and confirm button: removes all puzzles played without an account on this phone."
+  },
+  "guestClearTitle": "Clear guest progress?",
+  "@guestClearTitle": {
+    "description": "Title of the question before guest progress is removed."
+  },
+  "guestClearBody": "All puzzles played without an account on this phone are removed. Progress saved to an account stays.",
+  "@guestClearBody": {
+    "description": "Text of the question before guest progress is removed."
+  },
+  "guestClearFailed": "Guest progress couldn't be cleared.",
+  "@guestClearFailed": {
+    "description": "Banner when removing guest progress failed, with a retry."
+  },
+  "guestRecovery": "Earlier guest progress could not be read.",
+  "@guestRecovery": {
+    "description": "Banner after the damaged guest store was replaced by an empty one. It stays until the player confirms it with campfireHelpDone."
+  },
+  "guestSaveTitle": "Save guest progress to @{handle}?",
+  "@guestSaveTitle": {
+    "description": "Title of the sheet that offers to copy guest progress into the account that just signed in.",
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
+  "guestSaveBody": "You or someone else played on this phone without an account. Add it to this account, so it counts here. It stays on this phone and doesn't come back on a new one.",
+  "@guestSaveBody": {
+    "description": "Explains what saving does and that neither copy comes back on a new phone."
+  },
+  "guestSolvedCount": "{count, plural, =1{1 puzzle solved} other{{count} puzzles solved}}",
+  "@guestSolvedCount": {
+    "description": "Row in the save sheet: how many puzzles the guest solved.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "guestStartedCount": "{count, plural, =1{1 puzzle started} other{{count} puzzles started}}",
+  "@guestStartedCount": {
+    "description": "Row in the save sheet: how many puzzles the guest started and did not solve.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "guestSharedPhone": "Shared phone? Only save what you played yourself.",
+  "@guestSharedPhone": {
+    "description": "Warning in the save sheet: the progress can be another person's."
+  },
+  "guestSave": "Save progress",
+  "@guestSave": {
+    "description": "Main button of the save sheet."
+  },
+  "guestNotNow": "Not now",
+  "@guestNotNow": {
+    "description": "Closes the save sheet without saving."
+  },
+  "guestSaveLater": "You can do this later in Campfire.",
+  "@guestSaveLater": {
+    "description": "Under the buttons of the save sheet: where to find it again."
+  },
+  "guestSaveMenu": "Save guest progress",
+  "@guestSaveMenu": {
+    "description": "Menu entry on the puzzle page of an account that opens the save sheet."
+  },
+  "guestSaved": "Guest progress saved.",
+  "@guestSaved": {
+    "description": "Short message after the progress was copied into the account."
   }
 }

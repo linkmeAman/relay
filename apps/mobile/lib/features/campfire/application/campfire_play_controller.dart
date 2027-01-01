@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderOrFamily;
 
 import '../../../core/errors/relay_failure.dart';
 import '../data/campfire_repository.dart';
+import '../data/guest_campfire_repository.dart';
 import '../domain/campfire_game.dart';
 import 'campfire_play_state.dart';
 import 'campfire_providers.dart';
@@ -14,6 +16,38 @@ final campfirePlayProvider = NotifierProvider.autoDispose
     .family<CampfirePlayController, CampfireState, String>(
       CampfirePlayController.new,
     );
+
+/// The unfinished work of all puzzles, also of pages under the open one.
+final _workProvider = Provider<Set<Future<void>>>((ref) => {});
+
+/// Waits for the unfinished work of all puzzles, also for work that begins
+/// meanwhile. A store that does not answer holds this up only for a while.
+Future<void> finishCampfireWork(ProviderContainer container) async {
+  final work = container.read(_workProvider);
+  if (work.isEmpty) return;
+  Future<void> finish() async {
+    while (work.isNotEmpty) {
+      await Future.wait(work);
+    }
+  }
+
+  await finish().timeout(const Duration(seconds: 5), onTimeout: () {});
+}
+
+/// Reads everything again after the stored progress was replaced or cleared.
+/// Open puzzles are dropped without one more save, or the old board would
+/// come back. [invalidate] is the one of a container or a ref.
+void refreshCampfire(void Function(ProviderOrFamily provider) invalidate) {
+  invalidate(campfirePlayProvider);
+  invalidate(campfireTodayProvider);
+  invalidate(campfireWeekProvider);
+}
+
+/// One run of the worker, until nothing waits.
+class _Run {
+  /// Writes what still waited when the app changed to another store.
+  Future<void> Function()? rest;
+}
 
 class CampfirePlayController extends Notifier<CampfireState> {
   CampfirePlayController(this._puzzleId);
@@ -30,28 +64,56 @@ class CampfirePlayController extends Notifier<CampfireState> {
   // gives a hint for the board it holds.
   bool _boardWaits = false;
   bool _hintWaits = false;
-  bool _working = false;
+  _Run? _run;
+
+  /// Whose puzzle it is.
+  CampfireRepository? _repository;
 
   /// Whether the page is in sight, with the app in front.
   bool _inSight = false;
 
   /// When the timer started, and null while it stands.
   Duration? _startedAt;
+  late Duration Function() _elapsed;
   Duration _activeBefore = Duration.zero;
   Timer? _tick;
 
   @override
   CampfireState build() {
-    ref.watch(campfireRepositoryProvider);
+    _changeTo(ref.watch(campfireRepositoryProvider));
+    _elapsed = ref.read(campfireElapsedProvider);
     ref.onDispose(() {
       _generation += 1;
-      _tick?.cancel();
+      _holdTime();
     });
     _undo.clear();
-    _boardWaits = _hintWaits = _working = false;
-    _startedAt = null;
+    _boardWaits = _hintWaits = false;
+    _run = null;
     unawaited(_load());
     return const CampfireLoading();
+  }
+
+  /// A guest's moves that wait behind a save at a sign-in are still written, to
+  /// the guest's own store. An account's are not: its store is closed by then.
+  void _changeTo(CampfireRepository next) {
+    final before = _repository;
+    _repository = next;
+    if (before == null ||
+        identical(before, next) ||
+        !identical(before, ref.read(guestCampfireProvider)?.games)) {
+      return;
+    }
+    if ((_run, stateOrNull) case (final run?, CampfirePlay(:final game))
+        when _boardWaits) {
+      final active = _activeBefore;
+      run.rest = () async {
+        try {
+          await before.save(_puzzleId, game.cells, active);
+        } on Object {
+          // Its page is gone: nobody is there to be told.
+        }
+      };
+    }
   }
 
   Future<void> _load() async {
@@ -96,15 +158,21 @@ class CampfirePlayController extends Notifier<CampfireState> {
     }
   }
 
+  /// Finish the pending writes of every board before deleting the guest store.
+  Future<void> prepareForClear() async {
+    setInSight(false);
+    await Future.wait(ref.read(_workProvider));
+  }
+
   Duration get _active => switch (_startedAt) {
     null => _activeBefore,
-    final start => _activeBefore + ref.read(campfireElapsedProvider)() - start,
+    final start => _activeBefore + _elapsed() - start,
   };
 
   void _startTimer() {
     if (_startedAt != null) return;
     if (state case CampfirePlay(:final game) when !game.isSolved) {
-      _startedAt = ref.read(campfireElapsedProvider)();
+      _startedAt = _elapsed();
       _scheduleTick();
     }
   }
@@ -223,8 +291,10 @@ class CampfirePlayController extends Notifier<CampfireState> {
   /// Does what waits, one call at a time. Changes made during a save go
   /// together with the next one, so the newest board is always kept.
   Future<void> _work() async {
-    if (_working) return;
-    _working = true;
+    if (_run != null) return;
+    final run = _run = _Run();
+    final idle = Completer<void>();
+    final work = ref.read(_workProvider)..add(idle.future);
     final generation = _generation;
     // Leaving right after a tap loses nothing (UIA-024).
     final kept = ref.keepAlive();
@@ -233,20 +303,31 @@ class CampfirePlayController extends Notifier<CampfireState> {
         final done = _boardWaits
             ? await _save(generation)
             : await _askHint(generation);
-        if (!done) return;
+        if (!done) break;
       }
+      await run.rest?.call();
     } finally {
-      if (generation == _generation) {
-        _working = false;
-        kept.close();
-      }
+      work.remove(idle.future);
+      idle.complete();
+      if (generation == _generation) _run = null;
+      kept.close();
     }
+  }
+
+  /// The game that the work of [generation] is for, or null after a restart or
+  /// the end. Reading [state] carries out a restart that is due, for example
+  /// after a sign-in, so the generation is compared again after it.
+  CampfirePlay? _playOf(int generation) {
+    if (generation != _generation) return null;
+    final now = state;
+    return generation == _generation && now is CampfirePlay ? now : null;
   }
 
   /// False when the work has to stop.
   Future<bool> _save(int generation) async {
+    final sent = _playOf(generation)?.game.cells;
+    if (sent == null) return false;
     _boardWaits = false;
-    final sent = (state as CampfirePlay).game.cells;
     final CampfireGame saved;
     try {
       saved = await Future.sync(
@@ -254,15 +335,15 @@ class CampfirePlayController extends Notifier<CampfireState> {
             ref.read(campfireRepositoryProvider).save(_puzzleId, sent, _active),
       );
     } on Object {
-      if (generation != _generation) return false;
+      if (_playOf(generation) == null) return false;
       _boardWaits = true;
       _fail(CampfireTrouble.save);
       return false;
     }
-    if (generation != _generation) return false;
+    final play = _playOf(generation);
+    if (play == null) return false;
     ref.invalidate(campfireTodayProvider);
     if (saved.isSolved) return _finish(saved);
-    final play = state as CampfirePlay;
     state = play.next(
       game: play.game.copyWith(
         conflicts: saved.conflicts,
@@ -275,22 +356,23 @@ class CampfirePlayController extends Notifier<CampfireState> {
   }
 
   Future<bool> _askHint(int generation) async {
+    final before = _playOf(generation)?.game.cells;
+    if (before == null) return false;
     _hintWaits = false;
-    final before = (state as CampfirePlay).game.cells;
     final CampfireGame after;
     try {
       after = await Future.sync(
         () => ref.read(campfireRepositoryProvider).hint(_puzzleId, _active),
       );
     } on Object {
-      if (generation != _generation) return false;
+      if (_playOf(generation) == null) return false;
       _fail(CampfireTrouble.hint);
       return false;
     }
-    if (generation != _generation) return false;
+    final play = _playOf(generation);
+    if (play == null) return false;
     ref.invalidate(campfireTodayProvider);
     if (after.isSolved) return _finish(after);
-    final play = state as CampfirePlay;
     final hint = CampfireHint.between(before, after.cells);
     if (hint != null) _undo.add(before);
     state = play.next(

@@ -129,7 +129,8 @@ impl Store {
         Ok(rows)
     }
 
-    /// Whether merging this snapshot would change the account's games.
+    /// Whether merging this snapshot would bring the account's games anything. A later
+    /// change time alone is merged too, but is no gain to ask about.
     pub fn games_would_change(&self, games: &[Game]) -> Result<bool, StorageError> {
         let mut changed = false;
         for guest in games.iter().filter(|game| has_progress(game)) {
@@ -154,7 +155,7 @@ impl Store {
             let merged = account
                 .as_ref()
                 .map_or_else(|| guest.clone(), |a| merge_game(a, guest));
-            if account.as_ref().is_some_and(|a| !different(a, &merged)) {
+            if account.as_ref() == Some(&merged) {
                 continue;
             }
             tx.execute(

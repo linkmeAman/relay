@@ -14,6 +14,9 @@ import '../../features/auth/presentation/screens/sign_up_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
+import '../../features/campfire/data/guest_campfire_repository.dart';
+import '../../features/campfire/domain/campfire_puzzle.dart';
+import '../../features/campfire/presentation/widgets/guest_campfire_entry.dart';
 import '../../features/chat/application/chat_providers.dart';
 import '../../features/chat/application/saved_messages_providers.dart';
 import '../../features/chat/presentation/screens/blocked_people_screen.dart';
@@ -34,6 +37,7 @@ import '../../features/settings/presentation/screens/settings_screen.dart';
 import '../../features/settings/presentation/screens/delete_account_screen.dart';
 import '../screens/boot_screen.dart';
 import '../taste_switch.dart';
+import '../together/guest_progress_sheet.dart';
 import '../update_required_provider.dart';
 import 'campfire_route.dart';
 import 'page_stack_observer.dart';
@@ -105,10 +109,18 @@ String? appRedirect({
   required bool updateRequired,
   required Uri uri,
   bool taste = false,
+  bool guest = false,
 }) {
   final path = uri.path;
   if (updateRequired) {
     return path == AppRoutes.updateRequired ? null : AppRoutes.updateRequired;
+  }
+  if (guest &&
+      (status == SessionStatus.signedOut ||
+          status == SessionStatus.restoreFailed) &&
+      isCampfirePath(path) &&
+      CampfirePuzzle.parse(path.split('/').last) != null) {
+    return uri.hasQuery || uri.hasFragment ? path : null;
   }
   switch (status) {
     case SessionStatus.unknown:
@@ -155,6 +167,7 @@ String? _email(GoRouterState state) =>
 /// injects them into You and Settings (`design/12` §6, UIA-010).
 final appRouterProvider = Provider<GoRouter>((ref) {
   final taste = ref.watch(tasteSwitchProvider);
+  final guest = ref.watch(guestCampfireProvider) != null;
   final savedMessagesAvailable = ref.watch(savedMessagesAvailableProvider);
   final refresh = ValueNotifier<int>(0);
   final credentialsUnsaved = ValueNotifier<bool>(
@@ -183,10 +196,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     name: AppRoutes.chatsName,
     pageBuilder: (context, state) => _fadeThrough(
       state,
-      ChatsScreen(
-        onSignOut: () => ref.read(sessionControllerProvider.notifier).logout(),
-        credentialsUnsaved: credentialsUnsaved,
-        showYou: !taste,
+      GuestProgressPrompt(
+        child: ChatsScreen(
+          onSignOut: () =>
+              ref.read(sessionControllerProvider.notifier).logout(),
+          credentialsUnsaved: credentialsUnsaved,
+          showYou: !taste,
+        ),
       ),
     ),
     routes: [
@@ -288,7 +304,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     ],
   );
 
+  /// Waits while a sign-in or a restore runs.
+  Widget? guestEntry({bool card = false}) => guest
+      ? Consumer(
+          builder: (_, ref, _) => GuestCampfireEntry(
+            card: card,
+            enabled: !ref.watch(
+              sessionControllerProvider.select((session) => session.busy),
+            ),
+          ),
+        )
+      : null;
+
   Uri? pendingTasteLink;
+  Uri? pendingGuestLink;
   final router = GoRouter(
     initialLocation: AppRoutes.boot,
     observers: [pages],
@@ -296,6 +325,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       final status = ref.read(sessionControllerProvider).status;
       final updateRequired = ref.read(updateRequiredProvider);
+      if (guest &&
+          status == SessionStatus.unknown &&
+          isCampfirePath(state.uri.path) &&
+          CampfirePuzzle.parse(state.uri.path.split('/').last) != null) {
+        pendingGuestLink = Uri(path: state.uri.path);
+      }
+      if (updateRequired) pendingGuestLink = null;
+      if (!updateRequired &&
+          pendingGuestLink != null &&
+          (status == SessionStatus.signedOut ||
+              status == SessionStatus.restoreFailed)) {
+        final link = pendingGuestLink!;
+        pendingGuestLink = null;
+        return link.toString();
+      }
+      if (status == SessionStatus.signedIn) pendingGuestLink = null;
       if (taste &&
           status == SessionStatus.unknown &&
           isTastePath(state.uri.path)) {
@@ -315,6 +360,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 updateRequired: updateRequired,
                 uri: link,
                 taste: taste,
+                guest: guest,
               ) ??
               link.toString();
         }
@@ -324,6 +370,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         updateRequired: updateRequired,
         uri: state.uri,
         taste: taste,
+        guest: guest,
       );
     },
     routes: [
@@ -336,8 +383,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.welcome,
         name: AppRoutes.welcomeName,
-        pageBuilder: (context, state) =>
-            _fadeThrough(state, const WelcomeScreen()),
+        pageBuilder: (context, state) => _fadeThrough(
+          state,
+          WelcomeScreen(guestEntry: guestEntry(card: true)),
+        ),
       ),
       GoRoute(
         path: AppRoutes.signUp,
@@ -353,6 +402,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           SignInScreen(
             handle: state.uri.queryParameters[AppRoutes.handleParam],
             verified: state.uri.queryParameters[AppRoutes.verifiedParam] == '1',
+            guestEntry: guestEntry(),
           ),
         ),
       ),
@@ -378,7 +428,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.restore,
         name: AppRoutes.restoreName,
         pageBuilder: (context, state) =>
-            _fadeThrough(state, const RestoreScreen()),
+            _fadeThrough(state, RestoreScreen(guestEntry: guestEntry())),
       ),
       GoRoute(
         path: AppRoutes.updateRequired,
@@ -495,6 +545,33 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+  if (guest) {
+    // A puzzle link is valid for guests and accounts, so the redirect keeps it
+    // together with the pages pushed over it. Leave the ones that the new
+    // status shuts, such as Sign in after signing in.
+    ref.listen(sessionControllerProvider.select((session) => session.status), (
+      _,
+      status,
+    ) {
+      final pages = router.routerDelegate.currentConfiguration;
+      if (!isCampfirePath(pages.uri.path)) return;
+      final shut = pages.matches.whereType<ImperativeRouteMatch>().any(
+        (page) =>
+            appRedirect(
+              status: status,
+              updateRequired: false,
+              uri: Uri(path: page.matchedLocation),
+              taste: taste,
+              guest: true,
+            ) !=
+            null,
+      );
+      if (!shut) return;
+      router.go(
+        status == SessionStatus.signedIn ? AppRoutes.chats : pages.uri.path,
+      );
+    });
+  }
   ref.onDispose(router.dispose);
   return router;
 });

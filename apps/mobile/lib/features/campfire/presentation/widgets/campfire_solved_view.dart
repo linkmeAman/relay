@@ -103,11 +103,13 @@ class CampfireSolvedActions extends StatelessWidget {
     super.key,
     required this.onShare,
     required this.onAnother,
+    this.guest = false,
   });
 
   /// Null where nothing can be shared.
   final VoidCallback? onShare;
   final VoidCallback onAnother;
+  final bool guest;
 
   @override
   Widget build(BuildContext context) {
@@ -117,7 +119,7 @@ class CampfireSolvedActions extends StatelessWidget {
       children: [
         if (onShare case final onShare?) ...[
           RelayButton(
-            label: l10n.campfireShare,
+            label: guest ? l10n.guestSignInToShare : l10n.campfireShare,
             size: RelayButtonSize.large,
             onPressed: onShare,
           ),

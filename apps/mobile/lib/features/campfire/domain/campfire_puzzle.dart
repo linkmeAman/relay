@@ -4,7 +4,7 @@ sealed class CampfirePuzzle {
   const CampfirePuzzle();
 
   static final RegExp _daily = RegExp(r'^d-(\d{4})-(\d{2})-(\d{2})$');
-  static final RegExp _practice = RegExp(r'^p-(\d{1,8})-([678])$');
+  static final RegExp _practice = RegExp(r'^p-([1-9]\d{0,7})-([678])$');
 
   static CampfirePuzzle? parse(String id) {
     if (_daily.firstMatch(id) case final match?) {
@@ -13,7 +13,10 @@ sealed class CampfirePuzzle {
       ];
       final date = DateTime(year, month, day);
       // A day such as 31 February runs over into the next month.
-      return date.month == month && date.day == day
+      return year >= 2026 &&
+              year <= 2199 &&
+              date.month == month &&
+              date.day == day
           ? DailyCampfire(date)
           : null;
     }

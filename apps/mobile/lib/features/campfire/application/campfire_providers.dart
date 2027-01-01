@@ -4,7 +4,71 @@ import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/campfire_repository.dart';
+import '../data/guest_campfire_repository.dart';
 import '../domain/campfire_game.dart';
+
+final guestCampfireAvailableProvider = Provider<bool>(
+  (ref) => ref.watch(guestCampfireProvider) != null,
+);
+
+final guestCampfireActionsProvider = Provider<GuestCampfireActions>(
+  GuestCampfireActions.new,
+);
+
+class GuestCampfireActions {
+  const GuestCampfireActions(this._ref);
+
+  final Ref _ref;
+
+  /// Whether the guest's puzzles are the open ones.
+  bool get areOpen => identical(
+    _ref.read(campfireRepositoryProvider),
+    _ref.read(guestCampfireProvider)?.games,
+  );
+
+  Future<void> clear() async {
+    await _ref.read(guestCampfireProvider)!.clear();
+    _ref.read(guestRecoveryProvider.notifier)._cleared();
+  }
+}
+
+/// Whether to tell the player that earlier guest progress was lost. The engine
+/// says it only once, so it is kept here, for every guest page, until the player
+/// confirms it.
+final guestRecoveryProvider = NotifierProvider<GuestRecovery, bool>(
+  GuestRecovery.new,
+);
+
+class GuestRecovery extends Notifier<bool> {
+  Future<void>? _asking;
+  int _clears = 0;
+
+  @override
+  bool build() => false;
+
+  /// Asks the engine. Callers at the same time share one request.
+  Future<void> ask() => _asking ??= _ask();
+
+  Future<void> _ask() async {
+    final clears = _clears;
+    try {
+      final taken =
+          await ref.read(guestCampfireProvider)?.takeRecoveryNotice() ?? false;
+      if (taken && clears == _clears) state = true;
+    } on Object {
+      // Opening the puzzle reports the store failure.
+    } finally {
+      _asking = null;
+    }
+  }
+
+  void confirm() => state = false;
+
+  void _cleared() {
+    _clears += 1;
+    state = false;
+  }
+}
 
 /// The wall clock, for which day it is.
 final campfireClockProvider = Provider<DateTime Function()>(

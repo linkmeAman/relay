@@ -19,7 +19,9 @@ import '../../application/session_controller.dart';
 /// even when the server is unreachable. There is no server chip: a stored
 /// session belongs to its server (`ADR-033` §2).
 class RestoreScreen extends ConsumerWidget {
-  const RestoreScreen({super.key});
+  const RestoreScreen({super.key, this.guestEntry});
+
+  final Widget? guestEntry;
 
   Future<void> _signOut(BuildContext context, WidgetRef ref) async {
     final l10n = AppLocalizations.of(context);
@@ -83,6 +85,7 @@ class RestoreScreen extends ConsumerWidget {
               body: relayFailureText(l10n, failure, serverAddress: address),
             ),
           ),
+          ?guestEntry,
         ],
       ),
     );

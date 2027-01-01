@@ -4,14 +4,17 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/auth/application/session_controller.dart';
+import '../features/auth/application/session_state.dart';
 import '../features/auth/data/auth_repository.dart';
 import '../features/auth/data/bridge_auth_repository.dart';
 import '../features/campfire/application/campfire_share.dart';
 import '../features/campfire/application/fireside_providers.dart';
 import '../features/campfire/data/bridge_campfire_repository.dart';
+import '../features/campfire/data/bridge_guest_campfire_repository.dart';
 import '../features/campfire/data/campfire_repository.dart';
 import '../features/campfire/data/fireside_bridge_repository.dart';
 import '../features/campfire/data/fireside_repository.dart';
+import '../features/campfire/data/guest_campfire_repository.dart';
 import '../features/chat/data/bridge_chat_repository.dart';
 import '../features/chat/data/bridge_contacts_repository.dart';
 import '../features/chat/data/chat_repository.dart';
@@ -134,10 +137,27 @@ class AppServices {
         }
         return BridgeTasteRepository(ref.watch(_accountChatsProvider));
       }),
-      // Campfire and the reminders lie in the same store (ADR-076, ADR-077).
-      campfireRepositoryProvider.overrideWith(
-        (ref) => BridgeCampfireRepository(ref.watch(_accountChatsProvider)),
+      // One for the whole app, in a store of its own (ADR-083). It asks for the
+      // account only when it compares or saves, so an account change must not
+      // rebuild it.
+      guestCampfireProvider.overrideWith(
+        (ref) => BridgeGuestCampfireRepository(
+          ref.watch(secureKeyValueStoreProvider),
+          account: () => ref.read(_accountChatsProvider),
+        ),
       ),
+      // Campfire and the reminders lie in the same store (ADR-076, ADR-077).
+      // Without a session the guest's puzzles are open.
+      campfireRepositoryProvider.overrideWith((ref) {
+        final status = ref.watch(
+          sessionControllerProvider.select((s) => s.status),
+        );
+        final guest = ref.watch(guestCampfireProvider);
+        if (status != SessionStatus.signedIn && guest != null) {
+          return guest.games;
+        }
+        return BridgeCampfireRepository(ref.watch(_accountChatsProvider));
+      }),
       firesideRepositoryProvider.overrideWith((ref) {
         final repository = FiresideBridgeRepository(
           ref.watch(_accountChatsProvider),

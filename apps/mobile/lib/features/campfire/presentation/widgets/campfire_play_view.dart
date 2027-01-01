@@ -24,12 +24,16 @@ class CampfirePlayView extends ConsumerWidget {
     super.key,
     required this.puzzleId,
     required this.today,
+    this.header,
   });
 
   final String puzzleId;
 
   /// The day the page was opened.
   final DateTime today;
+
+  /// Lies above everything and scrolls away with it.
+  final Widget? header;
 
   /// About what the info, a two-line note, and gaps take without a night strip.
   static const double _texts = 112;
@@ -128,6 +132,7 @@ class CampfirePlayView extends ConsumerWidget {
               : const EdgeInsets.symmetric(vertical: RelaySpacing.sm),
           child: Column(
             children: [
+              ?header,
               text(_Info(puzzleId: puzzleId, size: board.size, today: today)),
               if (hasStrip) ...[
                 SizedBox(height: stripGap),

@@ -144,7 +144,7 @@ pub enum CampfireNight {
 }
 
 /// One Campfire puzzle and how far the user is with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CampfireBoard {
     /// Puzzle identifier.
     pub puzzle_id: String,
@@ -168,6 +168,12 @@ pub struct CampfireBoard {
     pub night_cells: Vec<u8>,
     /// Whether a rule of the night is broken right now.
     pub night_broken: bool,
+}
+
+impl fmt::Debug for CampfireBoard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CampfireBoard").finish_non_exhaustive()
+    }
 }
 
 impl From<GameState> for CampfireBoard {
@@ -196,7 +202,7 @@ impl From<GameState> for CampfireBoard {
 }
 
 #[frb(ignore)]
-fn puzzle_id(id: &str) -> Result<PuzzleId, BridgeError> {
+pub(crate) fn puzzle_id(id: &str) -> Result<PuzzleId, BridgeError> {
     Ok(id.parse()?)
 }
 

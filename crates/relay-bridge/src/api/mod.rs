@@ -5,6 +5,7 @@ pub mod account;
 pub mod chat;
 pub mod draft;
 pub mod engine;
+pub mod guest;
 pub mod taste;
 pub mod together;
 pub mod update;

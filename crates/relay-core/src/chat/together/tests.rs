@@ -43,6 +43,13 @@ async fn guest_copies_to_two_accounts_and_clear_keeps_their_games() {
     let second = second_app.open().await;
     assert_eq!(
         guest
+            .copy_to(&first, second_app.account.active_stamp().await.unwrap())
+            .await,
+        Err(CoreError::NotSignedIn)
+    );
+    assert_eq!(first.store.run(|s| s.game("p-1-6")).await.unwrap(), None);
+    assert_eq!(
+        guest
             .copy_summary(&first, _first_app.account.active_stamp().await.unwrap())
             .await
             .unwrap(),
@@ -608,7 +615,6 @@ async fn games_need_only_a_store_and_clock_for_every_night() {
     assert_eq!(games.solved_games(ids.to_vec()).await.unwrap(), ids);
 }
 
-/// The database accepts any time, and a recovery copies the rows as they are.
 #[tokio::test]
 async fn playing_after_copy_keeps_the_later_timestamp() {
     let dir = tempfile::tempdir().unwrap();
@@ -637,6 +643,7 @@ async fn playing_after_copy_keeps_the_later_timestamp() {
     assert_eq!(store.run(|s| s.game("p-1-6")).await.unwrap(), Some(after));
 }
 
+/// The database accepts any time, and a recovery copies the rows as they are.
 #[tokio::test]
 async fn a_stored_time_over_the_limit_never_stops_a_game() {
     let dir = tempfile::tempdir().unwrap();

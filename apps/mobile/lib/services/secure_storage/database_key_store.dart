@@ -33,10 +33,17 @@ abstract class DatabaseKeyStore {
 /// Persists a single 32-byte SQLCipher key in [SecureKeyValueStore] encoded as
 /// unpadded base64url under `relay.db_key.v1` (CE-020, UID-044).
 class SecureDatabaseKeyStore implements DatabaseKeyStore {
-  SecureDatabaseKeyStore(this._store, {Random? random})
-    : _random = random ?? Random.secure();
+  SecureDatabaseKeyStore(
+    this._store, {
+    Random? random,
+    this._storageKey = 'relay.db_key.v1',
+    this._databaseExists,
+  }) : _random = random ?? Random.secure();
 
-  static const String _storageKey = 'relay.db_key.v1';
+  final String _storageKey;
+
+  /// Without a key, an existing database is an error: a new key could never read it.
+  final Future<bool> Function()? _databaseExists;
   static const int _keyLengthBytes = 32;
   static final RegExp _unpaddedBase64UrlPattern = RegExp(r'^[A-Za-z0-9_-]+$');
 
@@ -75,6 +82,9 @@ class SecureDatabaseKeyStore implements DatabaseKeyStore {
     if (raw != null) {
       key = _decodeKey(raw);
     } else {
+      if (await _databaseExists?.call() ?? false) {
+        throw const DatabaseKeyCorrupted();
+      }
       key = Uint8List(_keyLengthBytes);
       for (var i = 0; i < _keyLengthBytes; i += 1) {
         key[i] = _random.nextInt(256);
