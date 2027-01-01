@@ -482,15 +482,16 @@ class _ChatRowItem extends ConsumerWidget {
   static void _showActions(BuildContext context, ConversationItem item) {
     final peerHandle = item.peerHandle;
     final l10n = AppLocalizations.of(context);
+    final navigator = Navigator.of(context, rootNavigator: true);
     RelayHaptics.selection();
     RelaySheet.show<void>(
-      context,
+      navigator.context,
       title: shownName(context, '@$peerHandle'),
       child: RelaySettingsRow(
         title: l10n.actionCopyUsername,
         icon: Icons.content_copy_rounded,
         onTap: () {
-          Navigator.of(context).pop();
+          navigator.pop();
           copyUsername(context, peerHandle);
         },
       ),
