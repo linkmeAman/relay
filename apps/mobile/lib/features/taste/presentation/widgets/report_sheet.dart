@@ -27,7 +27,7 @@ Future<TasteResult?> reportIntroduction(
 Future<TasteReportReason?> _askReport(BuildContext context) async {
   final l10n = AppLocalizations.of(context);
   final reason = await RelayReportSheet.show<TasteReportReason>(
-    context,
+    Navigator.of(context, rootNavigator: true).context,
     title: l10n.tasteReportTitle,
     intro: l10n.tasteReportChoose,
     reasons: [

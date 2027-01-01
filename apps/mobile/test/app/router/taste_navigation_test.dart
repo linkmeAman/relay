@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -170,6 +171,125 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  for (final (size, scale) in [
+    (const Size(360, 640), 1.0),
+    (const Size(320, 568), 2.0),
+  ]) {
+    for (final taste in [false, true]) {
+      testWidgets('chat actions at $size, text $scale, bar $taste', (
+        tester,
+      ) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearAllTestValues);
+        final copied = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied.add((call.arguments as Map)['text'] as String);
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+        final app = _App(taste: taste);
+        await app.pump(tester);
+
+        Future<void> open() async {
+          await tester.longPress(find.byType(RelayChatRow));
+          await tester.pumpAndSettle();
+          // The sheet lies over the bar, wherever its list is scrolled to.
+          expect(find.byType(RelayNavBar).hitTestable(), findsNothing);
+        }
+
+        await open();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Copy username'), findsNothing);
+        expect(find.byType(ChatsScreen), findsOneWidget);
+        expect(app.location, AppRoutes.chats);
+        expect(find.byType(RelayNavBar), taste ? findsOneWidget : findsNothing);
+
+        await open();
+        final copy = find.text('Copy username').hitTestable();
+        expect(copy, findsOneWidget);
+        await tester.tap(copy);
+        await tester.pumpAndSettle();
+        expect(copied, ['alice']);
+        expect(find.text('Copy username'), findsNothing);
+        expect(find.byType(ChatsScreen), findsOneWidget);
+        expect(app.location, AppRoutes.chats);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('hub report actions at $size, text $scale', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final area = FakeTasteRepository(
+        const TasteUnavailable(introductionId: 'i-1'),
+      );
+      final app = _App(taste: true, area: area);
+      await app.pump(tester);
+      await app.go(tester, AppRoutes.taste);
+
+      Future<void> open() async {
+        await _tap(tester, 'Report this person');
+        // The sheet lies over the bar, wherever its list is scrolled to.
+        expect(find.byType(RelayNavBar).hitTestable(), findsNothing);
+      }
+
+      await open();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Why do you report this person?'), findsNothing);
+      expect(find.byType(TasteHubScreen), findsOneWidget);
+      expect(find.byType(RelayNavBar), findsOneWidget);
+      expect(app.location, AppRoutes.taste);
+      expect(area.called('report'), isEmpty);
+
+      await open();
+      final cancel = find.widgetWithText(RelayButton, 'Cancel');
+      await tester.ensureVisible(cancel);
+      await tester.pumpAndSettle();
+      expect(cancel.hitTestable(), findsOneWidget);
+      await tester.tap(cancel.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Why do you report this person?'), findsNothing);
+      expect(area.called('report'), isEmpty);
+
+      await open();
+      final reason = find.text('Something else');
+      await tester.ensureVisible(reason);
+      await tester.pumpAndSettle();
+      expect(reason.hitTestable(), findsOneWidget);
+      await tester.tap(reason.hitTestable());
+      await tester.pumpAndSettle();
+      final next = find.widgetWithText(RelayButton, 'Continue');
+      await tester.ensureVisible(next);
+      await tester.pumpAndSettle();
+      expect(next.hitTestable(), findsOneWidget);
+      await tester.tap(next.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Reason: Something else'), findsOneWidget);
+      await _tap(tester, 'Report and block');
+      expect(area.called('report'), ['report i-1 other']);
+      expect(app.location, AppRoutes.taste);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('stored look is on the first app frame', (tester) async {
     final app = _App(initialLook: RelayLook.sunset);
     addTearDown(app.container.dispose);
