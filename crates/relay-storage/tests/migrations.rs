@@ -5,7 +5,8 @@ mod common;
 
 use relay_domain::SequenceNumber;
 use relay_storage::{
-    Draft, DraftSaved, PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store,
+    ConfirmedMessage, Draft, DraftSaved, PendingSend, PendingStatus, Reminder, ReminderAdded,
+    SCHEMA_VERSION, SaveMessageResult, StorageError, Store,
 };
 
 const KEY: [u8; 32] = [21; 32];
@@ -711,6 +712,169 @@ fn v9_upgrade_keeps_every_row_and_adds_two_empty_tables() {
     assert_eq!(all_rows(&path), before);
     drop(Store::open(&path, &KEY).unwrap());
     assert_eq!(all_rows(&path), before);
+}
+
+#[test]
+fn v9_fixture_matches_released_schema_and_populates_every_table() {
+    // These nine migration files are unchanged from tag v0.3.0.
+    let migrations = [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_read_state.sql"),
+        include_str!("../migrations/0003_receipt_cursors.sql"),
+        include_str!("../migrations/0004_drafts.sql"),
+        include_str!("../migrations/0005_conversation_created_at.sql"),
+        include_str!("../migrations/0006_contact_state.sql"),
+        include_str!("../migrations/0007_deleted_authors.sql"),
+        include_str!("../migrations/0008_taste.sql"),
+        include_str!("../migrations/0009_can_report.sql"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let released = dir.path().join("released.db");
+    let historical = dir.path().join("historical.db");
+    fixture(&released, &migrations.concat(), 9);
+    fixture(&historical, include_str!("fixtures/v9.sql"), 9);
+    let schema = |path: &std::path::Path| -> Vec<(String, String, String)> {
+        raw(path)
+            .prepare("SELECT type, name, coalesce(sql, '') FROM sqlite_master ORDER BY type, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(schema(&historical), schema(&released));
+    let conn = raw(&historical);
+    for (kind, table, _) in schema(&historical) {
+        if kind == "table" {
+            let count: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert!(count > 0, "empty table: {table}");
+        }
+    }
+}
+
+#[test]
+fn v9_upgrade_can_use_the_store_and_sign_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v9.sql"), 9);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    let chat = BOB.parse().unwrap();
+    let session = DAN.parse().unwrap();
+    let own = "00000000-0000-0000-0000-0000000000a0".parse().unwrap();
+    let saved = "00000000-0000-0000-0000-000000000101".parse().unwrap();
+    let chats = store.conversations().unwrap();
+    assert_eq!(chats.len(), 2);
+    let deleted = chats.iter().find(|c| c.id == DAN.parse().unwrap()).unwrap();
+    assert!(deleted.peer_deleted);
+    assert!(deleted.contact_state.unwrap().blocked_by_me);
+    assert_eq!(store.page(chat, None, 10).unwrap().len(), 3);
+    assert_eq!(cursors(&path), vec![(2, 1, 3, 2), (0, 0, 0, 0)]);
+    let receipts = store.receipt_cursors(chat).unwrap().unwrap();
+    assert_eq!(receipts.synced_read_sequence, SequenceNumber(1));
+    assert_eq!(receipts.peer_delivered_sequence, SequenceNumber(3));
+    assert_eq!(receipts.peer_read_sequence, SequenceNumber(2));
+    assert_eq!(
+        store.draft(chat, session).unwrap().unwrap().body,
+        b"hi".to_vec()
+    );
+    assert_eq!(
+        store.taste_membership().unwrap().as_deref(),
+        Some("membership")
+    );
+    assert_eq!(store.taste_cards("membership").unwrap(), ["payload"]);
+    assert_eq!(
+        store.taste_answers("membership", true).unwrap()[0].revision,
+        2
+    );
+    assert_eq!(
+        store.taste_picture("membership", "hash").unwrap(),
+        Some(vec![1, 2])
+    );
+
+    // Simulate confirmations in queue order; the failed send needs an explicit retry.
+    let queued = store.list_in_creation_order().unwrap();
+    assert_eq!(queued, expected_pending());
+    for (index, send) in queued.iter().enumerate() {
+        if send.status == PendingStatus::Failed {
+            assert_eq!(store.requeue(send.client_message_id).unwrap(), Some(chat));
+            let again = store.list_in_creation_order().unwrap();
+            let again = again
+                .iter()
+                .find(|s| s.client_message_id == send.client_message_id)
+                .unwrap();
+            assert_eq!(again.status, PendingStatus::Pending);
+            assert_eq!((again.attempts, &again.last_error), (0, &None));
+        }
+        let confirmed = ConfirmedMessage {
+            id: format!("00000000-0000-0000-0000-{:012x}", 0x501 + index)
+                .parse()
+                .unwrap(),
+            conversation_id: send.conversation_id,
+            sender_id: own,
+            client_message_id: send.client_message_id,
+            sequence_number: SequenceNumber(if index == 2 { 1 } else { 4 + index as u64 }),
+            body: send.body.clone(),
+            created_at: "2026-12-02T00:00:00Z".into(),
+            parked: false,
+        };
+        store.upsert_confirmed(&confirmed, own).unwrap();
+        assert_eq!(store.list_in_creation_order().unwrap().len(), 2 - index);
+    }
+    assert_eq!(
+        store
+            .save_message(session, chat, saved, "2026-12-02T00:00:00.000Z")
+            .unwrap(),
+        SaveMessageResult::Saved
+    );
+    let reminder = Reminder {
+        id: "aaaaaaaa22".into(),
+        text: "Remember".into(),
+        due_at: 1_798_700_000,
+        offset_minutes: 0,
+        conversation_id: None,
+        shared: false,
+        done_at: None,
+        created_at: 1_798_699_000,
+    };
+    assert_eq!(
+        store.add_reminder(&reminder, None).unwrap(),
+        ReminderAdded::Stored
+    );
+    drop(store);
+
+    let mut store = Store::open(&path, &KEY).unwrap();
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    assert_eq!(store.page(chat, None, 10).unwrap().len(), 5);
+    assert!(store.saved_ids(session).unwrap().contains(&saved));
+    assert_eq!(store.reminders().unwrap(), std::slice::from_ref(&reminder));
+    assert!(store.end_session(session, || true).unwrap());
+    assert_eq!(store.draft(chat, session).unwrap(), None);
+    assert!(store.saved_ids(session).unwrap().is_empty());
+    assert_eq!(store.taste_membership().unwrap(), None);
+    assert_eq!(store.reminders().unwrap(), [reminder]);
+    drop(store);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.draft(chat, session).unwrap(), None);
+    assert!(store.saved_ids(session).unwrap().is_empty());
+    assert_eq!(store.taste_membership().unwrap(), None);
+    assert_eq!(store.reminders().unwrap().len(), 1);
+    drop(store);
+    let conn = raw(&path);
+    for table in [
+        "drafts",
+        "saved_messages",
+        "taste_membership",
+        "taste_cards",
+        "taste_answers",
+        "taste_pictures",
+    ] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
 }
 
 /// The first table of step 0010 is already there when its second one fails.

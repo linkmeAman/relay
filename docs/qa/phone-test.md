@@ -39,6 +39,41 @@ and the version shown in Settings.
   `<handle A>`, `<handle B>`, `<email A>`, `<email B>`, `<unknown handle>`,
   `<masked email>`, `<version>`, `<device name>`.
 
+## Update from the version before
+
+Run this separately from the fresh install below, before sharing the new APK.
+If anything is missing or a step fails, stop and record the failure; don't
+uninstall the app or clear its data.
+
+**State:** phone 1 has the published `v0.3.0` app, signed in as `<account A>`,
+with an existing chat with `<account B>`. Phone 2 is signed in as `<account B>`.
+
+1. **Prepare offline:** on phone 1, open the chat and turn on airplane mode.
+   If using `adb reverse`, remove it too (section 8). Send a distinctive
+   message, type a different, unsent draft, then go back to Chats.
+   - **Expected:** the message is waiting with a clock, and the draft remains
+     when the chat is reopened.
+   - **Result:** [ ] Pass [ ] Fail
+2. **Install the update:** keep phone 1 offline and install the verified new
+   APK over the existing app without uninstalling, for example with
+   `adb install -r relay-v<version>-android.apk`. Open Relay.
+   - **Expected:** the update installs and opens without asking for sign-in;
+     Chats still shows the existing chat.
+   - **Result:** [ ] Pass [ ] Fail
+3. **Check local data:** open the chat on phone 1.
+   - **Expected:** the existing messages, unsent draft and waiting message are
+     still there; the waiting message still has a clock.
+   - **Result:** [ ] Pass [ ] Fail
+4. **Send the waiting message:** turn airplane mode off and restore any
+   `adb reverse`. Check the chat on both phones.
+   - **Expected:** the waiting message changes to sent and appears exactly
+     once on phone 2; the draft remains unsent on phone 1.
+   - **Result:** [ ] Pass [ ] Fail
+5. **Save a message:** on phone 1, long-press a sent text message and tap
+   **Save**, then tap **Open** in the "Saved" confirmation.
+   - **Expected:** **Saved messages** opens and shows that message.
+   - **Result:** [ ] Pass [ ] Fail
+
 ## 1. Install the APK from the GitHub release
 
 **State:** phone 1 and phone 2 have no Relay install and no account.
