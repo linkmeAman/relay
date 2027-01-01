@@ -45,8 +45,10 @@ Run this separately from the fresh install below, before sharing the new APK.
 If anything is missing or a step fails, stop and record the failure; don't
 uninstall the app or clear its data.
 
-**State:** phone 1 has the published `v0.3.0` app, signed in as `<account A>`,
-with an existing chat with `<account B>`. Phone 2 is signed in as `<account B>`.
+**State:** phone 1 has the published app of the version it updates from,
+signed in as `<account A>`, with an existing chat with `<account B>`. Coming
+from `v0.4.0` or later it also has Campfire progress. Phone 2 is signed in as
+`<account B>`.
 
 1. **Prepare offline:** on phone 1, open the chat and turn on airplane mode.
    If using `adb reverse`, remove it too (section 8). Send a distinctive
@@ -62,7 +64,9 @@ with an existing chat with `<account B>`. Phone 2 is signed in as `<account B>`.
    - **Result:** [ ] Pass [ ] Fail
 3. **Check local data:** open the chat on phone 1.
    - **Expected:** the existing messages, unsent draft and waiting message are
-     still there; the waiting message still has a clock.
+     still there; the waiting message still has a clock. Coming from `v0.4.0` or
+     later, open Campfire, check that its progress remains and return to the
+     chat.
    - **Result:** [ ] Pass [ ] Fail
 4. **Send the waiting message:** turn airplane mode off and restore any
    `adb reverse`. Check the chat on both phones.
@@ -72,6 +76,30 @@ with an existing chat with `<account B>`. Phone 2 is signed in as `<account B>`.
 5. **Save a message:** on phone 1, long-press a sent text message and tap
    **Save**, then tap **Open** in the "Saved" confirmation.
    - **Expected:** **Saved messages** opens and shows that message.
+   - **Result:** [ ] Pass [ ] Fail
+
+## Play without an account
+
+Run this separately on a fresh install of the verified APK, with no server
+configured. Turn off the network.
+
+1. Tap **Play without an account**, make a move and use **Hint**.
+   - **Expected:** the puzzle and hint work without a connection or server.
+   - **Result:** [ ] Pass [ ] Fail
+2. Go Back, return to the puzzle, then close and restart the app and open it again.
+   - **Expected:** Back returns to the first page and the progress remains.
+   - **Result:** [ ] Pass [ ] Fail
+3. Choose **Clear guest progress** in the puzzle menu and confirm.
+   - **Expected:** guest progress is removed.
+   - **Result:** [ ] Pass [ ] Fail
+4. Make new guest progress, reconnect, configure the server and sign in with an
+   account that hasn't played today's puzzle on this phone. Decline the save
+   prompt, then save guest progress from the puzzle menu.
+   - **Expected:** the progress is saved to the signed-in account on this phone;
+     the guest copy remains.
+   - **Result:** [ ] Pass [ ] Fail
+5. Sign out and return to guest play.
+   - **Expected:** guest progress remains playable after sign-out.
    - **Result:** [ ] Pass [ ] Fail
 
 ## 1. Install the APK from the GitHub release
