@@ -60,6 +60,9 @@ jobs:
       - name: Run server restore tests (ADR-082)
         run: python3 scripts/test_restore_server.py RefusalTest
 
+      - name: Run backup status tests (ADR-082)
+        run: python3 scripts/test_backup_status.py
+
       - name: Check the update announcement (ADR-074)
         if: github.event_name != 'pull_request'
         run: python3 .github/scripts/update_offer.py check --base HEAD
