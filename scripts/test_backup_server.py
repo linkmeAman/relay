@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for ADR-082. Run with python3 -m unittest scripts/test_backup_server.py."""
 
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -105,8 +107,8 @@ printf '%s' "$data"
         self.config_path.write_text(json.dumps(self.config))
         self.config_path.chmod(0o600)
 
-    def run_backup(self, fail="", timeout=15):
-        return subprocess.run([sys.executable, str(SCRIPT), str(self.config_path)],
+    def run_backup(self, fail="", timeout=15, daily=False):
+        return subprocess.run([sys.executable, str(SCRIPT), str(self.config_path), *(["--daily"] if daily else [])],
                               env={**self.env, "FAIL": fail}, capture_output=True, text=True, timeout=timeout)
 
     def copies(self):
@@ -120,6 +122,40 @@ printf '%s' "$data"
 
 
 class BackupTest(BackupFixture, unittest.TestCase):
+    def test_interrupted_first_cleanup_stops_capture(self):
+        errors = io.StringIO()
+        with mock.patch.object(sys, "argv", [str(SCRIPT), str(self.config_path)]), \
+             mock.patch.object(backup.signal, "signal"), \
+             mock.patch.object(backup, "cleanup", side_effect=[backup.Failure("backup interrupted"), None]) as cleanup, \
+             mock.patch.object(backup, "capture") as capture, contextlib.redirect_stderr(errors):
+            self.assertEqual(backup.main(), 1)
+        capture.assert_not_called()
+        self.assertEqual(cleanup.call_count, 2)
+        self.assertIn("FAIL backup interrupted", errors.getvalue())
+
+    def test_failure_record_write_error_keeps_original_reason(self):
+        errors = io.StringIO()
+        with mock.patch.object(sys, "argv", [str(SCRIPT), str(self.config_path)]), \
+             mock.patch.object(backup.signal, "signal"), \
+             mock.patch.object(backup, "cleanup", return_value=None), \
+             mock.patch.object(backup, "capture", side_effect=backup.Failure("transfer failed")), \
+             mock.patch.object(backup, "write_json", side_effect=OSError("disk full")), \
+             contextlib.redirect_stderr(errors):
+            self.assertEqual(backup.main(), 1)
+        self.assertIn("FAIL transfer failed", errors.getvalue())
+
+    def test_failed_cleanup_and_unreadable_copies_keep_original_reason(self):
+        errors = io.StringIO()
+        with mock.patch.object(sys, "argv", [str(SCRIPT), str(self.config_path)]), \
+             mock.patch.object(backup.signal, "signal"), \
+             mock.patch.object(backup, "cleanup", side_effect=[None, OSError("cleanup")]), \
+             mock.patch.object(backup, "capture", side_effect=backup.Failure("transfer failed")), \
+             mock.patch.object(backup, "newest_copy", side_effect=OSError("unreadable")), \
+             contextlib.redirect_stderr(errors):
+            self.assertEqual(backup.main(), 1)
+        self.assertIn("FAIL transfer failed; retention cleanup failed; newest copy unknown", errors.getvalue())
+        self.assertIn("transfer failed", json.loads((self.dest / "last-failure.json").read_text())["reason"])
+
     def test_success_and_private_metadata(self):
         self.config["files"]["more_settings"] = str(self.settings)
         self.save_config()
@@ -189,6 +225,26 @@ class BackupTest(BackupFixture, unittest.TestCase):
         self.assertNotEqual(self.run_backup().returncode, 0)
         self.root.chmod(0o700)
 
+    def test_local_paths_must_be_absolute(self):
+        for field in ("destination", "ssh_key", "host_keys"):
+            with self.subTest(field=field):
+                original = self.config[field]
+                self.config[field] = "relative/path"
+                self.save_config()
+                result = self.run_backup()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"FAIL {field} must be an absolute local path", result.stderr)
+                self.config[field] = original
+        self.save_config()
+
+    def test_local_paths_expand_home(self):
+        self.env["HOME"] = str(self.root)
+        self.config.update(destination="~/copies", ssh_key="~/key", host_keys="~/known hosts")
+        self.save_config()
+        result = self.run_backup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.copies()), 1)
+
     def test_lock(self):
         process = subprocess.Popen([sys.executable, str(SCRIPT), str(self.config_path)],
                                    env={**self.env, "FAIL": "hold"}, stdout=subprocess.PIPE,
@@ -198,8 +254,15 @@ class BackupTest(BackupFixture, unittest.TestCase):
         while not (self.root / "marker").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue((self.root / "marker").exists())
+        failure = self.dest / "last-failure.json"
+        failure.write_text('{"reason": "previous failure"}')
         result = self.run_backup()
+        self.assertNotEqual(result.returncode, 0)
         self.assertIn("another backup is running", result.stderr)
+        result = self.run_backup(daily=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout + result.stderr, "")
+        self.assertEqual(json.loads(failure.read_text())["reason"], "previous failure")
         (self.root / "release").touch()
         _, stderr = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 0, stderr)
@@ -216,6 +279,10 @@ class BackupTest(BackupFixture, unittest.TestCase):
         while not (self.root / "marker").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue((self.root / "marker").exists())
+        concurrent = self.run_backup(daily=True)
+        self.assertEqual(concurrent.returncode, 0)
+        self.assertEqual(concurrent.stdout + concurrent.stderr, "")
+        self.assertFalse((self.dest / "last-failure.json").exists())
         process.terminate()
         (self.root / "release").touch()
         stdout, stderr = process.communicate(timeout=10)

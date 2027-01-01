@@ -15,9 +15,24 @@ age-keygen -y "$HOME/relay-private/age-identity"
 
 Put the displayed public recipient in the backup configuration. Make two protected offline copies of the identity in separate places; verify both can be read on a trusted device. Never put the identity on the server or on the Mac that holds the copies, not even for a short time. Losing it means losing every encrypted copy.
 
-The backup command has an example configuration: `python3 scripts/backup-server.py --example-config`. Save a filled-in JSON file in a private directory with mode 0600. Set the destination to a private folder on the Mac, the SSH key and verified host-key file to private files, the database and PostgreSQL connection fields to the deployed database, the server release to its actual release, and `files.settings` to the absolute settings file path. Any further file the server needs can be added to `files` under its own short name. Update the release field when the server changes. Use only the public age recipient. Do not list token keys. Install the commands named in the backup script on the server and arrange password-free PostgreSQL access for the restricted backup account. Verify the SSH host key through a trusted separate channel; do not accept an unverified key. Inventory other databases, extensions, tablespaces, disk space and the deployed platform before relying on the copy; unsupported inventory stops the backup.
+The backup command has an example configuration: `python3 scripts/backup-server.py --example-config`. Save a filled-in JSON file in a private directory with mode 0600. Set the destination to a private folder on the Mac, the SSH key and verified host-key file to private files (all three local paths must be absolute after expanding `~`), the database and PostgreSQL connection fields to the deployed database, the server release to its actual release, and `files.settings` to the absolute settings file path. Any further file the server needs can be added to `files` under its own short name. Update the release field when the server changes. Use only the public age recipient. Do not list token keys. Install the commands named in the backup script on the server and arrange password-free PostgreSQL access for the restricted backup account. Verify the SSH host key through a trusted separate channel; do not accept an unverified key. Inventory other databases, extensions, tablespaces, disk space and the deployed platform before relying on the copy; unsupported inventory stops the backup.
 
-Run `python3 scripts/backup-server.py <private-config-file>` once a day, or at the next wake if the Mac slept. Check its result each time. A failed copy does not replace the previous good one. Copies expire after 35 days, but a sleeping Mac cannot delete them until it wakes. Automatic scheduling and status reporting are separate work and are not provided by this runbook yet.
+Save the private configuration as `~/.config/relay/backup.json` for the scheduled job. From the repository root, install the LaunchAgent:
+
+```sh
+mkdir -p ~/Library/LaunchAgents && python3 -c 'import pathlib, plistlib, sys; p=plistlib.loads(pathlib.Path("scripts/relay-backup.plist").read_bytes()); p["ProgramArguments"][0]=sys.executable; p["ProgramArguments"][1]=str(pathlib.Path.cwd()/"scripts/backup-server.py"); pathlib.Path(sys.argv[1]).write_bytes(plistlib.dumps(p))' "$HOME/Library/LaunchAgents/org.relay.daily-backup.plist" && launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.relay.daily-backup.plist"
+```
+
+Keep the repository at that path. The job starts every hour, at the next wake if starts were missed, and when loaded. It makes one good copy per local day from 3:00 a.m. to 3:00 a.m., retrying on later starts if needed. Run `python3 scripts/backup-status.py` from the repository root: it reports the newest intact copy's start and age, whether today's copy is missing, and the last recorded failure if readable. Failure history is only a hint; status succeeds exactly when today's copy is good. Before the first run after 3:00, today's copy is missing. Investigate missing copies promptly. Copies expire after 35 days; a sleeping Mac cannot delete them until it wakes.
+
+To switch off scheduling, run:
+
+```sh
+launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.relay.daily-backup.plist"
+rm "$HOME/Library/LaunchAgents/org.relay.daily-backup.plist"
+```
+
+The decryption identity must never be on this Mac. These logical copies do not provide the continuous WAL archiving and periodic base backups required by OPS-027; ADR-082 leaves those for stage 2, and the G7 requirement remains open.
 
 The destination must be an empty folder or the backup script's own folder marked with `.relay-backup`. The backup refuses to run if Memes or account deletion is enabled, if a listed file contains token keys, or if a line of the settings file is not one plain `NAME=value`.
 

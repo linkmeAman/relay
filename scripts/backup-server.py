@@ -56,6 +56,18 @@ def private(path, directory=False):
         raise Failure("config, key, host key and destination must be private and owned by the current user")
 
 
+def local_path(value, name):
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise Failure(f"{name} must be an absolute local path")
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError:
+        raise Failure(f"{name} must be an absolute local path")
+    if not path.is_absolute():
+        raise Failure(f"{name} must be an absolute local path")
+    return path
+
+
 def load_config(config):
     if not isinstance(config, dict) or set(config) != set(EXAMPLE):
         raise Failure("invalid configuration fields")
@@ -75,6 +87,7 @@ def load_config(config):
             or any(not isinstance(x, str) or not x.startswith("/") or "\x00" in x for x in files.values())):
         raise Failure("settings must be an absolute server path")
     for key in ("ssh_key", "host_keys"):
+        config[key] = str(local_path(config[key], key))
         private(Path(config[key]))
     return config
 
@@ -194,7 +207,8 @@ def sync_dir(path):
 def good_copy(path):
     try:
         started = dt.datetime.strptime(path.name, FORMAT).replace(tzinfo=dt.timezone.utc)
-        if path.is_symlink() or not path.is_dir() or not stat.S_ISREG((path / "manifest.json").lstat().st_mode):
+        if (started.strftime(FORMAT) != path.name or path.is_symlink() or not path.is_dir()
+                or not stat.S_ISREG((path / "manifest.json").lstat().st_mode)):
             return None
         manifest = json.loads((path / "manifest.json").read_text())
         items = manifest["items"]
@@ -221,6 +235,14 @@ def newest_copy(destination):
         if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", path.name) and (started := good_copy(path)):
             return started
     return None
+
+
+def current_scheduled_day(latest, now):
+    if latest is None or latest > now:
+        return False
+    local_latest, local_now = latest.astimezone(), now.astimezone()
+    return (local_latest.date() - dt.timedelta(days=local_latest.hour < 3)
+            == local_now.date() - dt.timedelta(days=local_now.hour < 3))
 
 
 def remove(path):
@@ -375,6 +397,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", nargs="?", default="~/.config/relay/backup.json")
     parser.add_argument("--example-config", action="store_true")
+    parser.add_argument("--daily", action="store_true", help="skip a successful copy in the current scheduled day")
     args = parser.parse_args()
     if args.example_config:
         print(json.dumps(EXAMPLE, indent=2))
@@ -392,11 +415,9 @@ def main():
             private(config_path)
             config = json.loads(config_path.read_text())
             value = config["destination"]
-            if not isinstance(value, str) or not value or "\x00" in value:
-                raise ValueError()
-            destination = Path(value).expanduser()
         except Exception:
             raise Failure("cannot read a private configuration and destination")
+        destination = local_path(value, "destination")
         try:
             destination.mkdir(mode=0o700, parents=True, exist_ok=True)
             private(destination, True)
@@ -415,15 +436,27 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                if args.daily:
+                    return 0  # the running copy counts; the next hourly start looks again
                 raise Failure("another backup is running")
             started = dt.datetime.now(dt.timezone.utc)
             failure = None
+            reason_unknown = False
             try:
+                cleanup_failed = False
                 try:
-                    cleanup(destination, started)
+                    latest = cleanup(destination, started)
+                except Failure:
+                    raise
                 except Exception:
-                    pass  # retry below and report any cleanup failure
+                    cleanup_failed = True
+                    latest = newest_copy(destination)
                 config = load_config(config)
+                if args.daily and current_scheduled_day(latest, started):
+                    if cleanup_failed:
+                        cleanup(destination, started)
+                    print("Not due")
+                    return 0
                 stamp = capture(config, destination, started)
             except Exception as error:
                 failure = error
@@ -435,13 +468,25 @@ def main():
                     failure = Failure(first + "; retention cleanup failed")
                 else:
                     failure = error
-                latest = newest_copy(destination)
+                try:
+                    latest = newest_copy(destination)
+                except OSError:
+                    latest = None
+                    reason_unknown = True
             if failure:
                 reason = str(failure) if isinstance(failure, Failure) else "backup or cleanup failed"
-                reason += stale_warning(latest, dt.datetime.now(dt.timezone.utc))
-                write_json(destination / "last-failure.json", {"started": started.strftime(FORMAT), "reason": reason})
+                reason += ("; newest copy unknown" if reason_unknown
+                           else stale_warning(latest, dt.datetime.now(dt.timezone.utc)))
+                try:
+                    write_json(destination / "last-failure.json", {"started": started.strftime(FORMAT), "reason": reason})
+                except OSError:
+                    pass
                 raise Failure(reason)
-            (destination / "last-failure.json").unlink(missing_ok=True)
+            failure_path = destination / "last-failure.json"
+            try:
+                os.replace(failure_path, destination / "failure-history.json")
+            except OSError:
+                pass
             sync_dir(destination)
         print(f"OK {stamp}")
         return 0
