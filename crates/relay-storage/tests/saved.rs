@@ -269,6 +269,35 @@ fn save_search_unsave_reset_parking_and_session_fence() {
 }
 
 #[test]
+fn an_own_message_says_whether_the_peer_was_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("db"), &[11; 32]).unwrap();
+    let session = id(4);
+    store.begin_session(session).unwrap();
+    let mut chat = conversation();
+    store.upsert_conversation(&chat).unwrap();
+    let mut own = message(1, "own");
+    own.sender_id = id(3);
+    store.upsert_confirmed(&own, id(3)).unwrap();
+    store
+        .upsert_confirmed(&message(2, "theirs"), id(3))
+        .unwrap();
+    assert_eq!(save(&mut store, session, 1), SaveMessageResult::Saved);
+    assert_eq!(save(&mut store, session, 2), SaveMessageResult::Saved);
+    for row in entries(&store, session, None) {
+        assert!(!row.available.unwrap().peer_deleted);
+    }
+    chat.peer_deleted = true;
+    store.upsert_conversation(&chat).unwrap();
+    let rows = entries(&store, session, None);
+    assert!(rows[0].available.is_none());
+    let content = rows[1].available.as_ref().unwrap();
+    assert!(content.sender_is_me);
+    assert!(content.peer_deleted);
+    assert_eq!(content.peer_name.as_deref(), Some("peer"));
+}
+
+#[test]
 fn pending_failed_and_history_window() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("db"), &[2; 32]).unwrap();

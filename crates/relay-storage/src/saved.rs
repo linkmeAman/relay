@@ -38,6 +38,8 @@ pub struct SavedMessage {
 pub struct SavedMessageContent {
     /// The chat-list name, if the conversation is known.
     pub peer_name: Option<String>,
+    /// Whether the peer is known to be deleted.
+    pub peer_deleted: bool,
     /// Whether the signed-in user sent the message.
     pub sender_is_me: bool,
     /// Up to 500 Unicode scalar values, around the first search hit when present.
@@ -249,7 +251,7 @@ impl Store {
         conversation: Option<ConversationId>,
         query: Option<&str>,
     ) -> Result<Vec<SavedMessage>, StorageError> {
-        let mut stmt = self.conn.prepare("SELECT s.message_id, s.conversation_id, s.saved_at, m.body, m.sender_id, m.created_at, c.peer_handle FROM saved_messages s LEFT JOIN messages m ON m.id = s.message_id AND m.conversation_id = s.conversation_id AND m.parked = 0 LEFT JOIN conversations c ON c.id = s.conversation_id WHERE s.session_id = ?1 AND (?2 IS NULL OR s.conversation_id = ?2) AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?3 AND value = ?1) ORDER BY s.rowid DESC LIMIT 500")?;
+        let mut stmt = self.conn.prepare("SELECT s.message_id, s.conversation_id, s.saved_at, m.body, m.sender_id, m.created_at, c.peer_handle, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = c.id AND a.actor_id = c.peer_user_id) FROM saved_messages s LEFT JOIN messages m ON m.id = s.message_id AND m.conversation_id = s.conversation_id AND m.parked = 0 LEFT JOIN conversations c ON c.id = s.conversation_id WHERE s.session_id = ?1 AND (?2 IS NULL OR s.conversation_id = ?2) AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?3 AND value = ?1) ORDER BY s.rowid DESC LIMIT 500")?;
         let rows = stmt.query_map(
             params![
                 session.to_string(),
@@ -266,6 +268,7 @@ impl Store {
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, bool>(7)?,
                 ))
             },
         )?;
@@ -276,7 +279,16 @@ impl Store {
         let own = own.to_string();
         let mut result = Vec::new();
         for row in rows {
-            let (message_id, conversation_id, saved_at, body, sender, sent_at, peer_name) = row?;
+            let (
+                message_id,
+                conversation_id,
+                saved_at,
+                body,
+                sender,
+                sent_at,
+                peer_name,
+                peer_deleted,
+            ) = row?;
             let available = if let Some(body) = body {
                 let text = String::from_utf8_lossy(&body);
                 let hit = match &needle {
@@ -288,6 +300,7 @@ impl Store {
                 };
                 Some(SavedMessageContent {
                     peer_name,
+                    peer_deleted,
                     sender_is_me: sender.as_deref() == Some(own.as_str()),
                     text: excerpt(&text, hit),
                     sent_at: sent_at.ok_or(StorageError::Corrupt)?,

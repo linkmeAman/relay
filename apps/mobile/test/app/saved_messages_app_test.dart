@@ -213,6 +213,7 @@ class _Engine extends FakeRustLibApi {
               messageId: id,
               conversationId: 'c-1',
               peerName: 'alice',
+              peerDeleted: false,
               senderIsMe: false,
               text: text(int.parse(id.substring(2))),
               sentAt: '2026-12-08T10:04:00Z',

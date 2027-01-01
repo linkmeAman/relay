@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/app_router.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/components/relay_avatar.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/theme/relay_look.dart';
@@ -33,16 +35,22 @@ class _Account extends Notifier<bool> {
   void change() => state = true;
 }
 
-SavedMessage item(String id, String chat, String name, String text) =>
-    SavedMessage(
-      messageId: id,
-      conversationId: chat,
-      peerName: name,
-      senderIsMe: false,
-      text: text,
-      sentAt: DateTime.utc(2026, 12, 20),
-      savedAt: DateTime.utc(2026, 12, 21),
-    );
+SavedMessage item(
+  String id,
+  String chat,
+  String? name,
+  String text, {
+  bool deleted = false,
+}) => SavedMessage(
+  messageId: id,
+  conversationId: chat,
+  peerName: name,
+  peerDeleted: deleted,
+  senderIsMe: false,
+  text: text,
+  sentAt: DateTime.utc(2026, 12, 20),
+  savedAt: DateTime.utc(2026, 12, 21),
+);
 
 UnavailableSavedMessage missing(String id) => UnavailableSavedMessage(
   messageId: id,
@@ -213,7 +221,7 @@ void main() {
     addTearDown(saved.changes.close);
     await pumpPage(tester, saved);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Bob'));
+    await tester.tap(find.widgetWithText(ChoiceChip, '@Bob'));
     await tester.pumpAndSettle();
     expect(find.text('First message'), findsNothing);
     expect(find.text('Second message'), findsOneWidget);
@@ -232,6 +240,106 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved.saveCalls, 1);
     expect(find.text('Second message'), findsOneWidget);
+  });
+
+  testWidgets('entries and filters name people like every other page', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(800, 1600)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final saved = FakeSavedMessagesRepository()
+      ..items.addAll([
+        item('m1', 'c-1', 'mika', 'From Mika'),
+        item('m2', 'c-2', 'gone', 'To somebody', deleted: true),
+        item('m3', 'c-3', null, 'From nobody known'),
+      ]);
+    addTearDown(saved.changes.close);
+    await pumpPage(tester, saved);
+    await tester.pumpAndSettle();
+    for (final (name, text, avatar) in [
+      ('@mika', 'From Mika', 'mika'),
+      ('Deleted user', 'To somebody', null),
+      ('Unknown person', 'From nobody known', null),
+    ]) {
+      expect(find.widgetWithText(ChoiceChip, name), findsOneWidget);
+      final entry = find.ancestor(
+        of: find.text(text),
+        matching: find.byType(InkWell),
+      );
+      expect(
+        find.descendant(of: entry, matching: find.text(name)),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<RelayAvatar>(
+              find.descendant(of: entry, matching: find.byType(RelayAvatar)),
+            )
+            .handle,
+        avatar,
+      );
+    }
+    expect(find.text('mika'), findsNothing);
+    expect(find.textContaining('gone'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Deleted user'));
+    await tester.pumpAndSettle();
+    expect(find.text('To somebody'), findsOneWidget);
+    expect(find.text('From Mika'), findsNothing);
+  });
+
+  testWidgets('the @ stays in front of the name from right to left', (
+    tester,
+  ) async {
+    final saved = FakeSavedMessagesRepository()
+      ..items.add(item('m1', 'c-1', 'mika', 'From Mika'));
+    addTearDown(saved.changes.close);
+    await pumpPage(tester, saved, direction: TextDirection.rtl);
+    await tester.pumpAndSettle();
+    expect(find.text('\u2066@mika\u2069'), findsOneWidget);
+  });
+
+  testWidgets('the search field is its own target for a screen reader', (
+    tester,
+  ) async {
+    final saved = FakeSavedMessagesRepository()
+      ..items.addAll([
+        item('m1', 'c-1', 'mika', 'From Mika'),
+        item('m2', 'c-2', 'bob', 'From Bob'),
+      ]);
+    addTearDown(saved.changes.close);
+    final semantics = tester.ensureSemantics();
+    await pumpPage(tester, saved);
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final node = find.semantics
+        .byPredicate((node) => node.flagsCollection.isTextField)
+        .evaluate()
+        .single;
+    expect(
+      node,
+      isSemantics(
+        label: 'Search saved messages',
+        isTextField: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+      ),
+    );
+    var area = node.rect;
+    for (SemanticsNode? at = node; at != null; at = at.parent) {
+      if (at.transform case final transform?) {
+        area = MatrixUtils.transformRect(transform, area);
+      }
+    }
+    // The root counts in physical pixels.
+    final ratio = tester.view.devicePixelRatio;
+    final drawn = tester.getRect(field);
+    expect(area.top / ratio, moreOrLessEquals(drawn.top, epsilon: 0.01));
+    expect(area.bottom / ratio, moreOrLessEquals(drawn.bottom, epsilon: 0.01));
+    expect(area.left / ratio, moreOrLessEquals(drawn.left, epsilon: 0.01));
+    expect(area.right / ratio, moreOrLessEquals(drawn.right, epsilon: 0.01));
+    semantics.dispose();
   });
 
   testWidgets('unavailable entries load independently and removal asks once', (

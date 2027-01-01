@@ -697,6 +697,7 @@ void main() {
             messageId: 'm-2',
             conversationId: 'c-1',
             peerName: 'alice',
+            peerDeleted: true,
             senderIsMe: true,
             text: 'Second',
             sentAt: '2026-12-08T10:04:00Z',
@@ -705,6 +706,7 @@ void main() {
           bridge_chat.SavedMessageItem(
             messageId: 'm-1',
             conversationId: 'c-2',
+            peerDeleted: false,
             senderIsMe: false,
             text: 'First',
             sentAt: '2026-12-07T10:04:00Z',
@@ -728,12 +730,14 @@ void main() {
       expect(first.messageId, 'm-2');
       expect(first.conversationId, 'c-1');
       expect(first.peerName, 'alice');
+      expect(first.peerDeleted, isTrue);
       expect(first.senderIsMe, isTrue);
       expect(first.text, 'Second');
       expect(first.sentAt.toUtc(), DateTime.utc(2026, 12, 8, 10, 4));
       expect(first.savedAt.toUtc(), DateTime.utc(2026, 12, 9, 10, 4));
       expect(second.messageId, 'm-1');
       expect(second.peerName, isNull);
+      expect(second.peerDeleted, isFalse);
       expect(second.senderIsMe, isFalse);
       final missing = page.unavailable.single;
       expect(missing.messageId, 'm-3');
@@ -865,22 +869,22 @@ void main() {
       }
     });
 
-    test('messages of any chat and a resync announce a change', () async {
+    test('messages, the chat list and a resync announce a change', () async {
       var changes = 0;
       final sub = repository.watchChanges().listen((_) => changes += 1);
       await pumpEventQueue();
       api
         ..emitChange('messages', conversationId: 'c-1')
         ..emitChange('messages', conversationId: 'c-2')
+        ..emitChange('conversations')
         ..emitChange('resync_all');
       await pumpEventQueue();
-      expect(changes, 3);
+      expect(changes, 4);
       api
-        ..emitChange('conversations')
         ..emitChange('pending', conversationId: 'c-1')
         ..emitChange('me');
       await pumpEventQueue();
-      expect(changes, 3);
+      expect(changes, 4);
       expect(api.savedCalls, isEmpty, reason: 'a notice loads nothing');
       await sub.cancel();
     });

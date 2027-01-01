@@ -1388,6 +1388,8 @@ pub struct SavedMessageItem {
     pub conversation_id: String,
     /// The chat-list name, if known.
     pub peer_name: Option<String>,
+    /// Whether the peer account was deleted.
+    pub peer_deleted: bool,
     /// Whether the signed-in user sent it.
     pub sender_is_me: bool,
     /// Up to 500 characters of message text.
@@ -1481,6 +1483,7 @@ pub async fn saved_messages(
                     message_id,
                     conversation_id,
                     peer_name: content.peer_name,
+                    peer_deleted: content.peer_deleted,
                     sender_is_me: content.sender_is_me,
                     text: content.text,
                     sent_at: content.sent_at,
