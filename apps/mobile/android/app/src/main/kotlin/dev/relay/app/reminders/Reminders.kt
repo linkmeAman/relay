@@ -29,6 +29,8 @@ fun timesFromValues(values: Map<String, *>): Map<String, Long> {
 interface ReminderSystem {
     fun load(): Map<String, Long>
     fun save(times: Map<String, Long>)
+    fun loadAlerts(): Pair<String?, Map<String, Long>>
+    fun saveAlerts(account: String?, times: Map<String, Long>)
     /** Sets the alarm of this reminder, instead of an earlier one. */
     fun schedule(item: Item)
     /** Sets an alarm again when only its time is known. */
@@ -53,16 +55,23 @@ class Reminders(private val system: ReminderSystem, private val now: () -> Long)
         require(account.isNotEmpty() && items.all { it.valid() } && items.distinctBy { it.id }.size == items.size)
         val time = now()
         val old = system.load()
-        val (coming, due) = items.partition { it.at > time }
-        val kept = coming + due.filter { old[it.id] == it.at }
+        val (alertAccount, storedAlerts) = system.loadAlerts()
+        val otherAccount = (lastAccount != null && lastAccount != account) ||
+            (alertAccount != null && alertAccount != account)
+        val alerts = if (alertAccount == account && !otherAccount) storedAlerts else emptyMap()
+        val remembered = items.filter { alerts[it.id] == it.at }
+        val (coming, due) = items.partition { it.at > time && alerts[it.id] != it.at }
+        val kept = coming + due.filter { old[it.id] == it.at && alerts[it.id] != it.at }
         // Saved first: an alarm the file does not know shows nothing, even if cancelling it fails.
         system.save(kept.associate { it.id to it.at })
         (old.keys - kept.map { it.id }.toSet()).forEach(system::cancel)
-        val otherAccount = lastAccount != null && lastAccount != account
-        lastAccount = account
         val dueIds = due.map { it.id }.toSet()
-        system.shown().filter { otherAccount || it !in dueIds }.forEach(system::dismiss)
+        val rememberedIds = remembered.map { it.id }.toSet()
+        system.shown().filter { otherAccount || it !in dueIds || (it in alerts && it !in rememberedIds) }
+            .forEach(system::dismiss)
         coming.forEach(system::schedule)
+        system.saveAlerts(account, remembered.associate { it.id to it.at })
+        lastAccount = account
     }
 
     /** After sign-out: no alarm and no alert is left. One that can't be removed doesn't keep the others. */
@@ -70,6 +79,7 @@ class Reminders(private val system: ReminderSystem, private val now: () -> Long)
         val old = system.load()
         lastAccount = null
         val results = listOf(runCatching { system.save(emptyMap()) }) +
+            runCatching { system.saveAlerts(null, emptyMap()) } +
             old.keys.map { runCatching { system.cancel(it) } } +
             runCatching { system.shown() }.let { shown ->
                 shown.getOrDefault(emptySet()).map { runCatching { system.dismiss(it) } } + shown
@@ -86,6 +96,12 @@ class Reminders(private val system: ReminderSystem, private val now: () -> Long)
         if (times[id] != at) return
         // Shown first: after a crash in between, twice is better than never.
         system.show(id, at, text)
+        val (account, alerts) = system.loadAlerts()
+        try {
+            system.saveAlerts(account, alerts + (id to at))
+        } catch (_: Exception) {
+            // A failed marker write must not prevent removing the alarm time.
+        }
         system.save(times - id)
         // Android keeps the text with an alarm that went off until somebody cancels it.
         system.cancel(id)

@@ -36,6 +36,19 @@ class AndroidReminders(private val context: Context) : ReminderSystem {
         times.forEach { (id, at) -> editor.putLong(id, at) }
         check(editor.commit())
     }
+    override fun loadAlerts(): Pair<String?, Map<String, Long>> = try {
+        val values = context.getSharedPreferences("reminder_alerts", Context.MODE_PRIVATE).all
+        val account = (values["account"] as? String)?.takeIf { it.isNotEmpty() }
+        account to if (account == null) emptyMap() else timesFromValues(values - "account")
+    } catch (_: Exception) {
+        null to emptyMap()
+    }
+    override fun saveAlerts(account: String?, times: Map<String, Long>) {
+        val editor = context.getSharedPreferences("reminder_alerts", Context.MODE_PRIVATE).edit().clear()
+        if (account != null) editor.putString("account", account)
+        times.forEach { (id, at) -> editor.putLong(id, at) }
+        check(editor.commit())
+    }
 
     // Naming the class makes the intent explicit, in the app that runs (the test app has another ID).
     private fun alertIntent(id: String) = Intent(context, ReminderAlarmReceiver::class.java).setAction(ALERT + id)
