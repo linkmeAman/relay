@@ -414,6 +414,10 @@ where
                 return Ok(Disconnect::Socket(WsError::UnsupportedVersion));
             }
             Err(WsError::Unauthorized) => return Ok(Disconnect::Unauthorized(delay)),
+            Err(WsError::Closed(4009)) => {
+                wakeups.paced = true;
+                return Ok(Disconnect::Retry(delay));
+            }
             Err(_) => return Ok(Disconnect::Retry(delay)),
         }
     }
@@ -803,7 +807,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let result = self
             .connected_inner(machine, conversations, sender, receiver, wakeups, access)
             .await;
-        wakeups.paced = machine.is_pacing();
+        wakeups.paced = machine.is_pacing()
+            || wakeups.paced
+            || matches!(
+                &result,
+                Err(Disconnect::Socket(WsError::Closed(4009)))
+                    | Ok(Disconnect::Socket(WsError::Closed(4009)))
+            );
         match result {
             Ok(result) => result,
             Err(
@@ -887,10 +897,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut list_request: Option<ListRequest<'_>> = None;
         let mut contact_request: Option<ContactRequest<'_>> = None;
         let mut contact = ContactFetch::default();
+        let paced = std::mem::take(&mut wakeups.paced);
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
-        } else if wakeups.paced {
+        } else if paced {
             // Nothing can be in flight before catch-up, so this emits no send yet.
             machine.handle(Input::PaceSends);
         }
@@ -3146,6 +3157,74 @@ mod tests {
         let expected_pause =
             PauseUntil::after(tokio::time::Instant::now(), Duration::from_millis(5_000));
         assert_eq!(wakeups.send_pause, Some(expected_pause));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_4009_after_failed_send_carries_pacing_with_or_without_warning() {
+        let (own, _, _, conv) = test_ids();
+        let id = ClientMessageId("019b0000-0000-7000-8000-000000000001".parse().unwrap());
+        for warning in [false, true] {
+            let outbound = Notify::new();
+            let mut wakeups = Wakeups {
+                outbound: &outbound,
+                send_pause: None,
+                shared_pause: Default::default(),
+                connect_pause: Default::default(),
+                user_id: own,
+                snapshots: 0,
+                paced: false,
+                caught_up: false,
+                repair_due: false,
+            };
+            let mut machine = SyncMachine::for_user(EventSeq(0), own);
+            machine.handle(Input::LocalSend {
+                client_message_id: id,
+                conversation_id: conv,
+                body: "pending".into(),
+            });
+            machine.handle(Input::Connected);
+            machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+                head: EventSeq(0),
+            })));
+            let (tx, rx) = mpsc::channel(2);
+            if warning {
+                tx.send(Ok(WireFrame::Error {
+                    request_id: None,
+                    payload: ErrorFrame::rate_limited("slow", 5_000),
+                }))
+                .await
+                .unwrap();
+            }
+            tx.send(Err(WsError::Closed(4009))).await.unwrap();
+            let mut receiver = QueueReceiver {
+                rx,
+                recv_calls: 0,
+                on_recv: None,
+            };
+            let result = drain_after_failed_send(
+                &CancellationToken::new(),
+                &mut receiver,
+                &mut machine,
+                VecDeque::new(),
+                &mut HashMap::new(),
+                &mut ReadRequests::default(),
+                &mut wakeups,
+                |_, _| async { Ok(Some(())) },
+            )
+            .await;
+            assert!(matches!(result, Ok(Disconnect::Retry(None))));
+            assert!(wakeups.paced);
+            assert_eq!(wakeups.send_pause.is_some(), warning);
+            assert!(
+                machine
+                    .handle(Input::LocalSend {
+                        client_message_id: id,
+                        conversation_id: conv,
+                        body: "pending".into(),
+                    })
+                    .is_empty()
+            );
+        }
     }
 
     /// Wall-clock deadline for tests where a held store mutex can stall Tokio's paused clock.

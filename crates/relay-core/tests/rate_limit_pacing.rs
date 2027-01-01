@@ -1,5 +1,6 @@
 //! `rate_limited` keeps the socket: sends wait out `retry_after_ms`, then go one at a
-//! time in creation order (PRO-018, PRO-025, CE-034, CE-037). Paused time (TST-004).
+//! time in creation order (PRO-018, PRO-025, CE-034, CE-037). After a close with 4009
+//! they go the same way on the next socket. Paused time (TST-004).
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 mod support;
@@ -370,6 +371,69 @@ fn identity() -> relay_core::SessionIdentity {
         user_id: session.user_id,
         device_id: session.device_id,
         session_id: session.session_id,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_4009_reconnects_and_retries_pending_in_order_with_or_without_warning() {
+    for warning in [false, true] {
+        let h = harness().await;
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            ids.push(h.chat.send(h.conversation, format!("m{n}")).await.unwrap());
+        }
+        let (first_frames, first): (Frames, _) = mpsc::channel(8);
+        let (second_frames, second): (Frames, _) = mpsc::channel(8);
+        first_frames.send(caught_up()).await.unwrap();
+        second_frames.send(caught_up()).await.unwrap();
+        let (sent, mut sends) = mpsc::unbounded_channel();
+        let connects = Arc::new(AtomicUsize::new(0));
+        let mut handle = SyncDriver::spawn(
+            PacedTransport {
+                connections: Mutex::new([first, second].into()),
+                sent,
+                connects: connects.clone(),
+                requests: Arc::default(),
+                connected_at: Arc::default(),
+            },
+            ServerChat(h.messages.clone()),
+            h.account.clone(),
+            h.store.clone(),
+            identity(),
+            h.chat.outbound_signal(),
+            CancellationToken::new(),
+        );
+        for expected in &ids {
+            let sent = tokio::time::timeout(GUARD, sends.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sent.message.client_message_id, *expected);
+        }
+        if warning {
+            first_frames
+                .send(Ok(ServerFrame::Error {
+                    request_id: None,
+                    payload: ErrorFrame::rate_limited("frame limit", 100),
+                }))
+                .await
+                .unwrap();
+        }
+        first_frames.send(Err(WsError::Closed(4009))).await.unwrap();
+        let mut server = FakeServer::new(BURST, h.messages.clone(), h.conversation);
+        for expected in &ids {
+            let sent = tokio::time::timeout(GUARD, sends.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sent.message.client_message_id, *expected);
+            assert_eq!(connects.load(Ordering::SeqCst), 2);
+            tokio::task::yield_now().await;
+            assert!(sends.try_recv().is_err(), "only one send may be in flight");
+            second_frames.send(Ok(server.answer(&sent))).await.unwrap();
+        }
+        wait_for_pending(&h.chat, &mut handle.changes, 0).await;
+        assert_eq!(confirmed_order(&h.path, h.conversation), ids);
     }
 }
 

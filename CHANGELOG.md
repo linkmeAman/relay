@@ -8,6 +8,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - A taken username no longer carries over when verifying a different email.
 - Retrying automatic sign-in shows progress immediately and prevents repeated attempts.
 - The local data reset warning now lists saved messages, reminders and this account's Campfire progress.
+- Messages delayed by a connection limit are sent again after reconnecting.
 
 ## [0.4.1] - 2027-01-01
 

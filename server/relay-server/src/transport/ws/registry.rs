@@ -31,8 +31,8 @@ pub struct ConnectionHandle {
     pub(super) revoke: CancellationToken,
     pub(super) replace: CancellationToken,
     pub(super) overflow: CancellationToken,
-    pub(super) protocol_close_token: CancellationToken,
-    pub(super) protocol_close: Arc<Mutex<Option<(WsFrame, CloseCode)>>>,
+    pub(super) preface_close_token: CancellationToken,
+    pub(super) preface_close: Arc<Mutex<Option<(WsFrame, CloseCode)>>>,
     pub(super) peer_close_token: CancellationToken,
     pub(super) peer_close: Arc<Mutex<Option<Option<u16>>>>,
     close_deadline: watch::Sender<Option<(Instant, Instant)>>,
@@ -49,8 +49,8 @@ impl ConnectionHandle {
                 revoke: CancellationToken::new(),
                 replace: CancellationToken::new(),
                 overflow: CancellationToken::new(),
-                protocol_close_token: CancellationToken::new(),
-                protocol_close: Arc::new(Mutex::new(None)),
+                preface_close_token: CancellationToken::new(),
+                preface_close: Arc::new(Mutex::new(None)),
                 peer_close_token: CancellationToken::new(),
                 peer_close: Arc::new(Mutex::new(None)),
                 close_deadline,
@@ -86,19 +86,19 @@ impl ConnectionHandle {
         self.close_deadline.subscribe()
     }
 
-    /// Initiates a protocol-violation close (`4003`) with a preface error frame (`PRO-016`),
+    /// Initiates a close with a preface error frame (`PRO-016`, `PRO-025`),
     /// starting the single 2-second closure deadline immediately (`ADR-052`).
-    pub(super) fn trigger_protocol_close(&self, preface: WsFrame, code: CloseCode) {
+    pub(super) fn trigger_close_with_preface(&self, preface: WsFrame, code: CloseCode) {
         self.trigger_close_deadline();
         let mut slot = self
-            .protocol_close
+            .preface_close
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.is_none() {
             *slot = Some((preface, code));
         }
         drop(slot);
-        self.protocol_close_token.cancel();
+        self.preface_close_token.cancel();
     }
 
     /// Initiates a peer-initiated close (`ADR-052`), starting the single 2-second closure

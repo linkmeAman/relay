@@ -337,15 +337,15 @@ enum ReadExit {
     HandlerClose(Option<u16>),
 }
 
-fn take_protocol_close(handle: &ConnectionHandle) -> CloseAction {
+fn take_close_with_preface(handle: &ConnectionHandle) -> CloseAction {
     let pending = handle
-        .protocol_close
+        .preface_close
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
     match pending {
         Some((preface, code)) => {
-            CloseAction::WithPreface(CloseReason::ProtocolViolation, preface, code)
+            CloseAction::WithPreface(CloseReason::from_code(Some(code.as_u16())), preface, code)
         }
         None => CloseAction::Code(CloseReason::ProtocolViolation, CloseCode::ProtocolViolation),
     }
@@ -394,9 +394,9 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
             handle.trigger_close_deadline();
             Some(CloseAction::Code(CloseReason::SlowConsumer, CloseCode::SlowConsumer))
         }
-        _ = handle.protocol_close_token.cancelled() => {
+        _ = handle.preface_close_token.cancelled() => {
             handle.trigger_close_deadline();
-            Some(take_protocol_close(&handle))
+            Some(take_close_with_preface(&handle))
         }
         _ = handle.peer_close_token.cancelled() => {
             handle.trigger_close_deadline();
@@ -429,9 +429,9 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
             if handle.overflow.is_cancelled() {
                 handle.trigger_close_deadline();
                 Some(CloseAction::Code(CloseReason::SlowConsumer, CloseCode::SlowConsumer))
-            } else if handle.protocol_close_token.is_cancelled() {
+            } else if handle.preface_close_token.is_cancelled() {
                 handle.trigger_close_deadline();
-                Some(take_protocol_close(&handle))
+                Some(take_close_with_preface(&handle))
             } else if handle.peer_close_token.is_cancelled() {
                 handle.trigger_close_deadline();
                 Some(CloseAction::Frame(
@@ -644,15 +644,19 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                     _ => limiter.check(now),
                 };
                 let reply = match (verdict, frame) {
-                    (FrameVerdict::Drop, _) => None,
-                    (FrameVerdict::Reject(wait), frame) => {
+                    (FrameVerdict::Reject(wait) | FrameVerdict::Close(wait), frame) => {
                         let request_id = match &frame {
                             WsFrame::Text(text) if text.len() <= MAX_FRAME_BYTES => {
                                 peek_request_id(text)
                             }
                             _ => None,
                         };
-                        Some(rate_limited_frame(request_id, wait)?)
+                        let reply = rate_limited_frame(request_id, wait)?;
+                        if matches!(verdict, FrameVerdict::Close(_)) {
+                            handle.trigger_close_with_preface(reply, CloseCode::RateLimited);
+                            return Ok(ReadExit::Eof);
+                        }
+                        Some(reply)
                     }
                     (FrameVerdict::Admit, frame) => match frame {
                         WsFrame::Text(text) => handler.handle(text).await?,
@@ -681,7 +685,7 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
             // Awaited here and not in the select, so a frame cannot cancel the page read.
             Turn::Page => handler.catch_up().await?,
         }
-        if handle.overflow.is_cancelled() || handle.protocol_close_token.is_cancelled() {
+        if handle.overflow.is_cancelled() || handle.preface_close_token.is_cancelled() {
             return Ok(ReadExit::Eof);
         }
     }

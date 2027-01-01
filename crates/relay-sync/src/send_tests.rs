@@ -536,3 +536,41 @@ fn pacing_carried_to_a_fresh_machine_sends_one_at_a_time_after_catch_up() {
     assert!(sent(&m.handle(accepted(3, 3))).is_empty());
     assert!(!m.is_pacing(), "pacing ends once the queue drains");
 }
+
+#[test]
+fn close_after_warning_or_without_warning_retries_the_same_pending_ids_in_order() {
+    for warning in [false, true] {
+        let (mut old, first) = live(1..=3);
+        assert_eq!(sent(&first), vec![id(1), id(2), id(3)]);
+        if warning {
+            assert!(
+                old.handle(rate_limited(Some(1), Some(200)))
+                    == vec![Action::PauseSends {
+                        retry_after_ms: 200
+                    }]
+            );
+        }
+        old.handle(Input::Disconnected);
+        let mut fresh = SyncMachine::new(EventSeq(0));
+        for n in 1..=3 {
+            fresh.handle(send(n));
+        }
+        fresh.handle(if warning {
+            Input::SendsPaused
+        } else {
+            Input::PaceSends
+        });
+        fresh.handle(Input::Connected);
+        let caught_up = fresh.handle(caught(0));
+        let first_retry = if warning {
+            assert!(sent(&caught_up).is_empty());
+            fresh.handle(Input::SendsResumed)
+        } else {
+            caught_up
+        };
+        assert_eq!(sent(&first_retry), vec![id(1)]);
+        assert_eq!(sent(&fresh.handle(accepted(1, 1))), vec![id(2)]);
+        assert_eq!(sent(&fresh.handle(accepted(2, 2))), vec![id(3)]);
+        assert!(sent(&fresh.handle(accepted(3, 3))).is_empty());
+    }
+}

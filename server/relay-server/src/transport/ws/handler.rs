@@ -282,7 +282,7 @@ where
                 "unsupported protocol version",
             )?;
             self.handle
-                .trigger_protocol_close(err, CloseCode::ProtocolViolation);
+                .trigger_close_with_preface(err, CloseCode::ProtocolViolation);
             self.closing = true;
             return Ok(None);
         }
@@ -708,7 +708,7 @@ where
                 "unsupported protocol version",
             )?;
             self.handle
-                .trigger_protocol_close(err, CloseCode::ProtocolViolation);
+                .trigger_close_with_preface(err, CloseCode::ProtocolViolation);
             self.closing = true;
             return Ok(None);
         }
@@ -4295,9 +4295,8 @@ mod tests {
             h.wake(1).await;
             assert_eq!(gate.entered().await, EventSeq(0));
 
-            // The hello took one of the 100 tokens: 99 pings are admitted, one is rejected and the
-            // rest are dropped without a reply (SEC-022).
-            for _ in 0..150 {
+            // The hello took one token: hold 99 admitted pings behind the page read.
+            for _ in 0..99 {
                 h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
             }
             h.expect_silence().await;
@@ -4313,9 +4312,48 @@ mod tests {
                 let reply = h.out_rx.recv().await;
                 assert!(reply == Some(WsFrame::Pong(vec![7])), "{reply:?}");
             }
+            // ADR-052 discards queued output at closure, so observe the warning first.
+            h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
             assert_eq!(h.recv_json().await["payload"]["code"], "rate_limited");
-            h.expect_silence().await;
+            h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
+            assert_eq!(h.recv_close().await, Some(4009));
             assert_eq!(h.sync.page_calls(), 2);
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn frame_refusal_streak_resets_after_an_admitted_frame() {
+        run_with_deadline(async {
+            let mut h = Harness::start();
+            for _ in 0..100 {
+                h.in_tx.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+            }
+            h.in_tx.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+            assert_eq!(h.recv_json().await["payload"]["code"], "rate_limited");
+            tokio::time::advance(Duration::from_millis(20)).await;
+            h.in_tx.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+            h.in_tx.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+            assert_eq!(h.recv_json().await["payload"]["code"], "rate_limited");
+            h.in_tx.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+            assert_eq!(h.recv_close().await, Some(4009));
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn repeated_user_send_refusals_do_not_close_the_connection() {
+        run_with_deadline(async {
+            let mut h = Harness::start_live().await;
+            for _ in 0..20 {
+                h.send_message().await;
+            }
+            for _ in 0..3 {
+                h.queue_message().await;
+                assert_eq!(h.recv_json().await["payload"]["code"], "rate_limited");
+            }
+            h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
+            assert_eq!(h.out_rx.recv().await, Some(WsFrame::Pong(vec![7])));
             h.shutdown().await;
         });
     }
@@ -4375,7 +4413,7 @@ mod tests {
                 |h| {
                     let preface = WsFrame::Text("{}".into());
                     h.handle
-                        .trigger_protocol_close(preface, CloseCode::ProtocolViolation);
+                        .trigger_close_with_preface(preface, CloseCode::ProtocolViolation);
                 },
                 4003,
             ),
