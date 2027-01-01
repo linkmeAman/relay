@@ -1,6 +1,6 @@
 # ADR-076: Campfire, a Daily Puzzle on the Phone
 
-- **Status:** Accepted (owner, 2026-12-31); extended by [ADR-078](ADR-078-nights-and-fireside-question.md) (each daily puzzle has a night, which can add one rule)
+- **Status:** Accepted (owner, 2026-12-31); extended by [ADR-078](ADR-078-nights-and-fireside-question.md) (each daily puzzle has a night, which can add one rule); [ADR-083](ADR-083-campfire-without-an-account.md) (play without an account; partially supersedes the storage rule for guests)
 - **Date:** 2026-12-31
 - **Deciders:** project owner
 
