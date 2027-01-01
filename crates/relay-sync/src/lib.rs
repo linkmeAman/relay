@@ -66,6 +66,7 @@ pub struct SyncMachine {
 
 /// Send pacing after `rate_limited` (PRO-018): the connection stays open, sends wait out
 /// `retry_after_ms`, then go one at a time in creation order until the queue drains.
+/// If the server closes with 4009 after all, pacing goes on after the reconnect.
 #[derive(Default)]
 struct Pacing {
     /// A rate limit was seen; send stop-and-wait until no pending send remains.
@@ -261,8 +262,7 @@ impl SyncMachine {
             Input::PacedSendTimedOut { client_message_id }
                 if self.live && self.pacing.in_flight == Some(client_message_id) =>
             {
-                // The server may have dropped it silently (SEC-022 streaks); resync on a
-                // fresh socket, which resends it after catch-up (CE-034).
+                // An answer may be lost; resync and resend after catch-up (CE-034).
                 self.reconnect(None)
             }
             Input::BatchApplied { up_to } => self.applied(up_to),
@@ -752,8 +752,7 @@ impl SyncMachine {
     }
 
     fn pause_pacing(&mut self, retry_after_ms: u64) -> Vec<Action> {
-        // Keep the socket (PRO-018, CE-037): the rejected request and any frame the
-        // server dropped in the same streak stay pending and go again after the wait.
+        // Keep pending sends until they are confirmed; resume after the wait (PRO-018).
         self.pacing.paced = true;
         self.pacing.paused = true;
         self.pacing.in_flight = None;

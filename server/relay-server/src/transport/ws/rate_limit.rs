@@ -96,11 +96,8 @@ pub(super) enum FrameVerdict {
     Admit,
     /// First refusal of a streak: reply `rate_limited` with this wait.
     Reject(Duration),
-    /// Later refusals of the same streak are dropped without a reply: answering each
-    /// one would turn a flood into an equal flood of error frames (amplification). The
-    /// one reply is enough, because the client waits at least `retry_after_ms` before
-    /// resending (PRO-018).
-    Drop,
+    /// Second refusal before an admission closes the connection (ADR-048).
+    Close(Duration),
 }
 
 /// Per-connection inbound frame limiter (`SEC-022`, `PRO-025`).
@@ -124,7 +121,7 @@ impl FrameLimiter {
                 self.rejecting = false;
                 FrameVerdict::Admit
             }
-            Err(_) if self.rejecting => FrameVerdict::Drop,
+            Err(wait) if self.rejecting => FrameVerdict::Close(wait),
             Err(wait) => {
                 self.rejecting = true;
                 FrameVerdict::Reject(wait)
@@ -317,7 +314,10 @@ mod tests {
             limiter.check(start),
             FrameVerdict::Reject(Duration::from_millis(20))
         );
-        assert_eq!(limiter.check(start), FrameVerdict::Drop);
+        assert_eq!(
+            limiter.check(start + Duration::from_millis(10)),
+            FrameVerdict::Close(Duration::from_millis(10))
+        );
         let later = start + Duration::from_millis(20);
         assert_eq!(limiter.check(later), FrameVerdict::Admit);
         assert!(matches!(limiter.check(later), FrameVerdict::Reject(_)));
@@ -335,5 +335,16 @@ mod tests {
         assert_eq!(retry_after_ms(Duration::from_micros(1)), 1);
         assert_eq!(retry_after_ms(Duration::from_micros(1_001)), 2);
         assert_eq!(retry_after_ms(Duration::from_millis(200)), 200);
+    }
+
+    #[test]
+    fn regular_heartbeat_pongs_stay_within_the_frame_limit() {
+        let start = Instant::now();
+        let mut limiter = FrameLimiter::new(start);
+        for beat in 1..=500 {
+            let now = start + Duration::from_secs(20 * beat);
+            assert_eq!(limiter.check(now), FrameVerdict::Admit);
+            assert_eq!(limiter.check(now), FrameVerdict::Admit);
+        }
     }
 }

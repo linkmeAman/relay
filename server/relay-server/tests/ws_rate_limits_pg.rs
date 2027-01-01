@@ -303,16 +303,19 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
     // `sync.ack` because each `sync.ack` now runs a PostgreSQL transaction, and a
     // slow disk could keep the flood below the 50/s frame limit (TST-044).
     for _ in 0..400 {
-        send_frame(
-            &mut bob_ws,
-            json!({
-                "version": 1,
-                "type": "presence.update",
-                "request_id": Uuid::now_v7(),
-                "payload": {}
-            }),
-        )
-        .await;
+        let frame = json!({
+            "version": 1,
+            "type": "presence.update",
+            "request_id": Uuid::now_v7(),
+            "payload": {}
+        });
+        if bob_ws
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
     let refused = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -329,6 +332,16 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
     assert_eq!(refused["payload"]["code"], "rate_limited");
     let wait = refused["payload"]["retry_after_ms"].as_u64().unwrap();
     assert!((1..=20).contains(&wait), "retry_after_ms {wait}");
+    let close = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Message::Close(frame) = bob_ws.next().await.unwrap().unwrap() {
+                break frame.unwrap().code;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(u16::from(close), 4009);
 
     let hello = Uuid::now_v7();
     send_frame(
@@ -346,7 +359,7 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
         "sync.caught_up"
     );
 
-    for ws in [&mut phone, &mut laptop, &mut bob_ws] {
+    for ws in [&mut phone, &mut laptop] {
         ws.close(None).await.unwrap();
     }
     cancel.cancel();

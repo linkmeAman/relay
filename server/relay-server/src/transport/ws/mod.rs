@@ -33,7 +33,7 @@ mod test_wait;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::test_wait::{Bounded as _, run_with_deadline};
+    use super::test_wait::{Bounded as _, run_with_paused_limit};
     use super::*;
     use crate::transport::ws::{ConnectionIdentity, ConnectionRegistry};
     use relay_protocol::{CloseCode, limits::OUTBOUND_BUFFER_FRAMES};
@@ -248,12 +248,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ws_frame_rate_limit_rejects_once_per_streak_isolates_connections_and_recovers() {
+    async fn ws_frame_rate_limit_warns_then_closes_and_isolates_connections() {
         let mut f = Fixture::new();
         let (_, abuser, mut abused) = f.connect(identity(1), false);
         let (_, neighbour, mut unaffected) = f.connect(identity(2), false);
-        // Burst 100 (SEC-022) at one instant, then five more frames.
-        for n in 0..105 {
+        // Burst 100 (SEC-022) at one instant, then the first refused frame.
+        for n in 0..101 {
             abuser.send(Ok(WsFrame::Text(envelope(n)))).await.unwrap();
         }
         for n in 0..100 {
@@ -272,18 +272,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(next_text(&mut unaffected).await, envelope(500));
-        // Frames 101..104 were dropped without replies; after `retry_after_ms` one is admitted.
-        advance(Duration::from_millis(20)).await;
-        abuser.send(Ok(WsFrame::Text(envelope(200)))).await.unwrap();
-        assert_eq!(next_text(&mut abused).await, envelope(200));
-        // Control frames count too; a refused ping gets no pong, only the error reply.
+        // A second refused frame, including a control frame, closes with 4009.
         abuser.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
         let error: serde_json::Value = serde_json::from_str(&next_text(&mut abused).await).unwrap();
         assert_eq!(error["payload"]["code"], "rate_limited");
-        assert!(error.get("request_id").is_none());
+        assert_eq!(error["payload"]["retry_after_ms"], 20);
+        assert_eq!(abused.recv().await, Some(WsFrame::Close(Some(4009))));
         tokio::task::yield_now().await;
-        assert!(abused.try_recv().is_err());
+        assert_eq!(
+            f.metrics
+                .attempts(CloseReason::RateLimited, CloseOutcome::Completed),
+            1
+        );
         f.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_frame_limit_burst_sends_second_warning_before_close() {
+        let mut f = Fixture::new();
+        struct Burst(std::collections::VecDeque<WsFrame>);
+        impl FrameSource for Burst {
+            async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+                Ok(self.0.pop_front())
+            }
+        }
+        let mut frames = std::collections::VecDeque::new();
+        for _ in 0..100 {
+            frames.push_back(WsFrame::Pong(vec![]));
+        }
+        frames.push_back(WsFrame::Text(envelope(100)));
+        frames.push_back(WsFrame::Text(envelope(101)));
+        let (out_tx, mut output) = mpsc::channel(16);
+        connection::spawn_with_metrics(
+            &mut f.tasks,
+            f.registry.clone(),
+            identity(1),
+            Burst(frames),
+            Sink {
+                frames: out_tx,
+                blocked: false,
+                block_close: false,
+                close_delay: None,
+            },
+            |_| Echo,
+            f.drain.clone(),
+            Arc::clone(&f.metrics) as Arc<dyn WsCloseMetrics>,
+        );
+        let error: serde_json::Value = serde_json::from_str(&next_text(&mut output).await).unwrap();
+        assert_eq!(error["request_id"], "00000000-0000-7000-8000-000000000065");
+        assert_eq!(error["payload"]["code"], "rate_limited");
+        assert_eq!(error["payload"]["retry_after_ms"], 20);
+        assert_eq!(output.recv().await, Some(WsFrame::Close(Some(4009))));
+        f.tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert_eq!(
+            f.metrics
+                .attempts(CloseReason::RateLimited, CloseOutcome::Completed),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_frame_limit_close_interrupts_blocked_write_and_discards_queue() {
+        let mut f = Fixture::new();
+        let (handle, input, mut output) = f.connect(identity(1), true);
+        handle.try_send(WsFrame::Text("blocked".into())).unwrap();
+        tokio::task::yield_now().await;
+        handle.try_send(WsFrame::Text("queued".into())).unwrap();
+        for _ in 0..102 {
+            input.send(Ok(WsFrame::Pong(vec![]))).await.unwrap();
+        }
+        tokio::task::yield_now().await;
+        advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(f.tasks.try_join_next().is_none());
+        advance(Duration::from_millis(1)).await;
+        f.tasks
+            .join_next()
+            .bounded()
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(output.recv().await.is_none());
+        assert_eq!(f.metrics.deadline_expiries(CloseReason::RateLimited), 1);
+        assert_eq!(
+            f.metrics
+                .last_duration(CloseReason::RateLimited, CloseOutcome::DeadlineExpired),
+            Some(CLOSE_TIMEOUT)
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1118,7 +1194,7 @@ mod tests {
                 match reason {
                     CloseReason::Unauthorized => advance(Duration::from_secs(5)).await,
                     CloseReason::SessionRevoked => f.registry.revoke_session(id.session_id),
-                    CloseReason::ProtocolViolation => handle.trigger_protocol_close(
+                    CloseReason::ProtocolViolation => handle.trigger_close_with_preface(
                         WsFrame::Text(r#"{"type":"error"}"#.into()),
                         CloseCode::ProtocolViolation,
                     ),
@@ -1211,7 +1287,7 @@ mod tests {
             let (handle, _in, mut out) =
                 f.connect_with_sink(device_session(2, 10, 100), true, false, None);
             tokio::task::yield_now().await;
-            handle.trigger_protocol_close(
+            handle.trigger_close_with_preface(
                 WsFrame::Text("unsupported".into()),
                 CloseCode::ProtocolViolation,
             );
@@ -1238,7 +1314,7 @@ mod tests {
             let (handle, _in, mut out) =
                 f.connect_with_sink(device_session(2, 11, 100), false, true, None);
             tokio::task::yield_now().await;
-            handle.trigger_protocol_close(
+            handle.trigger_close_with_preface(
                 WsFrame::Text("unsupported".into()),
                 CloseCode::ProtocolViolation,
             );
@@ -1499,21 +1575,28 @@ mod tests {
             async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
                 Ok(None)
             }
+            fn poll_phase(&self) -> Duration {
+                Duration::from_secs(1_000)
+            }
             async fn next_wake(&mut self) -> io::Result<()> {
                 Ok(())
             }
             async fn catch_up(&mut self) -> io::Result<()> {
-                let mut turns = self.0.lock().unwrap();
-                turns.push('p');
-                // Ends the test when a broken loop only reads pages.
-                if turns.len() > TURNS {
+                let len = {
+                    let mut turns = self.0.lock().unwrap();
+                    turns.push('p');
+                    turns.len()
+                };
+                if len > TURNS {
                     return Err(io::Error::other("no frame got a turn"));
                 }
+                // Refill the real frame bucket while both inputs remain ready.
+                advance(Duration::from_millis(20)).await;
                 Ok(())
             }
         }
 
-        run_with_deadline(async {
+        run_with_paused_limit(Duration::from_secs(120), async {
             let mut f = Fixture::new();
             let turns = Turns::default();
             let (sink, _output) = mpsc::channel(16);
