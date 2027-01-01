@@ -47,6 +47,8 @@ Conventions:
 | `REF-02` | Prior `refresh_token` already rotated (`rotated_at IS NOT NULL`) | `{refresh_token}` (replayed token) | `401 token_reused` | **All** `sessions` sharing `family_id` (including active rotated child) get `revoked_at = now`; no new session created; email double: none | `REL-015`, `SEC-006`, `TST-019` |
 | `REF-03` | Expired (`Clock >= expires_at` 30d), unknown, or revoked (`revoked_at IS NOT NULL`) token / revoked device | `{refresh_token}` | `401 unauthorized` | No new `sessions` row; existing `revoked_at` unchanged; email double: none | `SEC-005`, `SEC-011`, `TST-003` |
 
+[ADR-081](../adr/ADR-081-retryable-session-refresh.md) excepts an eligible retry within five minutes while the linked successor is unused: return a replacement pair instead of `REF-02`. It retains strict replay handling for expired rotated tokens.
+
 ## 5. `POST /v1/auth/logout`
 
 | Case ID | Precondition | Request | Status + Code | DB & Email Double Assertions | Rules |

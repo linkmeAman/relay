@@ -1,6 +1,6 @@
 # ADR-017: WebSocket authentication and session revocation
 
-- **Status:** Superseded by [ADR-052](ADR-052-bounded-websocket-close.md) (only the clause that gateways close matching connections with 4002 immediately; the rest stays in force)
+- **Status:** Superseded by [ADR-052](ADR-052-bounded-websocket-close.md) (only the clause that gateways close matching connections with 4002 immediately) and by [ADR-081](ADR-081-retryable-session-refresh.md) (only the clause that every reuse of a rotated refresh token revokes the family: a retry within five minutes may be answered); the rest stays in force
 - **Date:** 2026-12-07
 - **Deciders:** project owner (G0 sign-off)
 

@@ -39,8 +39,8 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
 |---|---|---|
 | **S** | Guessing or stealing client token | **Decided:** 32 random bytes base64url, opaque, 30-day TTL (`ADR-024`, `SEC-005`), Keychain/Keystore on mobile (`SEC-027`). |
-| **T** | Concurrent-refresh race / hash mismatch | **Gap — Proposed:** atomic `UPDATE ... WHERE refresh_token_hash = $1 AND rotated_at IS NULL AND revoked_at IS NULL AND expires_at > now()` in one transaction; confirm constant-time comparison for any Rust-side digest check (`SEC-003`). |
-| **R** | Silent replay of rotated token | **Decided:** Reuse returns `401 token_reused` and revokes entire `family_id` (`CONTEXT §6`, `SEC-006`, `ADR-017`, `REL-015`). |
+| **T** | Concurrent-refresh race / hash mismatch | **Gap — Proposed:** atomic `UPDATE ... WHERE refresh_token_hash = $1 AND rotated_at IS NULL AND revoked_at IS NULL AND expires_at > now()` in one transaction; confirm constant-time comparison for any Rust-side digest check (`SEC-003`). ADR-081 locks the device first, then the predecessor and linked successor; re-read the link, eligibility and time after locking. First use locks device then successor and rechecks validity before authorization. |
+| **R** | Silent replay of rotated token | **Decided:** Reuse returns `401 token_reused` and revokes entire `family_id` (`CONTEXT §6`, `SEC-006`, `ADR-017`, `REL-015`). ADR-081 excepts an eligible retry within five minutes while the linked successor is unused. |
 | **I** | DB dump exposes refresh tokens | **Decided:** Stored only as SHA-256 hash (`sessions.refresh_token_hash` UNIQUE, `ADR-024`, `SEC-005`); redacted from logs (`SEC-001`). |
 | **D** | Unbounded `sessions` table growth | **Decided:** 30-day retention target in `OPS-031` (G7). **Gap — Proposed:** schedule batched cleanup job before G7 (`OPS-032`). |
 | **E** | Stolen token survives logout/reset/revoke | **Decided:** Logout, `DELETE /v1/devices/{id}`, and `password-reset/confirm` revoke sessions (`CONTEXT §6`, `ADR-023`, `SEC-013`). |
@@ -123,7 +123,7 @@ Close live auth admission and drain auth/email tasks before installing client C;
 - [ ] Fixed HTTP error `code`/`message` strings only; `500 internal` never exposes DB/SMTP/crypto causes (`CONTEXT §8`).
 - [ ] Access tokens use PASETO v4.public Ed25519 with 15-min `exp`, `sub`/`did`/`sid`/`iat`, `kid` footer, and multi-`kid` keyring (`SEC-004`, `SEC-007`, `ADR-024`).
 - [ ] Refresh tokens remain 32 random bytes/base64url stored as SHA-256; email codes use six digits/Argon2id, 30/15-minute lifetimes, newest-only and five wrong attempts (`SEC-005`, `ADR-024/031`).
-- [ ] Refresh reuse returns `401 token_reused` and revokes the full `family_id` (`SEC-006`, `ADR-017`, `REL-015`).
+- [ ] Refresh reuse returns `401 token_reused` and revokes the full `family_id` (`SEC-006`, `ADR-017`, `REL-015`); ADR-081 excepts eligible retries.
 - [ ] Registration checks handle occupancy before email branching, counts all admitted attempts, and does equal hash work on free-handle new/duplicate email paths; verify validates policy before account access, proof before hash/claim, commits wrong attempts and preserves proof budgets on post-proof `409` (`ADR-050/051`).
 - [ ] Verify atomically replaces the password, claims/verifies/consumes, invalidates every other unused verification/reset code and revokes devices/sessions; expiry/fault rollback and reset/verify ordering are tested (`ADR-051`).
 - [ ] Both code screens require explicit blank password choice/submission, handle retry and generic recovery; standalone success and account-independent reset copy match ADR-051. CLI reads passwords from stdin on every invocation.

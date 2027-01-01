@@ -14,7 +14,7 @@ Relay HTTP responses use a fixed error body shape:
 | `invalid_code` | 400 | Wrong, expired, burned, used, or no active code issued, an already-verified account on verify, or an unknown or deleted email (one uniform body, ADR-031) | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
 | `invalid_credentials` | 401 | Unknown handle, unverified handle, or wrong password (uniform response, ADR-050) | `POST /v1/auth/login`, `POST /v1/me/deletion` |
 | `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/me`, `POST /v1/me/deletion`, `GET /v1/devices`, `DELETE /v1/devices/{id}`, `POST /v1/conversations/direct`, `GET /v1/conversations`, `GET /v1/conversations/{id}`, `GET /v1/conversations/{id}/messages`, `POST /v1/conversations/{id}/report`, `PUT /v1/contacts/{user_id}/block`, `DELETE /v1/contacts/{user_id}/block`, `GET /v1/contacts/blocked`, matching paths) |
-| `token_reused` | 401 | A rotated refresh token was reused; its family is revoked | `POST /v1/auth/refresh` |
+| `token_reused` | 401 | A rotated refresh token was reused; its family is revoked. ADR-081 excepts eligible retries within five minutes while the linked successor is unused. | `POST /v1/auth/refresh` |
 | `email_not_verified` | 403 | Legacy catalog code; `POST /v1/auth/login` no longer emits this status under ADR-050 | — |
 | `deletion_unavailable` | 403 | This server does not offer account deletion; nothing was deleted | `POST /v1/me/deletion` |
 | `matching_unavailable` | 403 | Matching is unavailable to the signed-in caller | Matching paths other than status |
