@@ -22,6 +22,7 @@ import '../../../../core/ui/navigation/push_once.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/saved_messages_providers.dart';
+import '../widgets/peer_name.dart';
 
 class SavedMessagesScreen extends ConsumerStatefulWidget {
   const SavedMessagesScreen({super.key, this.conversationId, this.topBanner});
@@ -109,8 +110,7 @@ class _SavedMessagesScreenState extends ConsumerState<SavedMessagesScreen> {
     }
     final people = <String, String>{};
     for (final item in all?.items ?? <SavedMessage>[]) {
-      people[item.conversationId] =
-          item.peerName ?? l10n.savedMessagesUnavailableName;
+      people[item.conversationId] = _personOf(context, item);
     }
     final busy = ref.watch(savedMessageActionsProvider);
     final online = ref.watch(savedMessagesOnlineProvider).value == true;
@@ -148,11 +148,17 @@ class _SavedMessagesScreenState extends ConsumerState<SavedMessagesScreen> {
                       kind: RelayBannerKind.info,
                     ),
                     const SizedBox(height: RelaySpacing.lg),
-                    RelayTextField(
-                      label: l10n.savedMessagesSearch,
-                      controller: _search,
-                      onChanged: (value) =>
-                          setState(() => _query = value.isEmpty ? null : value),
+                    // Else the field merges into the whole list item, and a
+                    // screen reader taps the middle of that.
+                    Semantics(
+                      container: true,
+                      child: RelayTextField(
+                        label: l10n.savedMessagesSearch,
+                        controller: _search,
+                        onChanged: (value) => setState(
+                          () => _query = value.isEmpty ? null : value,
+                        ),
+                      ),
                     ),
                     if (people.length >= 2) ...[
                       const SizedBox(height: RelaySpacing.lg),
@@ -286,14 +292,15 @@ class _SavedMessagesScreenState extends ConsumerState<SavedMessagesScreen> {
                                     children: [
                                       ExcludeSemantics(
                                         child: RelayAvatar(
-                                          handle: item.peerName,
+                                          handle: item.peerDeleted
+                                              ? null
+                                              : item.peerName,
                                         ),
                                       ),
                                       const SizedBox(width: RelaySpacing.sm),
                                       Expanded(
                                         child: Text(
-                                          item.peerName ??
-                                              l10n.savedMessagesUnavailableName,
+                                          _personOf(context, item),
                                           style: Theme.of(context)
                                               .textTheme
                                               .titleMedium,
@@ -349,6 +356,15 @@ class _SavedMessagesScreenState extends ConsumerState<SavedMessagesScreen> {
         ),
       ),
     );
+  }
+
+  /// The person of the chat as every page draws them.
+  String _personOf(BuildContext context, SavedMessage item) {
+    final l10n = AppLocalizations.of(context);
+    final handle = item.peerName;
+    return handle == null
+        ? l10n.savedMessagesUnavailableName
+        : shownName(context, peerName(l10n, handle, deleted: item.peerDeleted));
   }
 
   Future<void> _remove(SavedMessage item) async {

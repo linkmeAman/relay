@@ -4189,6 +4189,7 @@ impl SseDecode for crate::api::chat::SavedMessageItem {
         let mut var_messageId = <String>::sse_decode(deserializer);
         let mut var_conversationId = <String>::sse_decode(deserializer);
         let mut var_peerName = <Option<String>>::sse_decode(deserializer);
+        let mut var_peerDeleted = <bool>::sse_decode(deserializer);
         let mut var_senderIsMe = <bool>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_sentAt = <String>::sse_decode(deserializer);
@@ -4197,6 +4198,7 @@ impl SseDecode for crate::api::chat::SavedMessageItem {
             message_id: var_messageId,
             conversation_id: var_conversationId,
             peer_name: var_peerName,
+            peer_deleted: var_peerDeleted,
             sender_is_me: var_senderIsMe,
             text: var_text,
             sent_at: var_sentAt,
@@ -5524,6 +5526,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat::SavedMessageItem {
             self.message_id.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
             self.peer_name.into_into_dart().into_dart(),
+            self.peer_deleted.into_into_dart().into_dart(),
             self.sender_is_me.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.sent_at.into_into_dart().into_dart(),
@@ -6778,6 +6781,7 @@ impl SseEncode for crate::api::chat::SavedMessageItem {
         <String>::sse_encode(self.message_id, serializer);
         <String>::sse_encode(self.conversation_id, serializer);
         <Option<String>>::sse_encode(self.peer_name, serializer);
+        <bool>::sse_encode(self.peer_deleted, serializer);
         <bool>::sse_encode(self.sender_is_me, serializer);
         <String>::sse_encode(self.text, serializer);
         <String>::sse_encode(self.sent_at, serializer);

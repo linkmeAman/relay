@@ -597,6 +597,8 @@ final String messageId;
 final String conversationId;
 /// The chat-list name, if known.
 final String? peerName;
+/// Whether the peer account was deleted.
+final bool peerDeleted;
 /// Whether the signed-in user sent it.
 final bool senderIsMe;
 /// Up to 500 characters of message text.
@@ -606,14 +608,14 @@ final String sentAt;
 /// Time first saved.
 final String savedAt;
 
-                const SavedMessageItem({required this.messageId ,required this.conversationId ,this.peerName ,required this.senderIsMe ,required this.text ,required this.sentAt ,required this.savedAt ,});
+                const SavedMessageItem({required this.messageId ,required this.conversationId ,this.peerName ,required this.peerDeleted ,required this.senderIsMe ,required this.text ,required this.sentAt ,required this.savedAt ,});
 
 
 
 
 
         @override
-        int get hashCode => messageId.hashCode^conversationId.hashCode^peerName.hashCode^senderIsMe.hashCode^text.hashCode^sentAt.hashCode^savedAt.hashCode;
+        int get hashCode => messageId.hashCode^conversationId.hashCode^peerName.hashCode^peerDeleted.hashCode^senderIsMe.hashCode^text.hashCode^sentAt.hashCode^savedAt.hashCode;
 
 
 
@@ -622,7 +624,7 @@ final String savedAt;
             identical(this, other) ||
             other is SavedMessageItem &&
                 runtimeType == other.runtimeType
-                && messageId == other.messageId&& conversationId == other.conversationId&& peerName == other.peerName&& senderIsMe == other.senderIsMe&& text == other.text&& sentAt == other.sentAt&& savedAt == other.savedAt;
+                && messageId == other.messageId&& conversationId == other.conversationId&& peerName == other.peerName&& peerDeleted == other.peerDeleted&& senderIsMe == other.senderIsMe&& text == other.text&& sentAt == other.sentAt&& savedAt == other.savedAt;
 
             }
 

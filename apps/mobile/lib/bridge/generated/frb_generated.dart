@@ -2784,14 +2784,15 @@ return SaveMessageOutcome.values[raw as int]; }
 
 @protected SavedMessageItem dco_decode_saved_message_item(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 7) throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+                if (arr.length != 8) throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
                 return SavedMessageItem(messageId: dco_decode_String(arr[0]),
 conversationId: dco_decode_String(arr[1]),
 peerName: dco_decode_opt_String(arr[2]),
-senderIsMe: dco_decode_bool(arr[3]),
-text: dco_decode_String(arr[4]),
-sentAt: dco_decode_String(arr[5]),
-savedAt: dco_decode_String(arr[6]),); }
+peerDeleted: dco_decode_bool(arr[3]),
+senderIsMe: dco_decode_bool(arr[4]),
+text: dco_decode_String(arr[5]),
+sentAt: dco_decode_String(arr[6]),
+savedAt: dco_decode_String(arr[7]),); }
 
 @protected SavedMessages dco_decode_saved_messages(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -3485,11 +3486,12 @@ var inner = sse_decode_i_32(deserializer);
 var var_messageId = sse_decode_String(deserializer);
 var var_conversationId = sse_decode_String(deserializer);
 var var_peerName = sse_decode_opt_String(deserializer);
+var var_peerDeleted = sse_decode_bool(deserializer);
 var var_senderIsMe = sse_decode_bool(deserializer);
 var var_text = sse_decode_String(deserializer);
 var var_sentAt = sse_decode_String(deserializer);
 var var_savedAt = sse_decode_String(deserializer);
-return SavedMessageItem(messageId: var_messageId, conversationId: var_conversationId, peerName: var_peerName, senderIsMe: var_senderIsMe, text: var_text, sentAt: var_sentAt, savedAt: var_savedAt); }
+return SavedMessageItem(messageId: var_messageId, conversationId: var_conversationId, peerName: var_peerName, peerDeleted: var_peerDeleted, senderIsMe: var_senderIsMe, text: var_text, sentAt: var_sentAt, savedAt: var_savedAt); }
 
 @protected SavedMessages sse_decode_saved_messages(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_items = sse_decode_list_saved_message_item(deserializer);
@@ -4104,6 +4106,7 @@ sse_encode_i_32(self.index, serializer); }
 sse_encode_String(self.messageId, serializer);
 sse_encode_String(self.conversationId, serializer);
 sse_encode_opt_String(self.peerName, serializer);
+sse_encode_bool(self.peerDeleted, serializer);
 sse_encode_bool(self.senderIsMe, serializer);
 sse_encode_String(self.text, serializer);
 sse_encode_String(self.sentAt, serializer);

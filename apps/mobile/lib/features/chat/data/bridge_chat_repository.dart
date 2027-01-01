@@ -878,11 +878,17 @@ class BridgeChatRepository
   }
 
   /// Saving, parking and restoring reach the app as `messages` changes of the
-  /// chat they belong to (ADR-080).
+  /// chat they belong to (ADR-080). That the other person deleted the account
+  /// can arrive as a change of the chat list alone.
   @override
   Stream<void> watchChanges() => _untilAccountEnds(
     _invalidations
-        .where((event) => event.kind == 'messages' || event.kind == _resyncAll)
+        .where(
+          (event) =>
+              event.kind == 'messages' ||
+              event.kind == 'conversations' ||
+              event.kind == _resyncAll,
+        )
         .map((_) {}),
   );
 
@@ -901,6 +907,7 @@ class BridgeChatRepository
             messageId: row.messageId,
             conversationId: row.conversationId,
             peerName: row.peerName,
+            peerDeleted: row.peerDeleted,
             senderIsMe: row.senderIsMe,
             text: row.text,
             sentAt: _localTimestamp(row.sentAt),

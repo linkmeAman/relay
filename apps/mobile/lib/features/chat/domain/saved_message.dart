@@ -8,11 +8,15 @@ class SavedMessage {
     required this.sentAt,
     required this.savedAt,
     this.peerName,
+    this.peerDeleted = false,
   });
 
   final String messageId;
   final String conversationId;
   final String? peerName;
+
+  /// The person deleted the account; the page then never shows [peerName].
+  final bool peerDeleted;
   final bool senderIsMe;
   final String text;
   final DateTime sentAt;

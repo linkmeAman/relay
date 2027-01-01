@@ -254,7 +254,7 @@ void main() {
             SavedMessage(
               messageId: 'm-1',
               conversationId: 'c-1',
-              peerName: '@alice',
+              peerName: 'alice',
               senderIsMe: false,
               text: 'Keep this',
               sentAt: DateTime.utc(2026, 12, 20),
