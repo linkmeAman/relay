@@ -72,6 +72,36 @@ class _PagingChat extends FakeChatRepository {
 }
 
 void main() {
+  testWidgets('a saved-message jump finishes when a message arrives', (
+    tester,
+  ) async {
+    final history = [
+      for (var i = 80; i >= 1; i--)
+        message(id: 'm-$i', text: 'Message $i', sequence: i),
+    ];
+    final chat = FakeChatRepository()
+      ..messages = {'c-1': history.take(40).toList()};
+    final saved = FakeSavedMessagesRepository()
+      ..history['m-10'] = MessageWindow(history)
+      ..historyGate = Completer<void>();
+    addTearDown(saved.changes.close);
+    await pumpConversation(tester, chat, saved, messageId: 'm-10');
+    chat.setMessages('c-1', [
+      message(id: 'm-81', text: 'Message 81', sequence: 81),
+      ...history.take(40),
+    ]);
+    await tester.idle();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('saved-message-highlight')), findsNothing);
+    saved.historyGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Message 10').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('saved-message-highlight')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('pages older than the opened window without moving the list', (
     tester,
   ) async {

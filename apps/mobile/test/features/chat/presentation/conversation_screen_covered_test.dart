@@ -32,6 +32,7 @@ import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/data/saved_messages_repository.dart';
+import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -82,6 +83,18 @@ List<ChatMessage> _history(int count, {int dayBefore = 0}) {
 /// Reports each read mark at the moment it is made.
 class _LoggingChatRepository extends SummaryChatRepository {
   void Function(int upTo)? onMark;
+
+  /// While set, reading the history fails; the stream goes on.
+  bool historyFails = false;
+
+  @override
+  Stream<MessageWindow> watchMessages(String conversationId) => super
+      .watchMessages(conversationId)
+      .map(
+        (window) => historyFails
+            ? throw const RelayFailure(RelayErrorCode.internal)
+            : window,
+      );
 
   @override
   Future<void> markRead(String conversationId, int upToSequence) {
@@ -261,7 +274,7 @@ class _Rig {
       if (rect.top < list.top || rect.bottom > list.bottom) continue;
       return ('Message $sequence', list.bottom - rect.bottom);
     }
-    throw StateError('no message in view');
+    throw StateError('no message in view at offset ${position.pixels}\n$trace');
   }
 
   /// The message of [place] is still, or again, where the user read it.
@@ -271,7 +284,7 @@ class _Rig {
     expect(
       tester.getRect(_list).bottom - tester.getRect(row).bottom,
       closeTo(place.$2, 1),
-      reason: trace,
+      reason: '$trace\noffset ${position.pixels}',
     );
   }
 
@@ -1697,6 +1710,528 @@ void main() {
         );
       }
     }
+  });
+
+  group('reading in the open chat:', () {
+    for (final (name, text, mine, count, keyboard) in [
+      ('short message', 'A short arrival', false, 1, false),
+      (
+        'screen-high message',
+        List.filled(45, 'A long arrival').join('\n'),
+        false,
+        1,
+        false,
+      ),
+      ('message from another device', 'Another device', true, 1, false),
+      ('three messages at once', 'Several arrivals', false, 3, false),
+      ('message with keyboard open', 'Keyboard arrival', false, 1, true),
+    ]) {
+      testWidgets('$name keeps the reading place', (tester) async {
+        final rig = await _openApp(tester, messages: _long);
+        if (keyboard) {
+          tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+          addTearDown(tester.view.resetViewInsets);
+          await tester.pumpAndSettle();
+        }
+        await tester.drag(rig._list, const Offset(0, 900));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        rig.repository.setMessages('c-1', [
+          for (var sequence = _long + count; sequence > _long; sequence--)
+            message(
+              id: 'm-$sequence',
+              mine: mine,
+              text: '$text $sequence',
+              sequence: sequence,
+              at: _sentAt(sequence),
+            ),
+          ..._history(_long),
+        ]);
+        await tester.idle();
+        await tester.pump();
+        rig.expectReadingPlace(reading);
+        await tester.pumpAndSettle();
+        rig.expectReadingPlace(reading);
+        await rig.quiet();
+        expect(rig.marks, [_long], reason: rig.trace);
+      });
+    }
+
+    testWidgets('two arrivals one frame apart keep the reading place', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      rig.setHistory(_long + 1);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+      rig.setHistory(_long + 2);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+    });
+
+    testWidgets('arrivals preserve the unread badge and read marks', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      rig.setHistory(_long + 2);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+      expect(
+        find.descendant(of: find.byType(RelayBadge), matching: find.text('2')),
+        findsOneWidget,
+      );
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+      expect(
+        find.descendant(of: find.byType(RelayBadge), matching: find.text('2')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a shrinking row cannot clear the badge or mark read', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      rig.setHistory(_long + 1);
+      await tester.idle();
+      await tester.pump();
+      // Leave enough room to preserve the anchor after the newest row vanishes.
+      rig.position.jumpTo(90);
+      await tester.pump();
+      expect(rig.position.pixels, greaterThan(48));
+      final reading = rig.readingPlace();
+      expect(reading.$1, 'Message 40');
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        1,
+      );
+      rig.setHistory(_long);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+      expect(rig.position.pixels, lessThan(48));
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        1,
+      );
+    });
+
+    testWidgets('opening the keyboard after a correction keeps unread state', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      rig.setHistory(_long + 1);
+      await tester.idle();
+      await tester.pump();
+      rig.position.jumpTo(90);
+      await tester.pump();
+      rig.setHistory(_long);
+      await tester.idle();
+      await tester.pump();
+      expect(rig.position.pixels, greaterThan(0));
+      expect(rig.position.pixels, lessThan(48));
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        1,
+      );
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        1,
+      );
+      rig.setHistory(_long + 1);
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        2,
+      );
+    });
+
+    testWidgets('a correction past one viewport shows the jump button', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      rig.position.jumpTo(120);
+      await tester.pumpAndSettle();
+      expect(rig.position.pixels, lessThan(rig.position.viewportDimension));
+      expect(find.byTooltip('Jump to latest'), findsNothing);
+      final reading = rig.readingPlace();
+      rig.repository.setMessages('c-1', [
+        message(
+          id: 'm-${_long + 1}',
+          mine: false,
+          text: List.filled(45, 'A long arrival').join('\n'),
+          sequence: _long + 1,
+          at: _sentAt(_long + 1),
+        ),
+        ..._history(_long),
+      ]);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+      expect(rig.position.pixels, greaterThan(rig.position.viewportDimension));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Jump to latest'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(RelayBadge), matching: find.text('1')),
+        findsOneWidget,
+      );
+      await rig.quiet();
+      expect(rig.marks, [_long], reason: rig.trace);
+    });
+
+    testWidgets('a correction to the end clears unread state and reads', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      rig.setHistory(_long + 1);
+      await tester.idle();
+      await tester.pump();
+      // Message 41 is out of sight, but its row is higher than what is left
+      // below: without it message 40 can't stay and the list ends at 0.
+      rig.position.jumpTo(75);
+      await tester.pump();
+      expect(rig.readingPlace().$1, 'Message 40');
+      expect(rig.position.pixels, greaterThan(48));
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        1,
+      );
+      rig.setHistory(_long);
+      await tester.idle();
+      await tester.pump();
+      expect(rig.position.pixels, rig.position.minScrollExtent);
+      await tester.pumpAndSettle();
+      expect(
+        rig.container.read(conversationControllerProvider('c-1')).newWhileAway,
+        0,
+      );
+      rig.setHistory(_long + 1);
+      await rig.quiet();
+      expect(rig.marks.last, _long + 1, reason: rig.trace);
+    });
+
+    testWidgets('safeguard: long arrival is taller than the viewport', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      final text =
+          '${List.filled(45, 'A long arrival').join('\n')} ${_long + 1}';
+      rig.repository.setMessages('c-1', [
+        message(
+          id: 'm-${_long + 1}',
+          mine: false,
+          text: text,
+          sequence: _long + 1,
+          at: _sentAt(_long + 1),
+        ),
+        ..._history(_long),
+      ]);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.text(text)).height,
+        greaterThan(tester.getSize(rig._list).height),
+      );
+    });
+
+    testWidgets('an interrupted finger does not disable later restoration', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final finger = await tester.startGesture(
+        tester.getRect(rig._list).centerRight - const Offset(8, 0),
+      );
+      final start = rig.position.pixels;
+      await finger.moveBy(const Offset(0, -60));
+      expect(rig.position.pixels, isNot(start));
+      expect(rig.position.isScrollingNotifier.value, isTrue);
+      // No event tells that the finger is gone.
+      rig.toBackground();
+      expect(rig.position.isScrollingNotifier.value, isFalse);
+      rig.toForeground();
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      rig.setHistory(_long + 1);
+      await tester.pumpAndSettle();
+      rig.expectReadingPlace(reading);
+      await finger.cancel();
+    });
+
+    testWidgets('a changed row and day line keep the reading place', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      rig.repository.setMessages('c-1', [
+        for (final item in _history(_long, dayBefore: 30))
+          item.sequence == _long
+              ? message(
+                  id: item.id,
+                  mine: false,
+                  text: List.filled(20, 'Changed height').join('\n'),
+                  sequence: item.sequence,
+                  at: item.sentAt,
+                )
+              : item,
+      ]);
+      await tester.idle();
+      await tester.pump();
+      rig.expectReadingPlace(reading);
+    });
+
+    testWidgets('a finger takes over while the reading place is restored', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final finger = await tester.startGesture(tester.getCenter(rig._list));
+      await finger.moveBy(const Offset(0, -60));
+      await tester.pump();
+      // Dragging: a finger that only rests has a test of its own.
+      expect(rig.position.isScrollingNotifier.value, isTrue);
+      final before = rig.position.pixels;
+      rig.setHistory(_long + 160);
+      await tester.idle();
+      await tester.pump();
+      expect(rig.position.pixels, closeTo(before, 1));
+      await finger.moveBy(const Offset(0, 100));
+      await tester.pump();
+      final position = rig.position.pixels;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(rig.position.pixels, closeTo(position, 1));
+      await finger.up();
+      await tester.pumpAndSettle();
+    });
+
+    // So many at once, after a reconnect, that one layout can't search them.
+    for (final (name, scrolls, gone) in [
+      ('ends at the same message', false, false),
+      ('the person who scrolls wins', true, false),
+      ('ends when the message is gone', false, true),
+    ]) {
+      testWidgets('more arrives than one layout searches: $name', (
+        tester,
+      ) async {
+        final rig = await _openApp(tester, messages: _long);
+        await tester.drag(rig._list, const Offset(0, 900));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        final before = rig.position.pixels;
+        final loads = rig.repository.loadOlderCalls;
+        rig.setHistory(_long + 160);
+        await tester.idle();
+        await tester.pump();
+        await tester.pump();
+        expect(rig.position.pixels, greaterThan(before));
+        expect(find.text(reading.$1), findsNothing, reason: 'still looking');
+
+        if (scrolls) {
+          await tester.drag(rig._list, const Offset(0, 100));
+          final own = rig.position.pixels;
+          await tester.pumpAndSettle();
+          expect(rig.position.pixels, closeTo(own, 1));
+          expect(find.text(reading.$1), findsNothing);
+        } else if (gone) {
+          rig.repository.setMessages('c-1', [
+            for (final item in _history(_long + 160))
+              if (item.sequence! > _long) item,
+          ]);
+          await tester.pumpAndSettle();
+          expect(rig.position.pixels, closeTo(before, 1));
+        } else {
+          await tester.pumpAndSettle();
+          rig.expectReadingPlace(reading);
+        }
+        await rig.quiet();
+        expect(rig.repository.loadOlderCalls, loads);
+        expect(rig.marks, [_long], reason: rig.trace);
+        expect(
+          rig.container
+              .read(conversationControllerProvider('c-1'))
+              .newWhileAway,
+          160,
+        );
+      });
+    }
+
+    for (final (name, messages, offset) in [
+      ('near', _long, 900.0),
+      ('far up', 300, 8000.0),
+    ]) {
+      testWidgets('a history that fails during the search only delays it: '
+          '$name', (tester) async {
+        final rig = await _openApp(tester, messages: messages);
+        rig.position.jumpTo(offset);
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        rig.setHistory(messages + 160);
+        await tester.idle();
+        await tester.pump();
+        await tester.pump();
+        expect(find.text(reading.$1), findsNothing, reason: 'still looking');
+        rig.repository.historyFails = true;
+        rig.setHistory(messages + 160);
+        await tester.idle();
+        await tester.pump();
+        expect(rig._list, findsNothing);
+        rig.repository.historyFails = false;
+        rig.setHistory(messages + 160);
+        await tester.pumpAndSettle();
+        rig.expectReadingPlace(reading);
+        await rig.quiet();
+        expect(rig.marks, [messages], reason: rig.trace);
+      });
+    }
+
+    testWidgets('the message being read gets higher: its lower edge stays', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final name = rig.readingPlace().$1;
+      final before = tester.getRect(find.text(name));
+      rig.repository.setMessages('c-1', [
+        for (final item in _history(_long + 1))
+          item.text == name
+              ? message(
+                  id: item.id,
+                  mine: false,
+                  text: 'Grown\n\n$name',
+                  sequence: item.sequence,
+                  at: item.sentAt,
+                )
+              : item,
+      ]);
+      await tester.idle();
+      await tester.pump();
+      final after = tester.getRect(find.text('Grown\n\n$name'));
+      expect(after.height, greaterThan(before.height));
+      expect(after.bottom, closeTo(before.bottom, 1));
+    });
+
+    testWidgets('an arrival keeps the message under a resting finger', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final row = find.text(rig.readingPlace().$1);
+      final reading = tester.getRect(row);
+      // On a message it could still become a long press: no scroll starts yet.
+      final finger = await tester.startGesture(reading.center);
+      expect(rig.position.isScrollingNotifier.value, isFalse);
+      final before = rig.position.pixels;
+      rig.setHistory(_long + 3);
+      await tester.idle();
+      await tester.pump();
+      // Not with hit testing, which a list that is dragged turns off.
+      expect(rig.position.pixels, greaterThan(before));
+      expect(tester.getRect(row).bottom, closeTo(reading.bottom, 1));
+      await finger.moveBy(const Offset(0, 30));
+      final dragged = rig.position.pixels;
+      await finger.moveBy(const Offset(0, 40));
+      await tester.pump();
+      expect(rig.position.pixels, closeTo(dragged + 40, 1));
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(rig.marks, [_long], reason: rig.trace);
+    });
+
+    testWidgets('an arrival does not stop a running fling', (tester) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 500));
+      await tester.pumpAndSettle();
+      await tester.fling(rig._list, const Offset(0, 200), 1200);
+      expect(rig.position.isScrollingNotifier.value, isTrue);
+      rig.setHistory(_long + 4);
+      await tester.idle();
+      await tester.pump();
+      final position = rig.position.pixels;
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(rig.position.pixels, greaterThan(position));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+      'safeguard: an arrival at the bottom stays visible and is read',
+      (tester) async {
+        final rig = await _openApp(tester, messages: _long);
+        rig.setHistory(_long + 1);
+        await tester.idle();
+        await tester.pump();
+        expect(rig.position.pixels, 0);
+        rig.expectSeen('Message ${_long + 1}');
+        await rig.quiet();
+        expect(rig.position.pixels, 0);
+        rig.expectSeen('Message ${_long + 1}');
+        expect(rig.marks.last, _long + 1);
+      },
+    );
+
+    testWidgets('jump to newest wins over an arrival', (tester) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      rig.setHistory(_long + 1);
+      await tester.tap(find.byTooltip('Jump to latest'));
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      expect(rig.position.pixels, 0);
+      rig.expectSeen('Message ${_long + 1}');
+      expect(rig.marks.last, _long + 1);
+    });
+
+    testWidgets(
+      'an arrival while older messages load keeps the reading place',
+      (tester) async {
+        final rig = await _openApp(tester, messages: _long);
+        final gate = rig.repository.loadOlderGate = Completer<void>();
+        rig.position.jumpTo(rig.position.maxScrollExtent - 100);
+        await tester.pump();
+        expect(rig.repository.loadOlderCalls, 1);
+        final reading = rig.readingPlace();
+        rig.setHistory(_long + 1);
+        await tester.idle();
+        await tester.pump();
+        rig.expectReadingPlace(reading);
+        gate.complete();
+        await tester.pumpAndSettle();
+        rig.expectReadingPlace(reading);
+        expect(rig.marks, [_long], reason: rig.trace);
+      },
+    );
   });
 
   // The way to the info page and back loses nothing (I7).
