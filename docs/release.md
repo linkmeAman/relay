@@ -101,7 +101,7 @@ Migration 0011 (ADR-062) allows an empty email and password for deleted accounts
 
 An older server still starts on this database, so check which version you start. Once an account was deleted with a version that offers deletion, go back only to a version that reads messages without a sender device, keeps blocks and refuses apps that can't remove a deleted person's messages: `v0.3.0` or newer. Otherwise keep the server closed.
 
-## Upgrade to the next version
+## Upgrade from v0.3.0 to v0.4.0
 
 1. From `v0.3.0`, no server update, migration, new setting or restart is needed. The [server](../server/relay-server/) and [protocol](../crates/relay-protocol/) code are unchanged from the tag; both use [protocol version 1](../crates/relay-protocol/src/lib.rs). The `v0.3.0` server works with both apps, and the current server works with both apps. The `v0.3.0` terminal client also works. The new cards are [ordinary text messages](adr/ADR-075-cards-from-readable-text-messages.md); older clients show the text and a technical line, without the card actions.
 2. Publish and verify the new APK, then update the phones using the same signing key and a higher build number. Each phone upgrades its database from schema 9 to 11 on opening. Check a phone with existing chats using [Update from the version before](qa/phone-test.md#update-from-the-version-before) before sharing.

@@ -4,12 +4,14 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
-An older version of the app can't open the chats on the phone afterwards. The server doesn't need an update for the new features.
+## [0.4.0] - 2027-01-01
+
+Update the app; the v0.3.0 server and terminal client keep working without an update. An older version of the app can't open the chats on the phone afterwards. The file `relay-v0.4.0-android.apk` fits every supported phone; the smaller files are each for one processor type.
 
 ### Added
 - Campfire: a daily puzzle with one of four kinds of night that can add a rule, hints and practice puzzles. It works offline and saves progress on this phone. You can share your time in a chat.
 - Fireside question: one question a day in a chat behind "+". Each person sees the other’s answer after answering. Questions are in English.
-- Reminders on Android: write down what to remember and when, with quick choices such as "In 1 hour". Relay alerts you at that time without a connection. Open the list at the top of Chats, mark a reminder as done, move it or delete it. The app asks for the permission to alert you only when you set your first reminder, and says why.
+- Reminders on Android: write down what to remember and when, with quick choices such as "In 1 hour". Relay alerts you around that time without a connection. Open the list at the top of Chats, mark a reminder as done, move it or delete it. The app asks for the permission to alert you only when you set your first reminder, and says why.
 - Share a reminder in a chat: "+" beside the message box, then "New reminder" and "Both of us". The other person gets a card and decides whether to add it to their own reminders. When one of you is done, the other one sees it.
 - "Remind me" on a message makes a reminder from its text, for you or for both of you.
 - Save a message: hold it and tap "Save". You find it again under You > Saved messages, with search and a filter by person, or in the info of its chat, and a tap opens the chat at that message. Saved messages are only on this phone and the other person doesn't see what you save. You can keep up to 500; signing out removes them.
@@ -17,6 +19,15 @@ An older version of the app can't open the chats on the phone afterwards. The se
 
 ### Fixed
 - Tapping a button twice quickly no longer opens the same page twice. Message bars with a button now disappear after eight seconds, or wait when a screen reader is in use.
+
+### Known limitations
+- New messages do not send an alert; keep the app open and connected to receive them. Reminders can alert you without a connection, but Android can delay them, by 15 minutes or more when the phone lies unused. They need notifications to be allowed.
+- After switching between Wi-Fi and mobile data, reconnecting can take a while. Reopening the app helps.
+- Messages are not end-to-end encrypted: the person running the server could read them.
+- The app doesn't tell you when a new version is out. Download it from the release page.
+- Android only.
+- For development testing only, on a server run by someone you know. Do not send sensitive information.
+- When the app can't repair damaged saved chats by itself, you have to reset them by hand with "Reset local data on this device"; unsent text and messages that were not sent yet are then lost.
 
 ## [0.3.0] - 2026-12-28
 
