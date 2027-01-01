@@ -316,6 +316,91 @@ async fn refresh_family_reuse_session_rotation_replay_and_invalid_cases() {
 }
 
 #[tokio::test]
+async fn retry_window_ends_at_exactly_five_minutes() {
+    let db = setup_db().await;
+    let uow = PgUnitOfWork::new(db.pool.clone());
+    let repo = PgSessionRepository::new(db.pool.clone());
+    let user_id = seed_user(&db.pool, "alice_01", "alice@example.com").await;
+    let device_id = seed_device(&db.pool, user_id).await;
+    let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let successor = |tag, at| RotatedSession {
+        id: SessionId(Uuid::now_v7()),
+        refresh_token_hash: hash_byte(tag),
+        expires_at: at + Duration::days(30),
+        created_at: at,
+    };
+
+    // `rotate` adds the time it waited. Freeze that clock, so that the times below are exact; the
+    // running blocking task keeps tokio from moving the frozen clock during database I/O.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let blocking = tokio::task::spawn_blocking(move || held.recv());
+    tokio::time::pause();
+    let frozen = tokio::time::Instant::now();
+
+    // PostgreSQL stores microseconds, so this is the last moment inside the window.
+    let last = Duration::minutes(5) - Duration::microseconds(1);
+    for (tag, age, allowed) in [(10, last, true), (20, Duration::minutes(5), false)] {
+        let family_id = Uuid::now_v7();
+        let id = SessionId(Uuid::now_v7());
+        let mut tx = uow.begin().await.unwrap();
+        repo.insert(
+            &mut tx,
+            NewSession {
+                id,
+                device_id,
+                family_id,
+                refresh_token_hash: hash_byte(tag),
+                expires_at: t0 + Duration::days(30),
+                created_at: t0,
+            },
+        )
+        .await
+        .unwrap();
+        let first = repo
+            .rotate(&mut tx, &hash_byte(tag), successor(tag + 1, t0), t0)
+            .await
+            .unwrap();
+        uow.commit(tx).await.unwrap();
+        assert!(matches!(first, RotateOutcome::Rotated { .. }));
+        let rotated_at: OffsetDateTime =
+            sqlx::query_scalar("SELECT rotated_at FROM sessions WHERE id = $1")
+                .bind(id.0)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(rotated_at, t0);
+
+        let at = t0 + age;
+        let mut tx = uow.begin().await.unwrap();
+        let retry = repo
+            .rotate(&mut tx, &hash_byte(tag), successor(tag + 2, at), at)
+            .await
+            .unwrap();
+        uow.commit(tx).await.unwrap();
+        if allowed {
+            assert!(matches!(retry, RotateOutcome::Rotated { .. }), "{retry:?}");
+        } else {
+            assert_eq!(
+                retry,
+                RotateOutcome::TokenReused {
+                    family: SessionFamily(family_id),
+                }
+            );
+        }
+    }
+    assert_eq!(
+        frozen.elapsed(),
+        std::time::Duration::ZERO,
+        "the clock moved"
+    );
+    tokio::time::resume();
+    drop(release);
+    assert!(blocking.await.unwrap().is_err());
+
+    db.pool.close().await;
+}
+
+#[tokio::test]
 async fn session_revocation_and_is_active_checks() {
     let db = setup_db().await;
     let uow = PgUnitOfWork::new(db.pool.clone());

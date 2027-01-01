@@ -663,6 +663,32 @@ async fn push_registration_http_validation_limit_and_clear() {
 }
 
 #[tokio::test]
+async fn replaced_access_is_rejected_at_every_entry_point() {
+    let h = harness(RegistryKicker::new).await;
+    let mut socket = connect(&h.ws_url, &h.target.access_token).await;
+    hello(&mut socket).await;
+    let (replaced, _) = http_refresh(h.addr, &h.target.refresh_token).await;
+    let (current, _) = http_refresh(h.addr, &h.target.refresh_token).await;
+
+    assert_eq!(
+        http_request(h.addr, "GET", "/v1/me", Some(&replaced), None)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(upgrade_status(&h.ws_url, &replaced).await, 401);
+    in_band_refresh(&mut socket, &replaced).await;
+    assert_eq!(close_code(&mut socket).await, Some(4001));
+    assert_eq!(
+        http_request(h.addr, "GET", "/v1/me", Some(&current), None)
+            .await
+            .0,
+        200
+    );
+    h.shutdown.cancel();
+}
+
+#[tokio::test]
 async fn session_revocation_control_closes_live_connections_and_blocks_tokens() {
     let h = harness(RegistryKicker::new).await;
 
@@ -1349,6 +1375,12 @@ async fn device_revocation_rolls_back_push_state_and_can_retry() {
         .await
         .unwrap()
     };
+    assert!(
+        h.auth
+            .authenticate_bearer(&h.target.access_token)
+            .await
+            .is_ok()
+    );
     let before = snapshot().await;
     sqlx::raw_sql(
         "CREATE FUNCTION fail_revoke_session() RETURNS trigger LANGUAGE plpgsql AS $$

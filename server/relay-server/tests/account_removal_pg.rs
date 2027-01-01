@@ -233,6 +233,25 @@ async fn access_removal_refuses_live_and_claimed_accounts_and_is_repeatable() {
         .unwrap();
     sqlx::query("INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at) SELECT gen_random_uuid(), $1, gen_random_uuid(), convert_to(n::text, 'UTF8'), $2 FROM generate_series(1, 256) n")
         .bind(device).bind(now + Duration::days(1)).execute(&pool).await.unwrap();
+    // Links cross the 256-row boundary in both directions.
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE device_id = $1 ORDER BY id")
+            .bind(device)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE sessions SET successor_id = $2 WHERE id = $1")
+        .bind(ids[0])
+        .bind(ids[256])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET successor_id = $2 WHERE id = $1")
+        .bind(ids[256])
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     assert!(
         remove_access_in(
@@ -255,6 +274,12 @@ async fn access_removal_refuses_live_and_claimed_accounts_and_is_repeatable() {
         .await
         .unwrap();
     assert_eq!(left, 1);
+    let link: Option<Uuid> = sqlx::query_scalar("SELECT successor_id FROM sessions WHERE id = $1")
+        .bind(ids[256])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(link, None);
     for _ in 0..2 {
         let mut tx = pool.begin().await.unwrap();
         assert!(

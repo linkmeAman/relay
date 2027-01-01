@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.id\n               FROM sessions s\n               JOIN devices d ON d.id = s.device_id\n               WHERE s.refresh_token_hash = $1\n               FOR UPDATE OF d",
+  "query": "SELECT d.id\n             FROM sessions s\n             JOIN devices d ON d.id = s.device_id\n             WHERE s.refresh_token_hash = $1\n             FOR UPDATE OF d",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "e788fc9a4bf2e4515d6c9ba229dbc07825c3e4f3cfa5f97c8a9385a65c784d68"
+  "hash": "be2e8c1a480e80c6238b6b9aa6fd3e7b9951c7164f2df82f148470f605e7421a"
 }

@@ -107,6 +107,12 @@ An older server still starts on this database, so check which version you start.
 2. Publish and verify the new APK, then update the phones using the same signing key and a higher build number. Each phone upgrades its database from schema 9 to 11 on opening. Check a phone with existing chats using [Update from the version before](qa/phone-test.md#update-from-the-version-before) before sharing.
 3. Do not go back to the `v0.3.0` app after it has opened the upgraded database. That app rejects a database newer than schema 9 and leaves it in place; it cannot open the saved chats. Android also generally refuses an older APK over a newer one. Do not uninstall to downgrade: that can remove local data.
 
+## Upgrade to the next version
+
+This fix needs a server update and migration 0019. Stop the old server completely and make a backup before running the new server's migration. Start the new server only after the migration succeeds; never run the old and new versions side by side or let the new server accept logins while the old server is still running.
+
+Migrations only go forward, so if something is wrong, repair it with the server stopped. Going back is only possible with the complete restore in the [backup runbook](runbooks/server-backup-restore.md), which ends every session and password and loses everything since the copy. Never just put the old database back: that would revive removed devices and old passwords. Do not run the old program on the migrated database.
+
 ## Account deletion job
 
 The background job cleans up accounts with existing deletion jobs. Account deletion is for testing, only on a server that nobody but its owner uses; the [account deletion runbook](runbooks/account-deletion.md) has the limits.

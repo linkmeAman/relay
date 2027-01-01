@@ -577,6 +577,18 @@ impl SessionRepository<TxFake> for Fake {
                     .any(|other| other.session.family_id == s.session.family_id && other.revoked)
         }))
     }
+
+    async fn is_active_until(
+        &self,
+        id: SessionId,
+        now: OffsetDateTime,
+        access_expires_at: OffsetDateTime,
+    ) -> Result<bool, AuthError> {
+        let started = std::time::Instant::now();
+        let active = <Self as SessionRepository<TxFake>>::is_active(self, id, now).await?;
+        let now = now + time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX);
+        Ok(active && now - access_expires_at <= crate::modules::auth::ACCESS_TOKEN_LEEWAY)
+    }
     async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
         let state = self.0.lock().unwrap();
         Ok(state

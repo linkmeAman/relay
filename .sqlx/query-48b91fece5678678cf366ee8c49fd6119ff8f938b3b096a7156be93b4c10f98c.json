@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions\n                 SET rotated_at = $2, used_at = COALESCE(used_at, $2)\n                 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "48b91fece5678678cf366ee8c49fd6119ff8f938b3b096a7156be93b4c10f98c"
+}
