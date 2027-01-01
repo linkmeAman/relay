@@ -57,6 +57,7 @@ class SessionController extends Notifier<SessionState> {
   /// Bumped by each [restore] and by its timeout, so a late result never
   /// overwrites a newer state.
   int _restoreRun = 0;
+  int? _restoreRetryRun;
 
   /// Serializes storage commits from restore runs. A commit queued by a
   /// superseded run is skipped when its turn comes, and a commit already
@@ -189,12 +190,26 @@ class SessionController extends Notifier<SessionState> {
   /// over every restore and retry. It gives way only to a later [login].
   Future<void> restore() async {
     if (_signOutRun != null && _signOutRun == _restoreRun) return;
-    final run = ++_restoreRun;
-    final ending = _engineEnding;
-    if (ending != null) {
-      await ending;
-      if (run != _restoreRun) return;
+    final retry = state.status == SessionStatus.restoreFailed;
+    if (retry) {
+      if (_restoreRetryRun == _restoreRun) return;
+      state = state.copyWith(busy: true);
     }
+    final run = ++_restoreRun;
+    if (retry) _restoreRetryRun = run;
+    try {
+      final ending = _engineEnding;
+      if (ending != null) {
+        await ending;
+        if (run != _restoreRun) return;
+      }
+      await _restoreWithErrors(run);
+    } finally {
+      if (_restoreRetryRun == run) _restoreRetryRun = null;
+    }
+  }
+
+  Future<void> _restoreWithErrors(int run) async {
     try {
       if (_clearOwed) {
         await _clearOwedSession(run);

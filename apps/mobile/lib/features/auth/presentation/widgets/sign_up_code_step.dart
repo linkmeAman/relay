@@ -108,7 +108,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
         size: RelayButtonSize.large,
         expand: true,
         loading: entry.busy,
-        onPressed: formReady && !entry.resending ? _submit : null,
+        onPressed: formReady(widget.email) && !entry.resending ? _submit : null,
       ),
       child: AutofillGroup(
         // A password that was not accepted is never offered for saving.
@@ -133,7 +133,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
               ),
               const SizedBox(height: RelaySpacing.lg),
             ],
-            if (asksHandle) ...[
+            if (asksHandle(widget.email)) ...[
               ReplacementHandleField(
                 controller: handleText,
                 focusNode: handleFocus,

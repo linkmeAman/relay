@@ -41,18 +41,17 @@ mixin VerifyEmailForm<W extends ConsumerStatefulWidget>
     passwordText,
     handleText,
   ];
-  bool _asksHandle = false;
+  String? _conflictEmail;
 
   /// Whether the server refused the handle, so another one must be entered.
-  /// It stays true until the email is verified: a new code does not free the
-  /// refused handle.
-  bool get asksHandle => _asksHandle;
+  /// A new code for the same email does not free the refused handle.
+  bool asksHandle(String email) => emailKey(email) == _conflictEmail;
 
   /// Whether every field may be sent.
-  bool get formReady =>
+  bool formReady(String email) =>
       codeText.text.length == codeLength &&
       AuthFieldRules.passwordLength(passwordText.text) == PasswordLength.ok &&
-      (!_asksHandle || AuthFieldRules.isHandle(handleText.text));
+      (!asksHandle(email) || AuthFieldRules.isHandle(handleText.text));
 
   CodeEntryController get _controller =>
       ref.read(codeEntryControllerProvider(purpose).notifier);
@@ -93,8 +92,8 @@ mixin VerifyEmailForm<W extends ConsumerStatefulWidget>
     String? handle,
     required void Function(String? handle, String password) onVerified,
   }) async {
-    if (!formReady) return;
-    final sentHandle = _asksHandle ? handleText.text : handle;
+    if (!formReady(email)) return;
+    final sentHandle = asksHandle(email) ? handleText.text : handle;
     final sentPassword = passwordText.text;
     final ok = await _controller.verify(
       email,
@@ -120,7 +119,10 @@ mixin VerifyEmailForm<W extends ConsumerStatefulWidget>
         CodeFocus.refocus(codeFocus);
       case RelayErrorCode.handleTaken:
         // The code still works: everything stays for the retry.
-        setState(() => _asksHandle = true);
+        if (!asksHandle(email)) handleText.clear();
+        setState(() {
+          _conflictEmail = emailKey(email);
+        });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) handleFocus.requestFocus();
         });

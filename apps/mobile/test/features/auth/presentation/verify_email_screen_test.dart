@@ -265,6 +265,48 @@ void main() {
     expect(app.auth.lastVerifyPassword, 'another password');
   });
 
+  testWidgets('a handle conflict belongs to the normalized email', (
+    tester,
+  ) async {
+    final app = await _pump(
+      tester,
+      auth: FakeAuthRepository()
+        ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+      location: _withEmail,
+    );
+    await _fill(tester);
+    await authTap(tester, authCta(_submitLabel));
+    await tester.enterText(authField('Username'), 'alice2');
+    await tester.enterText(authField('Email'), 'lice@example.com');
+    await tester.pumpAndSettle();
+    expect(authField('Username'), findsNothing);
+    await tester.enterText(authField('Email'), 'Alice@example.com');
+    await tester.pumpAndSettle();
+    final replacement = _text(tester, authField('Username'));
+    expect(replacement.text, 'alice2');
+    expect(find.text(verifyHandleTakenText), findsOneWidget);
+    await tester.enterText(authField('Email'), '  ALICE@example.com  ');
+    await tester.pumpAndSettle();
+    expect(replacement.text, 'alice2');
+    expect(find.text(verifyHandleTakenText), findsOneWidget);
+
+    await tester.enterText(authField('Email'), 'bob@example.com');
+    await tester.pumpAndSettle();
+    expect(authField('Username'), findsNothing);
+    expect(replacement.text, 'alice2');
+    expect(find.text(verifyHandleTakenText), findsNothing);
+    await tester.enterText(authField('Email'), 'alice@example.com');
+    await tester.pumpAndSettle();
+    expect(_text(tester, authField('Username')).text, 'alice2');
+    expect(find.text(verifyHandleTakenText), findsOneWidget);
+    await tester.enterText(authField('Email'), 'bob@example.com');
+    await tester.pumpAndSettle();
+    await authTap(tester, authCta(_submitLabel));
+    expect(app.auth.lastVerifyEmail, 'bob@example.com');
+    expect(app.auth.lastVerifyHandle, isNull);
+    expect(_text(tester, authField('Username')).text, isEmpty);
+  });
+
   testWidgets('leaving clears the code and password and saves nothing', (
     tester,
   ) async {

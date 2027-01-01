@@ -202,7 +202,7 @@ abstract class AppLocalizations {
   /// Warning before resetting local chat data.
   ///
   /// In en, this message translates to:
-  /// **'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first. Unsent text on this phone is removed.'**
+  /// **'Unsent messages and text, saved messages, reminders and this account\'s Campfire progress will be removed from this phone. Other messages are downloaded again from the server. If this device is full, free some space and try again first.'**
   String get resetLocalDataBody;
 
   /// Confirms resetting local chat data.

@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
@@ -15,12 +17,24 @@ import '../../../support/pump.dart';
 /// Holds the reads of the session until the test lets them go.
 class _SlowStore extends FakeSessionStore {
   Completer<void>? gate;
+  int reads = 0;
+  bool failRead = false;
 
   @override
   Future<StoredSession?> readSession() async {
+    reads += 1;
     await gate?.future;
+    if (failRead) throw StateError('storage unavailable');
     return super.readSession();
   }
+}
+
+class _RetrySession extends SessionController {
+  @override
+  SessionState build() => const SessionState(
+    status: SessionStatus.restoreFailed,
+    failure: RelayFailure(RelayErrorCode.network),
+  );
 }
 
 /// Counts restore calls; top-level because notifiers keep no public fields.
@@ -95,6 +109,63 @@ void main() {
     expect(
       find.text("Your local data couldn't be opened. Try again."),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('retry is busy during storage and recovers from a read failure', (
+    tester,
+  ) async {
+    final retryStore = _SlowStore()..gate = Completer<void>();
+    final retrySession = _RetrySession();
+    await tester.pumpWidget(
+      relayTestApp(
+        const RestoreScreen(),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(retryStore),
+          sessionControllerProvider.overrideWith(() => retrySession),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+    await tester.pump();
+    expect(
+      tester.widget<RelayButton>(find.byType(RelayButton).first).loading,
+      isTrue,
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    unawaited(retrySession.restore());
+    await tester.pump();
+    expect(retryStore.reads, 1);
+    retryStore.failRead = true;
+    retryStore.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(
+      find.text("Your local data couldn't be opened. Try again."),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
+
+    retryStore
+      ..failRead = false
+      ..gate = Completer<void>();
+    await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+    await tester.pump();
+    // The reason stays until the read has an answer.
+    expect(
+      find.text("Your local data couldn't be opened. Try again."),
+      findsOneWidget,
+    );
+    retryStore.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(retryStore.reads, 2);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(RestoreScreen)),
+    );
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedOut,
     );
   });
 
