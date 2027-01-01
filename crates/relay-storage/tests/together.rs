@@ -61,6 +61,77 @@ fn game(puzzle_id: &str, solved_at: Option<i64>) -> Game {
         updated_at: NOW,
     }
 }
+
+#[test]
+fn guest_merge_conflicts_repeat_and_rollback() {
+    for (account_solve, guest_solve, account_time, guest_time, guest_wins) in [
+        (None, Some(30), 10, 20, true),
+        (Some(30), None, 10, 20, false),
+        (Some(30), Some(20), 10, 20, true),
+        (Some(20), Some(30), 10, 20, false),
+        (Some(20), Some(20), 10, 20, false),
+        (None, None, 10, 20, true),
+        (None, None, 20, 10, false),
+        (None, None, 20, 20, false),
+    ] {
+        let (_dir, _, mut account) = new_store();
+        let (_dir2, _, guest_store) = new_store();
+        let mut a = game("p-1-6", account_solve);
+        a.updated_at = account_time;
+        a.active_ms = 10;
+        a.hints = 2;
+        let mut g = game("p-1-6", guest_solve);
+        g.cells = "x".repeat(36);
+        g.updated_at = guest_time;
+        g.active_ms = 20;
+        g.hints = 3;
+        account.save_game(&a).unwrap();
+        guest_store.save_game(&g).unwrap();
+        let snapshot = guest_store.game_snapshot().unwrap();
+        assert!(account.games_would_change(&snapshot).unwrap());
+        account.merge_games(&snapshot).unwrap();
+        let mut expected = if guest_wins { g } else { a };
+        expected.hints = 3;
+        expected.updated_at = account_time.max(guest_time);
+        assert_eq!(account.game("p-1-6").unwrap(), Some(expected.clone()));
+        assert!(!account.games_would_change(&snapshot).unwrap());
+        account.merge_games(&snapshot).unwrap();
+        assert_eq!(account.game("p-1-6").unwrap(), Some(expected));
+        let before = account.game_snapshot().unwrap();
+        let mut bad = game("p-3-6", None);
+        bad.cells = "bad".into();
+        assert!(account.merge_games(&[game("p-2-6", None), bad]).is_err());
+        assert_eq!(account.game_snapshot().unwrap(), before);
+        assert_eq!(guest_store.game_snapshot().unwrap(), snapshot);
+    }
+}
+#[test]
+fn guest_empty_boards_and_timestamp_only_changes() {
+    let (_dir, _, mut account) = new_store();
+    let mut empty = game("p-1-6", None);
+    empty.cells = ".".repeat(36);
+    empty.updated_at = 100;
+    assert!(!account.games_would_change(&[empty.clone()]).unwrap());
+    account.merge_games(&[empty.clone()]).unwrap();
+    assert!(account.game("p-1-6").unwrap().is_none());
+    account.save_game(&empty).unwrap();
+    let mut marked = empty.clone();
+    marked.cells = "x".repeat(36);
+    marked.updated_at = 1;
+    assert!(account.games_would_change(&[marked.clone()]).unwrap());
+    account.merge_games(&[marked]).unwrap();
+    let kept = account.game("p-1-6").unwrap().unwrap();
+    assert_eq!(kept.cells, "x".repeat(36));
+    assert!(!account.games_would_change(&[empty.clone()]).unwrap());
+    account.merge_games(&[empty]).unwrap();
+    assert_eq!(account.game("p-1-6").unwrap(), Some(kept.clone()));
+    let mut later = kept.clone();
+    later.updated_at += 10;
+    assert!(!account.games_would_change(&[later.clone()]).unwrap());
+    account.merge_games(&[later]).unwrap();
+    assert_eq!(account.game("p-1-6").unwrap(), Some(kept));
+}
+
 /// A reminder of the user alone; `n` below 900 gives a valid id.
 fn reminder(n: usize, due_at: i64) -> Reminder {
     let digit = |n: usize| char::from(b"23456789abcdefghjkmnpqrstuvwxyz"[n % 31]);

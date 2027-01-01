@@ -10,6 +10,413 @@ use std::path::Path;
 
 type Service = Arc<ChatService<NetworkChatApi, Fake>>;
 
+#[tokio::test]
+async fn guest_copies_to_two_accounts_and_clear_keeps_their_games() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = GuestGames::open(dir.path().to_path_buf(), [4; 32])
+        .await
+        .unwrap();
+    assert!(!guest.take_recovery_notice());
+    let row = Game {
+        puzzle_id: "p-1-6".into(),
+        cells: ".".repeat(36),
+        active_ms: 10,
+        hints: 1,
+        solved_at: None,
+        updated_at: 20,
+    };
+    let saved = row.clone();
+    guest
+        .games
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .store
+        .run(move |s| s.save_game(&saved))
+        .await
+        .unwrap();
+    let (_first_app, first) = app(dir.path()).await;
+    let mut other = stored("second");
+    other.user_id = "00000000-0000-0000-0000-000000000012".parse().unwrap();
+    let second_app = App::offline(dir.path(), &other).await;
+    let second = second_app.open().await;
+    assert_eq!(
+        guest
+            .copy_summary(&first, _first_app.account.active_stamp().await.unwrap())
+            .await
+            .unwrap(),
+        GuestCopySummary {
+            solved: 0,
+            started: 1,
+            gains: true
+        }
+    );
+    guest
+        .copy_to(&first, _first_app.account.active_stamp().await.unwrap())
+        .await
+        .unwrap();
+    assert!(
+        !guest
+            .copy_summary(&first, _first_app.account.active_stamp().await.unwrap())
+            .await
+            .unwrap()
+            .gains
+    );
+    guest
+        .copy_to(&first, _first_app.account.active_stamp().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.run(|s| s.game("p-1-6")).await.unwrap(),
+        Some(row.clone())
+    );
+    assert_eq!(second.store.run(|s| s.game("p-1-6")).await.unwrap(), None);
+    assert!(
+        guest
+            .copy_summary(&second, second_app.account.active_stamp().await.unwrap())
+            .await
+            .unwrap()
+            .gains
+    );
+    guest
+        .copy_to(&second, second_app.account.active_stamp().await.unwrap())
+        .await
+        .unwrap();
+    guest.clear().await.unwrap();
+    assert!(!dir.path().join("campfire-guest.db").exists());
+    for account in [first, second] {
+        assert_eq!(
+            account.store.run(|s| s.game("p-1-6")).await.unwrap(),
+            Some(row.clone())
+        );
+    }
+}
+
+#[tokio::test]
+async fn guest_wrong_key_does_not_replace_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("campfire-guest.db");
+    drop(
+        GuestGames::open(dir.path().to_path_buf(), [4; 32])
+            .await
+            .unwrap(),
+    );
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        GuestGames::open(dir.path().to_path_buf(), [5; 32]).await,
+        Err(CoreError::StorageUnreadable)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// That a damaged file ends in `Recovered` is tested in relay-storage (`tests/recovery.rs`).
+#[tokio::test]
+async fn guest_recovery_is_told_once_and_not_after_a_normal_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("campfire-guest.db");
+    let (store, opened) = relay_storage::open_or_recover(&path, &[4; 32]).unwrap();
+    assert_eq!(opened, relay_storage::OpenOutcome::Opened);
+    let outcome = relay_storage::OpenOutcome::Recovered {
+        pending_restored: 0,
+        pending_lost: 0,
+    };
+    let guest = GuestGames::from_opened(path, store, outcome);
+    assert!(guest.take_recovery_notice());
+    assert!(!guest.take_recovery_notice());
+    drop(guest);
+    let reopened = GuestGames::open(dir.path().to_path_buf(), [4; 32])
+        .await
+        .unwrap();
+    assert!(!reopened.take_recovery_notice());
+}
+
+#[tokio::test]
+async fn dropped_operation_finishes_before_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = Arc::new(
+        GuestGames::open(dir.path().to_path_buf(), [4; 32])
+            .await
+            .unwrap(),
+    );
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let task_guest = guest.clone();
+    let task = tokio::spawn(async move {
+        task_guest
+            .run(move |games| async move {
+                games
+                    .as_ref()
+                    .unwrap()
+                    .store
+                    .run(move |s| {
+                        let _ = started_tx.send(());
+                        release_rx.recv().unwrap();
+                        s.save_game(&Game {
+                            puzzle_id: "p-1-6".into(),
+                            cells: ".".repeat(36),
+                            active_ms: 0,
+                            hints: 0,
+                            solved_at: None,
+                            updated_at: 1,
+                        })
+                    })
+                    .await
+            })
+            .await
+    });
+    started_rx.await.unwrap();
+    task.abort();
+    let mut clearing = {
+        let guest = guest.clone();
+        tokio::spawn(async move { guest.clear().await })
+    };
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut clearing)
+            .await
+            .is_err()
+    );
+    release_tx.send(()).unwrap();
+    clearing.await.unwrap().unwrap();
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert!(matches!(
+        guest.solved_games(vec![]).await,
+        Err(CoreError::InvalidState)
+    ));
+}
+
+#[tokio::test]
+async fn clear_closed_works_without_open_and_with_a_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    GuestGames::clear_closed(dir.path().join("missing"))
+        .await
+        .unwrap();
+    drop(
+        GuestGames::open(dir.path().to_path_buf(), [4; 32])
+            .await
+            .unwrap(),
+    );
+    assert!(
+        GuestGames::open(dir.path().to_path_buf(), [5; 32])
+            .await
+            .is_err()
+    );
+    std::fs::write(dir.path().join("campfire-guest.db.reset"), b"").unwrap();
+    GuestGames::clear_closed(dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert!(!dir.path().join("campfire-guest.db").exists());
+    GuestGames::clear_closed(dir.path().to_path_buf())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn copy_waiting_for_guest_stops_when_session_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = Arc::new(
+        GuestGames::open(dir.path().to_path_buf(), [4; 32])
+            .await
+            .unwrap(),
+    );
+    let (app, account) = app(dir.path()).await;
+    let stamp = app.account.active_stamp().await.unwrap();
+    let guard = guest.games.lock().await;
+    guard
+        .as_ref()
+        .unwrap()
+        .store
+        .run(|s| {
+            s.save_game(&Game {
+                puzzle_id: "p-1-6".into(),
+                cells: "x".repeat(36),
+                active_ms: 1,
+                hints: 0,
+                solved_at: None,
+                updated_at: 1,
+            })
+        })
+        .await
+        .unwrap();
+    let task = {
+        let guest = guest.clone();
+        let account = account.clone();
+        tokio::spawn(async move { guest.copy_to(&account, stamp).await })
+    };
+    tokio::task::yield_now().await;
+    app.account.logout().await.unwrap();
+    drop(guard);
+    assert_eq!(task.await.unwrap(), Err(CoreError::NotSignedIn));
+    assert!(
+        account
+            .store
+            .run(|s| s.game_snapshot())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(account);
+    drop(app);
+    let path = dir
+        .path()
+        .join(format!("relay-{}.db", stored("first").user_id));
+    let reopened = StoreHandle::open(path, [7; 32]).await.unwrap();
+    assert!(
+        reopened
+            .run(|s| s.game_snapshot())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn dropped_copy_waiting_for_guest_does_not_hold_old_account_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = Arc::new(
+        GuestGames::open(dir.path().to_path_buf(), [4; 32])
+            .await
+            .unwrap(),
+    );
+    let (app, account) = app(dir.path()).await;
+    let stamp = app.account.active_stamp().await.unwrap();
+    let guard = guest.games.lock().await;
+    guard
+        .as_ref()
+        .unwrap()
+        .store
+        .run(|s| {
+            s.save_game(&Game {
+                puzzle_id: "p-1-6".into(),
+                cells: "x".repeat(36),
+                active_ms: 1,
+                hints: 0,
+                solved_at: None,
+                updated_at: 1,
+            })
+        })
+        .await
+        .unwrap();
+    {
+        let copy = guest.copy_to(&account, stamp);
+        tokio::pin!(copy);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut copy)
+                .await
+                .is_err()
+        );
+        app.account.logout().await.unwrap();
+    }
+    let old_service = Arc::downgrade(&account);
+    app.chat.lock().await.clear();
+    drop(account);
+    assert!(old_service.upgrade().is_none());
+    let path = dir
+        .path()
+        .join(format!("relay-{}.db", stored("first").user_id));
+    let reopened = StoreHandle::open(path, [7; 32]).await.unwrap();
+    drop(guard);
+    guest.solved_games(vec![]).await.unwrap();
+    assert!(
+        reopened
+            .run(|s| s.game_snapshot())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failed_clear_closes_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = GuestGames::open(dir.path().to_path_buf(), [4; 32])
+        .await
+        .unwrap();
+    std::fs::create_dir(dir.path().join("campfire-guest.db.reset")).unwrap();
+    assert!(guest.clear().await.is_err());
+    assert!(matches!(
+        guest.solved_games(vec![]).await,
+        Err(CoreError::InvalidState)
+    ));
+}
+
+#[tokio::test]
+async fn interrupted_clear_finishes_on_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = GuestGames::open(dir.path().to_path_buf(), [4; 32])
+        .await
+        .unwrap();
+    let obstruction = dir.path().join("campfire-guest.db.corrupt");
+    std::fs::create_dir(&obstruction).unwrap();
+    assert!(guest.clear().await.is_err());
+    assert!(matches!(
+        guest.solved_games(vec![]).await,
+        Err(CoreError::InvalidState)
+    ));
+    assert!(dir.path().join("campfire-guest.db.reset").exists());
+    std::fs::remove_dir(obstruction).unwrap();
+    let reopened = GuestGames::open(dir.path().to_path_buf(), [5; 32])
+        .await
+        .unwrap();
+    assert!(reopened.solved_games(vec![]).await.unwrap().is_empty());
+    assert!(!dir.path().join("campfire-guest.db.reset").exists());
+}
+
+#[tokio::test]
+async fn account_reset_and_sign_out_leave_guest_games() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest = GuestGames::open(dir.path().to_path_buf(), [4; 32])
+        .await
+        .unwrap();
+    let row = Game {
+        puzzle_id: "p-1-6".into(),
+        cells: format!("x{}", ".".repeat(35)),
+        active_ms: 1,
+        hints: 0,
+        solved_at: None,
+        updated_at: 1,
+    };
+    let saved = row.clone();
+    guest
+        .games
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .store
+        .run(move |s| s.save_game(&saved))
+        .await
+        .unwrap();
+    let (app, account) = app(dir.path()).await;
+    guest
+        .copy_to(&account, app.account.active_stamp().await.unwrap())
+        .await
+        .unwrap();
+    app.account.logout().await.unwrap();
+    drop(account);
+    drop(app);
+    let path = dir
+        .path()
+        .join(format!("relay-{}.db", stored("first").user_id));
+    std::fs::write(path.with_extension("db.reset"), b"").unwrap();
+    let (reset, _) = relay_storage::open_or_recover(&path, &[7; 32]).unwrap();
+    assert!(reset.game_snapshot().unwrap().is_empty());
+    drop(reset);
+    assert_eq!(
+        guest
+            .games
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .store
+            .run(|s| s.game("p-1-6"))
+            .await
+            .unwrap(),
+        Some(row)
+    );
+}
+
 async fn app(dir: &Path) -> (App, Service) {
     let app = App::offline(dir, &stored("first")).await;
     let service = app.open().await;
@@ -202,6 +609,34 @@ async fn games_need_only_a_store_and_clock_for_every_night() {
 }
 
 /// The database accepts any time, and a recovery copies the rows as they are.
+#[tokio::test]
+async fn playing_after_copy_keeps_the_later_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("games.db"), [3; 32])
+        .await
+        .unwrap();
+    let id: PuzzleId = "p-1-6".parse().unwrap();
+    let copied = Game {
+        puzzle_id: id.to_string(),
+        cells: "x".repeat(36),
+        active_ms: 1,
+        hints: 0,
+        solved_at: None,
+        updated_at: 500,
+    };
+    let seeded = copied.clone();
+    store.run(move |s| s.save_game(&seeded)).await.unwrap();
+    let games = CampfireGames::new(store.clone(), || Ok(100));
+    games
+        .save_game(id, format!("f{}", ".".repeat(35)), 2)
+        .await
+        .unwrap();
+    let after = store.run(|s| s.game("p-1-6")).await.unwrap().unwrap();
+    assert_eq!(after.updated_at, 500);
+    store.run(move |s| s.merge_games(&[copied])).await.unwrap();
+    assert_eq!(store.run(|s| s.game("p-1-6")).await.unwrap(), Some(after));
+}
+
 #[tokio::test]
 async fn a_stored_time_over_the_limit_never_stops_a_game() {
     let dir = tempfile::tempdir().unwrap();

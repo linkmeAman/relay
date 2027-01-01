@@ -122,6 +122,50 @@ impl Store {
         Ok(write_game(&self.conn, game)?)
     }
 
+    /// All games from one SQLite read snapshot. A damaged row fails the whole read.
+    pub fn game_snapshot(&self) -> Result<Vec<Game>, StorageError> {
+        let mut stmt = self.conn.prepare("SELECT puzzle_id, cells, active_ms, hints, solved_at, updated_at FROM puzzle_games ORDER BY puzzle_id")?;
+        let rows = stmt.query_map([], decode_game)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Whether merging this snapshot would change the account's games.
+    pub fn games_would_change(&self, games: &[Game]) -> Result<bool, StorageError> {
+        let mut changed = false;
+        for guest in games.iter().filter(|game| has_progress(game)) {
+            let account = self.game(&guest.puzzle_id)?;
+            changed |= account
+                .as_ref()
+                .is_none_or(|a| different(a, &merge_game(a, guest)));
+        }
+        Ok(changed)
+    }
+
+    /// Merge all games atomically, including updates to already solved games.
+    pub fn merge_games(&mut self, games: &[Game]) -> Result<(), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for guest in games.iter().filter(|game| has_progress(game)) {
+            let account = tx.query_row(
+                "SELECT puzzle_id, cells, active_ms, hints, solved_at, updated_at FROM puzzle_games WHERE puzzle_id = ?1",
+                [&guest.puzzle_id], decode_game,
+            ).optional()?;
+            let merged = account
+                .as_ref()
+                .map_or_else(|| guest.clone(), |a| merge_game(a, guest));
+            if account.as_ref().is_some_and(|a| !different(a, &merged)) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO puzzle_games (puzzle_id, cells, active_ms, hints, solved_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(puzzle_id) DO UPDATE SET cells=excluded.cells, active_ms=excluded.active_ms, hints=excluded.hints, solved_at=excluded.solved_at, updated_at=excluded.updated_at",
+                params![merged.puzzle_id, merged.cells, merged.active_ms, merged.hints, merged.solved_at, merged.updated_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The solved ones of these puzzles, in the given order.
     pub fn solved_games(&self, puzzle_ids: &[String]) -> Result<Vec<Game>, StorageError> {
         let mut solved = Vec::new();
@@ -314,6 +358,41 @@ impl Store {
         tx.commit()?;
         Ok(PickQueued::Queued)
     }
+}
+
+fn has_progress(game: &Game) -> bool {
+    game.solved_at.is_some() || game.hints > 0 || game.cells.bytes().any(|c| c != b'.')
+}
+
+fn different(a: &Game, b: &Game) -> bool {
+    a.cells != b.cells
+        || a.active_ms != b.active_ms
+        || a.hints != b.hints
+        || a.solved_at != b.solved_at
+}
+
+fn merge_game(account: &Game, guest: &Game) -> Game {
+    let guest_wins = match (account.solved_at, guest.solved_at) {
+        (None, Some(_)) => true,
+        (Some(a), Some(g)) => g < a,
+        (None, None) => match (
+            account.cells.bytes().any(|c| c != b'.'),
+            guest.cells.bytes().any(|c| c != b'.'),
+        ) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => guest.updated_at > account.updated_at,
+        },
+        (Some(_), None) => false,
+    };
+    let mut result = if guest_wins {
+        guest.clone()
+    } else {
+        account.clone()
+    };
+    result.hints = account.hints.max(guest.hints);
+    result.updated_at = account.updated_at.max(guest.updated_at);
+    result
 }
 
 fn takes_messages(row: &ConversationRow) -> bool {

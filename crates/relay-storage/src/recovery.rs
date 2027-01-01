@@ -101,6 +101,34 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
     ))
 }
 
+/// Mark a closed store for deletion and finish it, including recovery files. If interrupted,
+/// the next open completes the deletion before it creates a new database.
+pub fn clear_store(path: &Path) -> Result<(), StorageError> {
+    let mut marker = path.as_os_str().to_os_string();
+    marker.push(".reset");
+    let marker = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+    {
+        Ok(marker) => marker,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return finish_reset(path);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(StorageError::Database),
+    };
+    marker.sync_all().map_err(|_| StorageError::Database)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| StorageError::Database)?;
+    finish_reset(path)
+}
+
 fn finish_reset(path: &Path) -> Result<(), StorageError> {
     let mut marker = path.as_os_str().to_os_string();
     marker.push(".reset");
@@ -115,6 +143,11 @@ fn finish_reset(path: &Path) -> Result<(), StorageError> {
     for file in database_files(path)
         .into_iter()
         .flat_map(|(live, backup)| [live, backup])
+        .chain(["-journal", ".corrupt-journal"].into_iter().map(|suffix| {
+            let mut file = path.as_os_str().to_os_string();
+            file.push(suffix);
+            PathBuf::from(file)
+        }))
         .chain(staging_files(path))
     {
         match fs::remove_file(file) {
@@ -459,6 +492,19 @@ mod tests {
         finish_reset(&path).unwrap();
         assert_eq!(fs::read(target).unwrap(), b"other user");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn reset_clears_rollback_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let journal = dir.path().join("store.db-journal");
+        let backup_journal = dir.path().join("store.db.corrupt-journal");
+        fs::write(&journal, b"old").unwrap();
+        fs::write(&backup_journal, b"old").unwrap();
+        clear_store(&path).unwrap();
+        assert!(!journal.exists());
+        assert!(!backup_journal.exists());
     }
 
     #[test]

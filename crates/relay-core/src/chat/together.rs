@@ -190,6 +190,245 @@ pub struct CampfireGames {
     clock: fn() -> Result<i64, CoreError>,
 }
 
+/// Guest progress and whether the account would gain anything by copying it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestCopySummary {
+    /// Solved puzzles.
+    pub solved: usize,
+    /// Unsolved puzzles with marks or hints.
+    pub started: usize,
+    /// Whether the account would gain progress.
+    pub gains: bool,
+}
+
+/// Guest-only games. Callers must keep one instance for this directory.
+pub struct GuestGames {
+    path: std::path::PathBuf,
+    games: Arc<tokio::sync::Mutex<Option<CampfireGames>>>,
+    recovered: std::sync::atomic::AtomicBool,
+}
+
+impl GuestGames {
+    /// Open the separate guest database with its own secure-storage key.
+    pub async fn open(directory: std::path::PathBuf, key: [u8; 32]) -> Result<Self, CoreError> {
+        let path = directory.join("campfire-guest.db");
+        let open_path = path.clone();
+        let (store, outcome) = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(directory).map_err(|_| CoreError::Storage)?;
+            relay_storage::open_or_recover(&open_path, &key).map_err(CoreError::from)
+        })
+        .await
+        .map_err(|_| CoreError::Internal)??;
+        Ok(Self::from_opened(path, store, outcome))
+    }
+
+    fn from_opened(
+        path: std::path::PathBuf,
+        store: Store,
+        outcome: relay_storage::OpenOutcome,
+    ) -> Self {
+        let recovered = !matches!(outcome, relay_storage::OpenOutcome::Opened);
+        Self {
+            path,
+            games: Arc::new(tokio::sync::Mutex::new(Some(CampfireGames::new(
+                StoreHandle::from_opened(store, outcome),
+                unix_seconds,
+            )))),
+            recovered: std::sync::atomic::AtomicBool::new(recovered),
+        }
+    }
+
+    /// Take the one-time notice that recovery may have lost earlier progress.
+    pub fn take_recovery_notice(&self) -> bool {
+        self.recovered
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    // The spawned task owns the lock until all blocking jobs finish, even if its caller leaves.
+    async fn run<T, F, Fut>(&self, op: F) -> Result<T, CoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(tokio::sync::OwnedMutexGuard<Option<CampfireGames>>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, CoreError>> + Send + 'static,
+    {
+        let games = self.games.clone();
+        tokio::spawn(async move { op(games.lock_owned().await).await })
+            .await
+            .map_err(|_| CoreError::Internal)?
+    }
+
+    /// Read a guest puzzle.
+    pub async fn game(&self, id: PuzzleId) -> Result<GameState, CoreError> {
+        self.run(move |games| async move {
+            games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .game(id)
+                .await
+        })
+        .await
+    }
+
+    /// Save a guest board.
+    pub async fn save_game(
+        &self,
+        id: PuzzleId,
+        cells: String,
+        active_ms: i64,
+    ) -> Result<GameState, CoreError> {
+        self.run(move |games| async move {
+            games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .save_game(id, cells, active_ms)
+                .await
+        })
+        .await
+    }
+
+    /// Apply a guest hint.
+    pub async fn hint_game(&self, id: PuzzleId, active_ms: i64) -> Result<GameState, CoreError> {
+        self.run(move |games| async move {
+            games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .hint_game(id, active_ms)
+                .await
+        })
+        .await
+    }
+
+    /// List solved guest days.
+    pub async fn solved_days(
+        &self,
+        from: PuzzleId,
+        to: PuzzleId,
+    ) -> Result<Vec<PuzzleId>, CoreError> {
+        self.run(move |games| async move {
+            games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .solved_days(from, to)
+                .await
+        })
+        .await
+    }
+
+    /// List solved guest puzzles among the supplied IDs.
+    pub async fn solved_games(&self, ids: Vec<PuzzleId>) -> Result<Vec<PuzzleId>, CoreError> {
+        self.run(move |games| async move {
+            games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .solved_games(ids)
+                .await
+        })
+        .await
+    }
+
+    /// Count guest progress and check whether the agreed session would gain anything.
+    pub async fn copy_summary<A: ChatApi, B: AccountApi>(
+        &self,
+        account: &Arc<ChatService<A, B>>,
+        session: crate::account::session::SessionStamp,
+    ) -> Result<GuestCopySummary, CoreError> {
+        let account = Arc::downgrade(account);
+        self.run(move |games| async move {
+            let snapshot = games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .store
+                .run(|s| s.game_snapshot())
+                .await?;
+            let snapshot: Vec<_> = snapshot
+                .into_iter()
+                .filter(|g| {
+                    g.solved_at.is_some() || g.hints > 0 || g.cells.bytes().any(|c| c != b'.')
+                })
+                .collect();
+            let solved = snapshot.iter().filter(|g| g.solved_at.is_some()).count();
+            let started = snapshot.len() - solved;
+            let service = account.upgrade().ok_or(CoreError::NotSignedIn)?;
+            let owner = service.account.clone();
+            if session.identity.user_id != service.self_user_id {
+                return Err(CoreError::NotSignedIn);
+            }
+            let gains = service
+                .store
+                .run_if(
+                    move || owner.may_begin(session),
+                    move |s| s.games_would_change(&snapshot),
+                )
+                .await?
+                .ok_or(CoreError::NotSignedIn)?;
+            Ok(GuestCopySummary {
+                solved,
+                started,
+                gains,
+            })
+        })
+        .await
+    }
+
+    /// Copy a consistent snapshot to the agreed session after caller consent.
+    pub async fn copy_to<A: ChatApi, B: AccountApi>(
+        &self,
+        account: &Arc<ChatService<A, B>>,
+        session: crate::account::session::SessionStamp,
+    ) -> Result<(), CoreError> {
+        let account = Arc::downgrade(account);
+        self.run(move |games| async move {
+            let snapshot = games
+                .as_ref()
+                .ok_or(CoreError::InvalidState)?
+                .store
+                .run(|s| s.game_snapshot())
+                .await?;
+            let service = account.upgrade().ok_or(CoreError::NotSignedIn)?;
+            let owner = service.account.clone();
+            if session.identity.user_id != service.self_user_id {
+                return Err(CoreError::NotSignedIn);
+            }
+            service
+                .store
+                .run_if(
+                    move || owner.may_begin(session),
+                    move |s| s.merge_games(&snapshot),
+                )
+                .await?
+                .ok_or(CoreError::NotSignedIn)
+        })
+        .await
+    }
+
+    /// Clear a closed or unopenable guest store. The caller removes its key after success.
+    pub async fn clear_closed(directory: std::path::PathBuf) -> Result<(), CoreError> {
+        tokio::task::spawn_blocking(move || {
+            relay_storage::clear_store(&directory.join("campfire-guest.db"))
+        })
+        .await
+        .map_err(|_| CoreError::Internal)?
+        .map_err(CoreError::from)
+    }
+
+    /// Close and delete the guest database. After success or failure this object stays closed;
+    /// the caller must open a new object with a new key and remove the old key after success.
+    pub async fn clear(&self) -> Result<(), CoreError> {
+        let directory = self.path.parent().ok_or(CoreError::Internal)?.to_path_buf();
+        self.run(move |mut games| async move {
+            let closed = games.take().ok_or(CoreError::InvalidState)?;
+            tokio::task::spawn_blocking(move || {
+                drop(closed);
+                relay_storage::clear_store(&directory.join("campfire-guest.db"))
+            })
+            .await
+            .map_err(|_| CoreError::Internal)?
+            .map_err(CoreError::from)
+        })
+        .await
+    }
+}
+
 impl CampfireGames {
     /// Uses the given store and a clock returning Unix seconds.
     pub fn new(store: StoreHandle, clock: fn() -> Result<i64, CoreError>) -> Self {
@@ -250,7 +489,7 @@ impl CampfireGames {
                 if game.solved_at.is_none() && change(&puzzle, &mut game) {
                     let solved = campfire::check(&puzzle, &fires(&game.cells)).solved;
                     game.solved_at = solved.then_some(now);
-                    game.updated_at = now;
+                    game.updated_at = now.max(game.updated_at);
                     s.save_game(&game)?;
                 }
                 Ok(state(puzzle, game))
