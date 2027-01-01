@@ -398,6 +398,8 @@ async fn deletion_rejects_a_refresh_committed_after_confirmation() {
     );
     let sessions = active_sessions(&pool, login.user_id).await;
     assert_eq!(sessions, 0);
+    // Last, because replaying the rotated token revokes the family itself.
+    assert!(auth.refresh(&login.refresh_token).await.is_err());
 }
 
 #[tokio::test]
@@ -675,6 +677,54 @@ async fn refresh_waiting_on_deletion_does_not_create_a_session() {
             .unwrap()
             .is_err()
     );
+    assert_eq!(active_sessions(&pool, login.user_id).await, 0);
+    assert_eq!(deadlock_count(&pool).await, deadlocks);
+}
+
+#[tokio::test]
+async fn retry_of_a_rotated_token_waiting_on_deletion_does_not_create_a_session() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    let (_container, pool, auth, login) = setup().await;
+    let auth = Arc::new(auth);
+    // The reply is lost: its successor stays unused, so without the deletion a retry would replace it.
+    let _lost = auth.refresh(&login.refresh_token).await.unwrap();
+    let proof = auth
+        .confirm_deletion(caller(&login), password("correct-password"))
+        .await
+        .unwrap();
+    let replaceable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions p JOIN sessions s ON s.id = p.successor_id
+         WHERE p.id = $1 AND s.used_at IS NULL AND s.replaced_at IS NULL AND s.revoked_at IS NULL",
+    )
+    .bind(login.session_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(replaceable, 1);
+    let mut tx = pool.begin().await.unwrap();
+    auth.delete_account_in(&mut tx, proof).await.unwrap();
+    let deadlocks = deadlock_count(&pool).await;
+    let token = login.refresh_token.clone();
+    let retry = tokio::spawn({
+        let auth = auth.clone();
+        async move { auth.refresh(&token).await }
+    });
+    wait_for_wait_event_count(&pool, "transactionid", 1).await;
+    tx.commit().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), retry)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE device_id = $1")
+        .bind(login.device_id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 2, "only the predecessor and its first successor");
     assert_eq!(active_sessions(&pool, login.user_id).await, 0);
     assert_eq!(deadlock_count(&pool).await, deadlocks);
 }

@@ -954,6 +954,10 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
             )
             .await
             .unwrap();
+        // Used before the race: a first use would stop the DELETE at the device lock of its authentication.
+        auth.authenticate_access(&session.access_token)
+            .await
+            .unwrap();
         sqlx::query("UPDATE email_codes SET created_at = created_at - interval '1 hour'")
             .execute(&pool)
             .await
@@ -992,6 +996,20 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
             .0
         });
         wait_for_lock(&pool, "transactionid").await;
+        let revoke_waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE wait_event = 'transactionid' AND datname = current_database()
+                  AND query LIKE '%UPDATE devices%'
+            )",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            revoke_waits,
+            "DELETE must wait at its own device update, not in its authentication"
+        );
         blocker.commit().await.unwrap();
         let (reset, revoke) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(reset, revoke)
@@ -2352,7 +2370,7 @@ async fn password_reset_failure_rolls_back_push_state_and_can_retry() {
     sqlx::raw_sql(
         "CREATE FUNCTION fail_reset_session() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'injected reset failure'; END $$;
-         CREATE TRIGGER fail_reset_session BEFORE UPDATE ON sessions
+         CREATE TRIGGER fail_reset_session BEFORE UPDATE OF revoked_at ON sessions
          FOR EACH ROW EXECUTE FUNCTION fail_reset_session()",
     )
     .execute(&pool)
@@ -2472,7 +2490,7 @@ async fn email_verification_failure_rolls_back_push_state_and_can_retry() {
     sqlx::raw_sql(
         "CREATE FUNCTION fail_verify_session() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'injected verify failure'; END $$;
-         CREATE TRIGGER fail_verify_session BEFORE UPDATE ON sessions
+         CREATE TRIGGER fail_verify_session BEFORE UPDATE OF revoked_at ON sessions
          FOR EACH ROW EXECUTE FUNCTION fail_verify_session()",
     )
     .execute(&pool)

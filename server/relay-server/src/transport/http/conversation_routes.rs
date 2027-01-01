@@ -340,6 +340,19 @@ mod tests {
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
             Ok(!self.revoked.load(Ordering::SeqCst) && !self.deleted.load(Ordering::SeqCst))
         }
+
+        async fn is_active_until(
+            &self,
+            id: SessionId,
+            now: OffsetDateTime,
+            access_expires_at: OffsetDateTime,
+        ) -> Result<bool, AuthError> {
+            let started = std::time::Instant::now();
+            let active = <Self as SessionRepository<TxFake>>::is_active(self, id, now).await?;
+            let now =
+                now + time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX);
+            Ok(active && now - access_expires_at <= crate::modules::auth::ACCESS_TOKEN_LEEWAY)
+        }
         async fn family_of(&self, _: SessionId) -> Result<Option<SessionFamily>, AuthError> {
             Err(StorageError.into())
         }

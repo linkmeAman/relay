@@ -1815,7 +1815,7 @@ async fn v0_2_0_rows(pool: &sqlx::PgPool) -> Vec<(String, Value)> {
     sqlx::query_as(
         "SELECT 'users', to_jsonb(t) FROM users t
          UNION ALL SELECT 'devices', to_jsonb(t) - 'push_generation' - 'push_address_type' - 'push_registered_at' - 'push_address_digest' FROM devices t
-         UNION ALL SELECT 'sessions', to_jsonb(t) FROM sessions t
+         UNION ALL SELECT 'sessions', to_jsonb(t) - 'successor_id' - 'used_at' - 'replaced_at' FROM sessions t
          UNION ALL SELECT 'email_codes', to_jsonb(t) FROM email_codes t
          UNION ALL SELECT 'conversations', to_jsonb(t) FROM conversations t
          UNION ALL SELECT 'conversation_counters', to_jsonb(t) FROM conversation_counters t
@@ -2384,4 +2384,55 @@ async fn chat_reports_upgrade_and_constraints() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn migration_fresh_n_minus_one() {
+    for version in [0, 18] {
+        let (_container, pool) = start_postgres().await;
+        if version == 18 {
+            migrator_through(18).run(&pool).await.unwrap();
+            seed_v0_2_0_rows(&pool, "session_upgrade").await;
+            sqlx::query("UPDATE sessions SET rotated_at = now(), refresh_token_hash = $1")
+                .bind(vec![42_u8; 32])
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        postgres::MIGRATOR.run(&pool).await.unwrap();
+        for column in ["successor_id", "used_at", "replaced_at"] {
+            assert_eq!(column_meta(&pool, "sessions", column).await.1, "YES");
+        }
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE successor_id IS NOT NULL OR used_at IS NOT NULL OR replaced_at IS NOT NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(links, 0);
+        let index: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'sessions_successor_id_idx' AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%WHERE%')")
+            .fetch_one(&pool).await.unwrap();
+        assert!(index);
+        if version == 18 {
+            use relay_domain::SessionId;
+            use relay_server::infrastructure::postgres::auth::PgSessionRepository;
+            use relay_server::modules::auth::ports::{
+                RotateOutcome, RotatedSession, SessionRepository,
+            };
+            let now = time::OffsetDateTime::now_utc();
+            let mut tx = pool.begin().await.unwrap();
+            let result = PgSessionRepository::new(pool.clone())
+                .rotate(
+                    &mut tx,
+                    &[42; 32],
+                    RotatedSession {
+                        id: SessionId(Uuid::now_v7()),
+                        refresh_token_hash: [43; 32],
+                        created_at: now,
+                        expires_at: now + time::Duration::days(30),
+                    },
+                    now,
+                )
+                .await
+                .unwrap();
+            assert!(matches!(result, RotateOutcome::TokenReused { .. }));
+            tx.commit().await.unwrap();
+        }
+    }
 }

@@ -1217,6 +1217,19 @@ mod tests {
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
             Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
         }
+
+        async fn is_active_until(
+            &self,
+            id: SessionId,
+            now: OffsetDateTime,
+            access_expires_at: OffsetDateTime,
+        ) -> Result<bool, AuthError> {
+            let started = std::time::Instant::now();
+            let active = <Self as SessionRepository<TxFake>>::is_active(self, id, now).await?;
+            let now =
+                now + time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX);
+            Ok(active && now - access_expires_at <= crate::modules::auth::ACCESS_TOKEN_LEEWAY)
+        }
         /// Sessions 3 and 4 share [`FAMILY`] (4 is 3's rotation successor); 5 is another family.
         async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
             Ok(match id.0.as_u128() {
@@ -2099,6 +2112,19 @@ mod tests {
                     self.recheck_entered.notify_one();
                     std::future::pending().await
                 }
+            }
+
+            async fn is_active_until(
+                &self,
+                id: SessionId,
+                now: OffsetDateTime,
+                access_expires_at: OffsetDateTime,
+            ) -> Result<bool, AuthError> {
+                let started = std::time::Instant::now();
+                let active = <Self as SessionRepository<TxFake>>::is_active(self, id, now).await?;
+                let now = now
+                    + time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX);
+                Ok(active && now - access_expires_at <= crate::modules::auth::ACCESS_TOKEN_LEEWAY)
             }
             async fn family_of(&self, _: SessionId) -> Result<Option<SessionFamily>, AuthError> {
                 Ok(Some(FAMILY))

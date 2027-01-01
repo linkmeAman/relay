@@ -400,6 +400,10 @@ async fn pg_auth_ports_register_verify_login_refresh_reuse_logout_and_reset() {
         .await
         .unwrap();
     let refreshed = service.refresh(&first.refresh_token).await.unwrap();
+    service
+        .authenticate_access(&refreshed.access_token)
+        .await
+        .unwrap();
     assert!(
         matches!(
             service.refresh(&first.refresh_token).await,

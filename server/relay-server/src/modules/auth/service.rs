@@ -728,7 +728,6 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn refresh(&self, raw_refresh_token: &str) -> Result<RefreshResult, Error> {
-        let now = self.now();
         let session_id = SessionId(self.ports.ids().new_id());
         let (refresh_token, refresh_token_hash) =
             OpaqueToken::generate().map_err(|_| Error::Internal)?;
@@ -738,6 +737,7 @@ impl<P: AuthPorts> AuthService<P> {
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
+        let now = self.now();
         let outcome = self
             .ports
             .sessions()
@@ -771,6 +771,7 @@ impl<P: AuthPorts> AuthService<P> {
                 device_id,
                 session_id,
             } => {
+                let now = self.now();
                 self.ports
                     .devices()
                     .touch_last_seen(&mut tx, device_id, now)
@@ -1031,7 +1032,18 @@ impl<P: AuthPorts> AuthService<P> {
             .keys
             .verify(token, now)
             .map_err(|_| Error::Unauthorized)?;
-        self.ensure_session_active(claims.session_id, now).await?;
+        if !self
+            .ports
+            .sessions()
+            .is_active_until(claims.session_id, now, claims.expires_at)
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            return Err(Error::Unauthorized);
+        }
+        self.keys
+            .verify(token, self.now())
+            .map_err(|_| Error::Unauthorized)?;
         Ok(claims)
     }
 
@@ -1080,7 +1092,10 @@ impl<P: AuthPorts> AuthService<P> {
         current: &AccessClaims,
         family: SessionFamily,
     ) -> Result<AccessClaims, Error> {
-        let claims = self.authenticate_access(token).await?;
+        let claims = self
+            .keys
+            .verify(token, self.now())
+            .map_err(|_| Error::Unauthorized)?;
         if claims.user_id != current.user_id || claims.device_id != current.device_id {
             return Err(Error::Unauthorized);
         }
@@ -1089,7 +1104,7 @@ impl<P: AuthPorts> AuthService<P> {
         {
             return Err(Error::Unauthorized);
         }
-        Ok(claims)
+        self.authenticate_access(token).await
     }
 }
 
@@ -1833,6 +1848,19 @@ mod service_tests {
                         other.session.family_id == s.session.family_id && other.revoked
                     })
             }))
+        }
+
+        async fn is_active_until(
+            &self,
+            id: SessionId,
+            now: OffsetDateTime,
+            access_expires_at: OffsetDateTime,
+        ) -> Result<bool, AuthError> {
+            let started = std::time::Instant::now();
+            let active = <Self as SessionRepository<TxFake>>::is_active(self, id, now).await?;
+            let now =
+                now + time::Duration::try_from(started.elapsed()).unwrap_or(time::Duration::MAX);
+            Ok(active && now - access_expires_at <= crate::modules::auth::ACCESS_TOKEN_LEEWAY)
         }
         async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
             let state = self.0.lock().unwrap();

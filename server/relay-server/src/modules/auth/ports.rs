@@ -176,6 +176,13 @@ pub trait SessionRepository<Tx: Send>: Send + Sync {
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<bool, AuthError>> + Send;
 
+    fn is_active_until(
+        &self,
+        session_id: SessionId,
+        now: OffsetDateTime,
+        access_expires_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<bool, AuthError>> + Send;
+
     /// The refresh-token family of `session_id`, or `None` for an unknown session.
     fn family_of(
         &self,

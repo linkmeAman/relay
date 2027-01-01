@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Fixed
+- A short loss of connection while the app renews its sign-in no longer signs you out. This needs the server update.
+
 ## [0.4.0] - 2027-01-01
 
 Update the app; the v0.3.0 server and terminal client keep working without an update. An older version of the app can't open the chats on the phone afterwards. The file `relay-v0.4.0-android.apk` fits every supported phone; the smaller files are each for one processor type.

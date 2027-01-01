@@ -251,6 +251,10 @@ async fn token_reuse_and_revocation_rotates_30d_opaque_tokens_and_revokes_family
         }
     }
 
+    service
+        .authenticate_access(&rotated.access_token)
+        .await
+        .unwrap();
     assert!(matches!(
         service.refresh(&login.refresh_token).await,
         Err(AuthServiceError::TokenReused)
