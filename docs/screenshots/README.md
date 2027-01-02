@@ -1,6 +1,6 @@
 # Pictures of the app
 
-Every page of the Relay app, for reference. All names, messages and addresses are made up.
+The pages of the Relay app, for reference; only the list of licences is left out. All names, messages and addresses are made up.
 
 These are the golden baselines of the page tests: Mobile CI compares them with the real app, so
 a picture here always shows the current design. Other sizes, large text and the open keyboard are
@@ -25,12 +25,18 @@ python3 docs/governance/enforcement/scripts/check_screenshots.py --write
 <tr>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_reset_password_392x800.png" width="180" alt="Reset password, light"><br>Reset password, light</td>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_reset_password_392x800.png" width="180" alt="Reset password, dark"><br>Reset password, dark</td>
-<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_sign_in_392x800.png" width="180" alt="Sign in, light"><br>Sign in, light</td>
-<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_sign_in_392x800.png" width="180" alt="Sign in, dark"><br>Sign in, dark</td>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_restore_392x800.png" width="180" alt="Restore, light"><br>Restore, light</td>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_restore_392x800.png" width="180" alt="Restore, dark"><br>Restore, dark</td>
 </tr>
 <tr>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_sign_in_392x800.png" width="180" alt="Sign in, light"><br>Sign in, light</td>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_sign_in_392x800.png" width="180" alt="Sign in, dark"><br>Sign in, dark</td>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_sign_up_392x800.png" width="180" alt="Sign up, light"><br>Sign up, light</td>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_sign_up_392x800.png" width="180" alt="Sign up, dark"><br>Sign up, dark</td>
+</tr>
+<tr>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_update_required_392x800.png" width="180" alt="Update required, light"><br>Update required, light</td>
+<td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_update_required_392x800.png" width="180" alt="Update required, dark"><br>Update required, dark</td>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/light_verify_email_392x800.png" width="180" alt="Verify email, light"><br>Verify email, light</td>
 <td align="center"><img src="../../apps/mobile/test/features/auth/presentation/goldens/screens/dark_verify_email_392x800.png" width="180" alt="Verify email, dark"><br>Verify email, dark</td>
 </tr>
