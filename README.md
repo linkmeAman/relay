@@ -11,6 +11,18 @@ The [next-steps plan after PR #27](docs/plans/next-steps-2026-12-22.md) is a his
 
 See [ideas](docs/ideas.md) for possible future improvements, not decisions.
 
+## How it looks
+
+<p>
+<img src="apps/mobile/test/features/auth/presentation/goldens/screens/light_welcome_392x800.png" width="160" alt="Welcome page">
+<img src="apps/mobile/test/features/chat/presentation/goldens/screens/light_chats_392x800.png" width="160" alt="List of chats">
+<img src="apps/mobile/test/features/chat/presentation/goldens/screens/light_conversation_392x800.png" width="160" alt="Conversation">
+<img src="apps/mobile/test/features/campfire/presentation/goldens/screens/light_campfire_board_392x800.png" width="160" alt="Campfire puzzle">
+<img src="apps/mobile/test/features/reminders/presentation/goldens/screens/dark_reminders_392x800.png" width="160" alt="Reminders, dark">
+</p>
+
+Every page, light and dark: [pictures of the app](docs/screenshots/README.md).
+
 ## Repository layout
 
 Full directory index: [docs/STRUCTURE.md](docs/STRUCTURE.md).
@@ -123,6 +135,7 @@ python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governanc
 python3 docs/governance/enforcement/scripts/check_protected_paths.py origin/main
 python3 docs/governance/enforcement/scripts/check_commit_messages.py origin/main..HEAD
 python3 docs/governance/enforcement/scripts/check_todos.py
+python3 docs/governance/enforcement/scripts/check_screenshots.py
 python3 docs/governance/enforcement/scripts/check_secrets.py
 python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
 python3 docs/governance/enforcement/scripts/check_sqlx_offline.py

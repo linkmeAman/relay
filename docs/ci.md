@@ -19,7 +19,7 @@ Every pull request targeting `main` runs the required workflows (`WF-011`) with 
 
    A macOS job may queue while runners are busy. If it is cancelled or fails, inspect the run before rerunning it.
 3. **Governance** (`.github/workflows/governance.yml`)
-   - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, the update announcement (format and earlier offers on every run; on a pull request that changes the offer, also against the published release, ADR-074), `check_todos.py` tracking-reference check, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
+   - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, the update announcement (format and earlier offers on every run; on a pull request that changes the offer, also against the published release, ADR-074), `check_todos.py` tracking-reference check, completeness of the gallery of app pictures, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
    - **Rust crate architecture and cargo-deny**: `check_architecture.py` and `cargo deny check` (`WF-020`, `WF-021`).
    - **Dart layer and import architecture**: `check_dart_architecture.py` (`TST-041`).
    - **Governance conformance report**: generates and uploads `docs/governance/CONFORMANCE.md`; report-generation failures fail the job.
