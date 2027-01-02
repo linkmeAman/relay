@@ -93,6 +93,7 @@ Current folders only; planned crates/features are added with their first consume
 | `docs/protocol/fixtures/` | Golden HTTP and WS protocol fixtures. |
 | `docs/qa/` | Manual phone and remote test procedures, device-run records, and traceability. |
 | `docs/runbooks/` | Operational procedures for auth cutover, close-code rollout, receipt writers, and Redis outage. |
+| `docs/screenshots/` | Gallery of every page of the app, generated from the whole-screen goldens. |
 | `docs/security/` | Authentication threat model and security review evidence. |
 | `docs/spikes/` | Throwaway spike specifications and recorded results. |
 | `docs/spikes/notes/` | Written spike results and owner steps from the bridge, build, and push spikes. |

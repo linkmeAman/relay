@@ -13,7 +13,8 @@ Relay is a reliable, performance-conscious, real-time communication platform for
 7. **Never weaken or delete tests to pass:** Fix the implementation or test setup instead of skipping, weakening, or removing assertions.
 8. **`Proposed` ADRs are not decisions (`DEC-001`):** Every architecture-significant change requires an `Accepted` ADR in `docs/adr/` before code or dependencies build on it; never build on `Proposed` or undecided items.
 9. **Run governance checks before reporting done:** Execute the governance check commands documented in `docs/governance/enforcement/README.md` and verify they pass.
-10. **Propose an ADR where docs are silent:** Do not invent technology, scope, endpoints, or defaults not in `prj-docs/` or `docs/adr/`; draft a `Proposed` ADR in `docs/adr/` instead.
+10. **Keep the app pictures current, without being asked:** Every change of how the app looks updates its pictures in the same PR: add or change the whole-screen goldens (light and dark, 392x800, 360x640 and 200 % text) for each new or changed page, render them with `apps/mobile/tool/linux-goldens.sh`, look at them, and run `python3 docs/governance/enforcement/scripts/check_screenshots.py --write` for the gallery `docs/screenshots/README.md`. Name the changed pages in the PR. Only invented names, messages and addresses, never real accounts or memes (`UIA-040`, `UID-040`, `SEC-001`).
+11. **Propose an ADR where docs are silent:** Do not invent technology, scope, endpoints, or defaults not in `prj-docs/` or `docs/adr/`; draft a `Proposed` ADR in `docs/adr/` instead.
 
 ## Where things live
 
@@ -22,4 +23,5 @@ Relay is a reliable, performance-conscious, real-time communication platform for
 | `prj-docs/` | Source-of-truth project plan, architecture/ADRs 001–020, tech stack, and repo structure (read-only). |
 | `docs/governance/` | Governance rulebook (`00_README.md`, `01_`–`13_*.md`) and waiver register (`waivers.md`). |
 | `docs/adr/` | ADR template (`ADR-000-template.md`) and decision records (`ADR-021+`; `Accepted` ADRs take precedence). |
+| `docs/screenshots/` | Gallery of every page of the app, generated from the whole-screen goldens. |
 | `docs/governance/enforcement/` | Check scripts, lint/deny configs, CI workflow/PR template, and `README.md` with check commands. |
