@@ -331,10 +331,12 @@ phone 2.
      filled circle (read) only after phone 2 opened the chat. Failed sends
      show the error mark and "Not sent · Tap for options".
    - **Result:** [ ] Pass [ ] Fail
-10. **Jump to latest:** on phone 1, scroll up through older messages, then
-    have phone 2 send two messages.
-    - **Expected:** the "Jump to latest" button appears and its badge shows
-      the visible count "2"; tapping it scrolls down and clears the badge.
+10. **Jump to latest:** on phone 1, exchange enough short messages with
+    phone 2 to fill more than two screens. Scroll up more than one screen from
+    the latest message, then stop scrolling and have phone 2 send two messages.
+    - **Expected:** the place being read stays in view. The "Jump to latest"
+      button appears and its badge shows the visible count "2"; tapping it
+      scrolls down and clears the badge.
       With a single message the count reads "1" — the badge never says
       "new messages" in place of the number. The TalkBack label for the
       badge is checked separately in section 12.

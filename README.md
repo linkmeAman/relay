@@ -4,7 +4,7 @@ Relay is a reliable, performance-conscious, real-time communication platform for
 
 ## Status
 
-- **Current mobile version:** `0.4.1+6` ([`apps/mobile/pubspec.yaml`](apps/mobile/pubspec.yaml))
+- **Current mobile version:** `0.4.2+7` ([`apps/mobile/pubspec.yaml`](apps/mobile/pubspec.yaml))
 - **Available today:** email-code sign-up, verification, sign-in, and password reset; 1:1 messaging with delivered and read ticks, offline SQLCipher storage and cursor sync; device listing and revocation; blocking people; Campfire puzzles, including play without an account, fireside questions, reminders and saved messages; and signed Android release APKs published to the repository's GitHub Releases page (see [Android releases](docs/release.md)).
 
 The [next-steps plan after PR #27](docs/plans/next-steps-2026-12-22.md) is a historical plan from 2026-12-22, kept for reference.

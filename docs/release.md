@@ -117,6 +117,14 @@ If the upgrade fails, keep the server stopped and repair forward. To return to t
 
 Publish and verify the APK, then install it over v0.4.0 with the same signing key and a higher build number. Test an existing account, chats, pending sends, drafts and Campfire progress before sharing. Both versions use account database schema 11; Android generally will not install an older APK over the new one. Do not uninstall to downgrade: local data can be lost.
 
+## Upgrade from v0.4.1 to v0.4.2
+
+The v0.4.2 app works with the v0.4.1 server and with the v0.3.0 and v0.4.0 servers. The app fixes do not require a server update; the changed connection handling does. The v0.4.1 app works with the new server, but a long queue of waiting messages may need several reconnects. Update apps before or with the server.
+
+From v0.4.1 there is no new server migration, setting, protocol version or local database schema. To install the server change, replace and restart the server. To return to the v0.4.1 server, restart with its build. This does not undo migration 0019. If coming from v0.4.0 or earlier, read the earlier upgrade sections too, including the migration 0019 and rollback instructions above.
+
+Publish and verify the APK, then install it over v0.4.1 with the same signing key and a higher build number. Both apps use account database schema 11. Android generally will not install an older APK over the new one; do not uninstall to downgrade because local data can be lost. If the app needs to be rolled back, follow [Rollback and hotfix](#rollback-and-hotfix).
+
 ## Account deletion job
 
 The background job cleans up accounts with existing deletion jobs. Account deletion is for testing, only on a server that nobody but its owner uses; the [account deletion runbook](runbooks/account-deletion.md) has the limits.
