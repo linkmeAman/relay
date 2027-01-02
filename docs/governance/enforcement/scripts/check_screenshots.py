@@ -51,7 +51,8 @@ WITHOUT = {
 }
 HEAD = '''# Pictures of the app
 
-The pages of the Relay app, for reference; only the list of licences is left out. All names, messages and addresses are made up.
+The pages of the Relay app, for reference, without the start and start-up error pages and the
+list of licences. All names, messages and addresses are made up.
 
 These are the golden baselines of the page tests: Mobile CI compares them with the real app, so
 a picture here always shows the current design. Other sizes, large text and the open keyboard are
@@ -111,6 +112,17 @@ def gallery(root):
     return '\n'.join(lines).rstrip('\n') + '\n'
 
 
+def compares(test, scene, picture):
+    """Whether a golden test names this scene, or writes this file name with placeholders."""
+    if f"'{scene}'" in test:
+        return True
+    for written in re.findall(r"matchesGoldenFile\(\s*'screens/([^']+)'", test):
+        fixed = re.split(r'\$\{[^}]*\}|\$\w+', written)
+        if re.fullmatch(r'\w+'.join(map(re.escape, fixed)), picture):
+            return True
+    return False
+
+
 def missing(root):
     """What the pictures lack: whole pages, or the light or dark half of a pair."""
     problems = []
@@ -121,7 +133,13 @@ def missing(root):
         folder, picture = root / FEATURES / feature / SCREENS, PICTURES.get(name, name)
         if not any((folder / f'{start}{picture}_{SIZE}.png').is_file() for start in ('light_', '')):
             problems.append(f'{page.relative_to(root)} has no picture {picture}')
-    for path in sorted((root / FEATURES).glob(f'*/{SCREENS}/*_{SIZE}.png')):
+    for path in sorted((root / FEATURES).glob(f'*/{SCREENS}/*.png')):
+        scene = re.sub(r'^(light|dark)_|_\d+x\d+(_\w+)?\.png$', '', path.name)
+        tests = path.parents[1].glob('*_test.dart')
+        if not any(compares(test.read_text(encoding='utf-8'), scene, path.name) for test in tests):
+            problems.append(f'{path.relative_to(root)} belongs to no golden test')
+        if not path.name.endswith(f'_{SIZE}.png'):
+            continue
         side, _, rest = path.name.partition('_')
         other = {'light': 'dark', 'dark': 'light'}.get(side)
         if other and not path.with_name(f'{other}_{rest}').is_file():

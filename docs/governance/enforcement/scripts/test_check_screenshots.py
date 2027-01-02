@@ -21,6 +21,11 @@ class ScreenshotsTests(unittest.TestCase):
         folder = self.root / 'apps/mobile/test/features' / feature / 'presentation/goldens/screens'
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f'{name}.png').write_bytes(b'')
+        scene = name.split('_392x800')[0].split('_360x640')[0]
+        for side in ('light_', 'dark_'):
+            scene = scene.removeprefix(side)
+        with (folder.parent / 'screens_golden_test.dart').open('a', encoding='utf-8') as test:
+            test.write(f"'{scene}': const ScreenScene(),\n")
 
     def run_checker(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), '--root', str(self.root), *args],
@@ -69,6 +74,24 @@ class ScreenshotsTests(unittest.TestCase):
             result = self.run_checker(*args)
             self.assertEqual(result.returncode, 1)
             self.assertIn('new_page_screen.dart has no picture new_page', result.stderr)
+
+    def test_picture_that_no_test_compares_fails(self):
+        self.write()
+        for path in self.root.glob('**/screens_golden_test.dart'):
+            path.write_text('', encoding='utf-8')
+        result = self.run_checker('--write')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('light_chats_392x800.png belongs to no golden test', result.stderr)
+
+    def test_picture_named_with_placeholders_belongs_to_its_test(self):
+        self.write()
+        for path in self.root.glob('**/screens_golden_test.dart'):
+            path.write_text(
+                "matchesGoldenFile(\n  'screens/${theme}_chats_${view.label}.png',\n)",
+                encoding='utf-8',
+            )
+        result = self.run_checker('--write')
+        self.assertNotIn('_chats_392x800.png belongs to no golden test', result.stderr)
 
     def test_half_a_pair_fails(self):
         self.write()

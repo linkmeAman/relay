@@ -1,6 +1,7 @@
 # Pictures of the app
 
-The pages of the Relay app, for reference; only the list of licences is left out. All names, messages and addresses are made up.
+The pages of the Relay app, for reference, without the start and start-up error pages and the
+list of licences. All names, messages and addresses are made up.
 
 These are the golden baselines of the page tests: Mobile CI compares them with the real app, so
 a picture here always shows the current design. Other sizes, large text and the open keyboard are
