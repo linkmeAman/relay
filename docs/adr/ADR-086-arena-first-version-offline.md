@@ -1,6 +1,6 @@
 # ADR-086: Arena's First Public Version
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2027-01-02, in chat: the first public version may come out offline with one small unencrypted private file and the size limit, "but must playable with friends")
 - **Date:** 2027-01-02
 - **Deciders:** project owner
 - **Supersedes:** ADR-085, only in the clauses listed under "What changes in ADR-085"
