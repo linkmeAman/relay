@@ -40,21 +40,46 @@ class ScreenshotsTests(unittest.TestCase):
     def test_new_page_and_removed_page_fail(self):
         self.write()
         self.picture('chat', 'light_new_page_392x800')
+        self.picture('chat', 'dark_new_page_392x800')
         self.assertEqual(self.run_checker().returncode, 1)
         self.write()
-        for path in self.root.glob('**/light_chats_392x800.png'):
+        for path in self.root.glob('**/*_chats_392x800.png'):
             path.unlink()
         self.assertEqual(self.run_checker().returncode, 1)
 
     def test_unknown_feature_and_looks_are_listed(self):
         self.picture('games', 'light_arena_392x800')
+        self.picture('games', 'dark_arena_392x800')
         self.picture('settings', 'pop_look_392x800')
         text = self.write()
         self.assertIn('## Games', text)
         self.assertIn('>Pop look<', text.replace('<br>', '>'))
 
+    def page(self, feature, name):
+        folder = self.root / 'apps/mobile/lib/features' / feature / 'presentation/screens'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{name}_screen.dart').write_text('')
+
+    def test_page_without_picture_fails_even_when_writing(self):
+        self.page('chat', 'chats')
+        self.page('settings', 'licenses')
+        self.write()
+        self.page('chat', 'new_page')
+        for args in ([], ['--write']):
+            result = self.run_checker(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('new_page_screen.dart has no picture new_page', result.stderr)
+
+    def test_half_a_pair_fails(self):
+        self.write()
+        self.picture('chat', 'dark_lonely_392x800')
+        result = self.run_checker('--write')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('dark_lonely_392x800.png has no light counterpart', result.stderr)
+
     def test_odd_names_stay_valid_links(self):
         self.picture('chat', 'light_a&b #1_392x800')
+        self.picture('chat', 'dark_a&b #1_392x800')
         text = self.write()
         self.assertIn('light_a%26b%20%231_392x800.png', text)
         self.assertIn('A&amp;b #1, light', text)

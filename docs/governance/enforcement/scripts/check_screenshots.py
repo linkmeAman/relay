@@ -2,7 +2,8 @@
 """Keep docs/screenshots/README.md, the gallery of the app's pages, complete.
 
 The pictures are the whole-screen golden baselines, which Mobile CI compares with the
-real app, so the gallery can't show an old design. This script lists them all.
+real app, so the gallery can't show an old design. This script lists them all and fails
+when a page of a feature has no picture, in light and dark.
 Rules: UIA-040, UID-040.
 
 Usage: check_screenshots.py           fails when the gallery is out of date
@@ -17,6 +18,7 @@ from urllib.parse import quote
 
 GALLERY = 'docs/screenshots/README.md'
 FEATURES = 'apps/mobile/test/features'
+PAGES = 'apps/mobile/lib/features'
 SCREENS = 'presentation/goldens/screens'
 SIZE = '392x800'
 # Order and title of the sections; a feature that is not named here comes last.
@@ -30,9 +32,26 @@ SECTIONS = (
     ('devices', 'Devices', ''),
     ('taste', 'Memes', 'Switched off in public releases.'),
 )
+# A page `x_screen.dart` needs the picture `x`; these have another name for it.
+PICTURES = {
+    'campfire': 'campfire_board',
+    'introduction': 'memes_introduction',
+    'look': 'fresh_look',
+    'report_sent': 'report_sent_blocked',
+    'taste_deck': 'memes_deck',
+    'taste_hub': 'memes_newcomer',
+    'taste_join': 'memes_join_about',
+    'taste_profile': 'memes_profile',
+    'taste_settings': 'memes_settings',
+    'your_taste': 'memes_yours',
+}
+# Pages without a picture, and why.
+WITHOUT = {
+    'licenses': 'the version and the packages would change it with every update of them',
+}
 HEAD = '''# Pictures of the app
 
-Every page of the Relay app, for reference. All names, messages and addresses are made up.
+The pages of the Relay app, for reference; only the list of licences is left out. All names, messages and addresses are made up.
 
 These are the golden baselines of the page tests: Mobile CI compares them with the real app, so
 a picture here always shows the current design. Other sizes, large text and the open keyboard are
@@ -92,12 +111,36 @@ def gallery(root):
     return '\n'.join(lines).rstrip('\n') + '\n'
 
 
+def missing(root):
+    """What the pictures lack: whole pages, or the light or dark half of a pair."""
+    problems = []
+    for page in sorted((root / PAGES).glob('*/presentation/screens/*_screen.dart')):
+        feature, name = page.parts[-4], page.name[:-len('_screen.dart')]
+        if name in WITHOUT:
+            continue
+        folder, picture = root / FEATURES / feature / SCREENS, PICTURES.get(name, name)
+        if not any((folder / f'{start}{picture}_{SIZE}.png').is_file() for start in ('light_', '')):
+            problems.append(f'{page.relative_to(root)} has no picture {picture}')
+    for path in sorted((root / FEATURES).glob(f'*/{SCREENS}/*_{SIZE}.png')):
+        side, _, rest = path.name.partition('_')
+        other = {'light': 'dark', 'dark': 'light'}.get(side)
+        if other and not path.with_name(f'{other}_{rest}').is_file():
+            problems.append(f'{path.relative_to(root)} has no {other} counterpart')
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--write', action='store_true', help='write the gallery')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     args = parser.parse_args()
     target = args.root / GALLERY
+    problems = missing(args.root)
+    if problems:
+        print('\n'.join(problems), file=sys.stderr)
+        print('Add the page to the golden tests of its feature (AGENTS.md, rule 10), or name its '
+              'picture or the reason for none in check_screenshots.py.', file=sys.stderr)
+        return 1
     wanted = gallery(args.root)
     count = wanted.count('<img ')
     if args.write:

@@ -62,6 +62,7 @@ class ScreenScene {
   const ScreenScene({
     this.location,
     this.signedIn = true,
+    this.auth = FakeAuthRepository.new,
     this.chat = FakeChatRepository.new,
     this.saved = FakeSavedMessagesRepository.new,
     this.arrange,
@@ -73,6 +74,7 @@ class ScreenScene {
   /// Pushed over the first screen (Welcome or Chats); null stays there.
   final String? location;
   final bool signedIn;
+  final FakeAuthRepository Function() auth;
   final FakeChatRepository Function() chat;
   final FakeSavedMessagesRepository Function() saved;
 
@@ -171,7 +173,7 @@ Future<void> _pumpScene(
         initialLookProvider.overrideWithValue(
           brightness == Brightness.light ? RelayLook.fresh : RelayLook.pop,
         ),
-        authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        authRepositoryProvider.overrideWithValue(scene.auth()),
         sessionStoreProvider.overrideWithValue(store),
         chatRepositoryProvider.overrideWithValue(scene.chat()),
         savedMessagesRepositoryProvider.overrideWithValue(scene.saved()),
