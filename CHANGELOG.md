@@ -4,12 +4,26 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
+This small update corrects sign-in and chat behaviour. The app works with the v0.3.0, v0.4.0 and v0.4.1 servers. Only the server connection change below needs a server update. The file `relay-v0.4.2-android.apk` fits every supported phone; the smaller files are each for one processor type. If upgrading from v0.4.0 or earlier, read the earlier upgrade sections in `docs/release.md` too.
+
 ### Fixed
 - A taken username no longer carries over when verifying a different email.
 - Retrying automatic sign-in shows progress immediately and prevents repeated attempts.
 - The local data reset warning now lists saved messages, reminders and this account's Campfire progress.
 - Messages delayed by a connection limit are sent again after reconnecting.
-- New messages no longer move the place being read in a chat.
+- When reading older messages, new messages and loading older ones no longer move the place being read while the list is at rest. It can still move while scrolling.
+- For people who run a server: a connection now closes after repeated refused frames instead of leaving later frames unanswered.
+
+### Known limitations
+- New messages do not send an alert; keep the app open and connected to receive them. Reminders can alert you without a connection, but Android can delay them, by 15 minutes or more when the phone lies unused. They need notifications to be allowed.
+- After switching between Wi-Fi and mobile data, reconnecting can take a while. Reopening the app helps.
+- Messages are not end-to-end encrypted: the person running the server could read them.
+- The app doesn't tell you when a new version is out. Download it from the release page.
+- Android only.
+- For development testing only, on a server run by someone you know. Do not send sensitive information.
+- When the app can't repair damaged saved chats by itself, you have to reset them by hand with "Reset local data on this device"; unsent text, messages that were not sent yet, saved messages, reminders and this account's Campfire progress are then lost. Guest progress stays.
 
 ## [0.4.1] - 2027-01-01
 
