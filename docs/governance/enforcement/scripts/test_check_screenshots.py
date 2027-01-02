@@ -53,6 +53,17 @@ class ScreenshotsTests(unittest.TestCase):
         self.assertIn('## Games', text)
         self.assertIn('>Pop look<', text.replace('<br>', '>'))
 
+    def test_odd_names_stay_valid_links(self):
+        self.picture('chat', 'light_a&b #1_392x800')
+        text = self.write()
+        self.assertIn('light_a%26b%20%231_392x800.png', text)
+        self.assertIn('A&amp;b #1, light', text)
+
+    def test_no_features_gives_an_empty_gallery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.root = Path(tmp)
+            self.assertNotIn('<img', self.write())
+
     def test_every_picture_exists(self):
         text = self.write()
         for part in text.split('src="')[1:]:

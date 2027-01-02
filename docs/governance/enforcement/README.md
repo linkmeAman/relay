@@ -52,7 +52,6 @@ Branch protection gate manifest (`WF-002`, `WF-003`, `WF-011`): `python3 docs/go
 5. **TODO/FIXME tracking check** (flags whole-word `TODO`/`FIXME` in git-tracked files unless followed by `(#<digits>)` or `(ADR-<digits>)`; skips `prj-docs/`, generated bridge files, lockfiles, binaries, governance rule prose, and checker fixtures):
    ```sh
    python3 docs/governance/enforcement/scripts/check_todos.py
-   python3 docs/governance/enforcement/scripts/check_screenshots.py
    ```
 6. **Secret scanning check** (scans git-tracked files for committed `.env` files other than `.env.example`, private-key blocks, PASETO keys/tokens, AWS/GitHub/Slack tokens, and non-placeholder secret literals in config files; skips only the `config-secret` heuristic under `docs/protocol/fixtures/` while keeping all high-confidence patterns active there; skips `prj-docs/`, generated bridge files, lockfiles, binaries, and checker self/fixtures):
    ```sh

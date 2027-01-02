@@ -9,9 +9,11 @@ Usage: check_screenshots.py           fails when the gallery is out of date
        check_screenshots.py --write   writes the gallery
 """
 import argparse
+import html
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 GALLERY = 'docs/screenshots/README.md'
 FEATURES = 'apps/mobile/test/features'
@@ -55,15 +57,16 @@ def table(pictures):
     for i in range(0, len(pictures), 4):
         lines.append('<tr>')
         for words, path in pictures[i:i + 4]:
-            lines.append(
-                f'<td align="center"><img src="../../{path}" width="180" alt="{words}"><br>{words}</td>')
+            words = html.escape(words)
+            lines.append(f'<td align="center"><img src="../../{quote(path)}" width="180" '
+                         f'alt="{words}"><br>{words}</td>')
         lines.append('</tr>')
     return lines + ['</table>', '']
 
 
 def gallery(root):
     base = root / FEATURES
-    found = {p.name for p in base.iterdir() if (p / SCREENS).is_dir()}
+    found = {p.name for p in base.glob('*') if (p / SCREENS).is_dir()}
     known = [s for s in SECTIONS if s[0] in found]
     rest = [(f, title(f), '') for f in sorted(found - {s[0] for s in SECTIONS})]
     lines = [HEAD]
