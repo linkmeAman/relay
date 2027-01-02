@@ -273,9 +273,9 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 
 ### ARC-029 — Client state source
 - **Level:** MUST
-- **Rule:** The engine MUST write UI state to SQLite and emit lightweight changed notifications through a bounded bridge stream; data repositories MUST re-query and providers MUST rebuild.
+- **Rule:** The engine MUST write UI state to SQLite and emit lightweight changed notifications through a bounded bridge stream; data repositories MUST re-query and providers MUST rebuild. Arena's game state stays in memory as an exception under ADR-085.
 - **Why:** Avoids duplicated authoritative UI state across the bridge.
-- **Source:** doc 02 §2; GOV
+- **Source:** doc 02 §2; GOV; ADR-085
 - **Enforced by:** review:Does the UI re-query SQLite through the repository after bounded notifications?
 - **Gate:** G5
 
