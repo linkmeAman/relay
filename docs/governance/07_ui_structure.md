@@ -44,9 +44,9 @@ apps/mobile/lib/
 
 ### UIA-002 — Feature layout
 - **Level:** MUST
-- **Rule:** The feature folders MUST be `auth`, `chat`, `devices`, `profile`, `settings` (ADR-030), `taste` (ADR-066), `campfire` (ADR-076), and `reminders` (ADR-077); each new feature MUST use `data/`, `application/`, and `presentation/` and own its routes.
+- **Rule:** The feature folders MUST be `auth`, `chat`, `devices`, `profile`, `settings` (ADR-030), `taste` (ADR-066), `campfire` (ADR-076), `reminders` (ADR-077), and `arena` (ADR-085); each new feature MUST use `data/`, `application/`, and `presentation/` and own its routes.
 - **Why:** Keeps features discoverable and independently structured.
-- **Source:** GOV; doc 04 §1; ADR-030; ADR-066; ADR-076; ADR-077
+- **Source:** GOV; doc 04 §1; ADR-030; ADR-066; ADR-076; ADR-077; ADR-085
 - **Enforced by:** review:Does each feature use the three layers and own its routes?
 - **Gate:** G6
 

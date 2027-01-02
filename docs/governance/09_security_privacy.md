@@ -192,9 +192,9 @@ The existing `session_revocation_control` tests cover only in-process writable-s
 
 ### SEC-023 — Transport encryption
 - **Level:** MUST
-- **Rule:** Connections MUST use TLS in every deployed environment; only local development and automated test harnesses may use plaintext loopback connections (see 06_client_engine.md, CE rules). Redis TLS MUST be decided and enabled before deployment; ADR-055's selected client features enable no TLS.
+- **Rule:** Connections MUST use TLS in every deployed environment; only local development and automated test harnesses may use plaintext loopback connections (see 06_client_engine.md, CE rules). Redis TLS MUST be decided and enabled before deployment; ADR-055's selected client features enable no TLS. Arena's local connections use Noise instead of TLS under ADR-085.
 - **Why:** Protects data in transit.
-- **Source:** doc 03 §6; ADR-013; ADR-055
+- **Source:** doc 03 §6; ADR-013; ADR-055; ADR-085
 - **Enforced by:** review:Do all connections use TLS?
 - **Gate:** G2
 
@@ -326,9 +326,9 @@ Retention follows `11_operations.md` (OPS rules).
 
 ### SEC-039 — No custom cryptography
 - **Level:** MUST NOT
-- **Rule:** Implementations MUST NOT create custom cryptographic primitives or protocols; they MUST use established, audited libraries and protocols.
+- **Rule:** Implementations MUST NOT create custom cryptographic primitives or protocols; they MUST use established, audited libraries and protocols. Arena's local connections use the `snow` library, which has had no formal audit, under ADR-085.
 - **Why:** Cryptographic design requires audited implementations.
-- **Source:** ADR-012; doc 04 §3
+- **Source:** ADR-012; doc 04 §3; ADR-085
 - **Enforced by:** review:Are cryptographic libraries and protocols established and audited?
 - **Gate:** G2
 

@@ -1,6 +1,6 @@
 # ADR-074: In-App Updates on Android
 
-- **Status:** Accepted (owner, 2026-12-28)
+- **Status:** Accepted (owner, 2026-12-28); partially superseded by [ADR-085](ADR-085-arena-game.md) (Decision 4, only for Arena's local discovery and connections)
 - **Date:** 2026-12-27
 - **Deciders:** project owner
 
