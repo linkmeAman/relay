@@ -17,9 +17,9 @@ Arena's first public version may come out offline, before play with friends is r
 
 ### 1. Play with friends follows
 
-- Arena must become playable with friends. Work on it goes on in parallel, and it is released with the first version after stage 4 of ADR-085 is complete as written there, including a game between two physical phones on Wi-Fi and on a hotspot. Emulators or simulated friends do not replace the two phones. The target return gate is G8.
+- Arena must become playable with friends. Work on it goes on in parallel, and it is released with the first version after stage 4 of ADR-085 is complete as written there, including a game between two physical phones on Wi-Fi and on a hotspot. Emulators or simulated friends do not replace the two phones. The target return gate is G8; if stage 4 is not complete by then, the owner decides again.
 - If stage 4 is complete before the first public version, that version may already contain play with friends. The exclusions below then do not apply.
-- Until then a release contains no `relay-arena-net`, no `snow`, none of the permissions `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `ACCESS_NETWORK_STATE` and `WAKE_LOCK` for Arena, no discovery service and no link into a game. Arena opens no network connection, and the app does not offer play with friends. The code may be in the repository, but not in the release build.
+- Until then a release contains no `relay-arena-net`, no `snow`, none of the permissions `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `ACCESS_NETWORK_STATE` and `WAKE_LOCK` for Arena, no discovery service and no link into a game. Arena opens no network connection, and the app does not offer play with friends. The code may be in the repository, but not in the release build. `snow` enters the repository only after its review under `SEC-043`.
 
 Before each such release these checks must pass:
 
@@ -34,7 +34,7 @@ Before each such release these checks must pass:
 
 ### 2. One small private file
 
-- Arena keeps the player's progress (such as stars and the cup), figure and settings in one file in the app's private storage, at most 16 KiB. A running game stays in memory.
+- Arena keeps the stars, the cup, the chosen figure and the settings (with the finished lesson steps and hints) in one file in the app's private storage, at most 16 KiB. A running game stays in memory.
 - The file never holds names, addresses, account data, device IDs, messages, keys, dates or playing times. It is never sent or logged (`SEC-001`).
 - It is not encrypted; Android's app sandbox protects it. ADR-083 encrypts guest puzzles, which show what was played and when. This file holds neither dates nor personal data, like the small private files of ADR-073, ADR-074 and ADR-077.
 - As with guest progress in ADR-083, it belongs to the phone, not to an account: everybody who uses the phone shares it, and signing in, signing out or deleting an account does not change it. "Clear game progress" deletes it after a confirmation; removing the app or its data deletes it too. Relay's existing exclusion from Android backup and device transfer covers it.
@@ -53,7 +53,7 @@ Arena may add at most 8 MB to the APK for each processor type and at most 24 MB 
 | Decision 4, the four permissions and asking for consent | postponed | no camera permission; measuring sizes |
 | Decision 4, a size limit "based on those measurements" | replaced by condition 3, also afterwards | the owner's approval of the limit |
 | Decision 5, the `relay-arena-net` crate, discovery, address limits, Noise with `snow`, comparing digits or the QR code, accepting players, limits for peers and packets, and the explanation about strangers and hosts | postponed | no use of Relay's credentials, keys or connections; no logging of game names, addresses or secrets |
-| Decision 5, the review of `snow` under `SEC-043`, the packet tests and the independent handshake review "before release" | postponed; due before the release with friends | the `SEC-043` review of every dependency that is shipped |
+| Decision 5, the packet tests and the independent handshake review "before release" | postponed; due before the release with friends | the `SEC-043` review of every new dependency before it is accepted, `snow` included |
 | Decision 6, privacy and store disclosures "for local play" | postponed | disclosures for the offline game and its file; asset rights; every other part of Decision 6 |
 | Build order, stage 4 | postponed; the offline release follows stages 1, 2, 3 and 5 | stage 5, without the disclosures for local play |
 
