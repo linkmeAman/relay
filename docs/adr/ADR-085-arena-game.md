@@ -1,6 +1,6 @@
 # ADR-085: Arena inside Relay
 
-- **Status:** Accepted (owner, 2027-01-02, in chat: Arena becomes part of Relay, with the new permissions and the encryption exception for its local connections only)
+- **Status:** Accepted (owner, 2027-01-02, in chat: Arena becomes part of Relay, with the new permissions and the encryption exception for its local connections only); partially superseded by [ADR-086](ADR-086-arena-first-version-offline.md) (clauses listed there: first public version, progress file, size limit)
 - **Date:** 2027-01-02
 - **Deciders:** project owner
 
