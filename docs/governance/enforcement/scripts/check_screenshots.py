@@ -49,6 +49,13 @@ PICTURES = {
 WITHOUT = {
     'licenses': 'the version and the packages would change it with every update of them',
 }
+LOOKS = ('fresh', 'sunset', 'pop')
+# What the golden tests write into the file names of their pictures.
+PLACEHOLDERS = {
+    '${theme}': '(light|dark)',
+    '${view.label}': r'\d+x\d+(_\w+)?',
+    '${look.name}': f'({"|".join(LOOKS)})',
+}
 HEAD = '''# Pictures of the app
 
 The pages of the Relay app, for reference, without the start and start-up error pages and the
@@ -113,18 +120,19 @@ def gallery(root):
 
 
 def compares(test, scene, picture):
-    """Whether a golden test names this scene, or writes this file name with placeholders."""
-    if f"'{scene}'" in test:
+    """Whether a golden test has this scene, or writes this file name with known placeholders."""
+    if re.search(rf"^\s*'{re.escape(scene)}':", test, re.MULTILINE):
         return True
     for written in re.findall(r"matchesGoldenFile\(\s*'screens/([^']+)'", test):
-        fixed = re.split(r'\$\{[^}]*\}|\$\w+', written)
-        if re.fullmatch(r'\w+'.join(map(re.escape, fixed)), picture):
+        parts = re.split(r'(\$\{[^}]*\}|\$\w+)', written)
+        # An unknown placeholder stands for itself, so it fits no picture.
+        if re.fullmatch(''.join(PLACEHOLDERS.get(p, re.escape(p)) for p in parts), picture):
             return True
     return False
 
 
 def missing(root):
-    """What the pictures lack: whole pages, or the light or dark half of a pair."""
+    """What the pictures lack: whole pages, their golden test, light, dark or one of the looks."""
     problems = []
     for page in sorted((root / PAGES).glob('*/presentation/screens/*_screen.dart')):
         feature, name = page.parts[-4], page.name[:-len('_screen.dart')]
@@ -141,9 +149,12 @@ def missing(root):
         if not path.name.endswith(f'_{SIZE}.png'):
             continue
         side, _, rest = path.name.partition('_')
-        other = {'light': 'dark', 'dark': 'light'}.get(side)
-        if other and not path.with_name(f'{other}_{rest}').is_file():
-            problems.append(f'{path.relative_to(root)} has no {other} counterpart')
+        family = next((f for f in (('light', 'dark'), LOOKS) if side in f), None)
+        if family is None:
+            problems.append(f'{path.relative_to(root)} needs a name with light_ or dark_')
+        for other in family or ():
+            if not path.with_name(f'{other}_{rest}').is_file():
+                problems.append(f'{path.relative_to(root)} has no {other} counterpart')
     return problems
 
 

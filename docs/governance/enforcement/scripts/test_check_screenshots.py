@@ -55,7 +55,8 @@ class ScreenshotsTests(unittest.TestCase):
     def test_unknown_feature_and_looks_are_listed(self):
         self.picture('games', 'light_arena_392x800')
         self.picture('games', 'dark_arena_392x800')
-        self.picture('settings', 'pop_look_392x800')
+        for look in ('fresh', 'sunset', 'pop'):
+            self.picture('settings', f'{look}_look_392x800')
         text = self.write()
         self.assertIn('## Games', text)
         self.assertIn('>Pop look<', text.replace('<br>', '>'))
@@ -90,8 +91,20 @@ class ScreenshotsTests(unittest.TestCase):
                 "matchesGoldenFile(\n  'screens/${theme}_chats_${view.label}.png',\n)",
                 encoding='utf-8',
             )
+        self.assertEqual(self.run_checker('--write').returncode, 0)
+        for path in self.root.glob('**/screens_golden_test.dart'):
+            path.write_text("matchesGoldenFile('screens/${other}_chats_${view.label}.png')\n"
+                            "expect(find.text('chats'), findsOneWidget);", encoding='utf-8')
         result = self.run_checker('--write')
-        self.assertNotIn('_chats_392x800.png belongs to no golden test', result.stderr)
+        self.assertIn('light_chats_392x800.png belongs to no golden test', result.stderr)
+
+    def test_picture_outside_light_dark_and_the_three_looks_fails(self):
+        self.picture('settings', 'fresh_look_392x800')
+        self.picture('chat', 'sheet_392x800')
+        result = self.run_checker('--write')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('fresh_look_392x800.png has no sunset counterpart', result.stderr)
+        self.assertIn('sheet_392x800.png needs a name with light_ or dark_', result.stderr)
 
     def test_half_a_pair_fails(self):
         self.write()
